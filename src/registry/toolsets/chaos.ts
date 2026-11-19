@@ -32,6 +32,9 @@ import {
   chaosDRTestListExtract,
   sdPageExtract,
   sdV2PageExtract,
+  sdTrafficListExtract,
+  sdServiceConnectionsExtract,
+  sdServiceDependenciesExtract,
   chaosRunTimeInputsExtract,
   chaosActionExtract,
   chaosComponentVarExtract,
@@ -101,6 +104,8 @@ import {
   descAppMapSearch, descAppMapEnvironmentId, descAppMapInfraId,
   descAppMapAll, descAppMapMinimal,
   descListDiscoveredNetworkMaps, descSDNetworkMapSearch,
+  descListDiscoveredServiceConnections, descListDiscoveredServiceDependencies,
+  descListDiscoveredServiceTraffic, descGetTrafficEdgeFaultParams, descListTrafficBuckets,
   descListGuardConditions, descGetGuardCondition, descDeleteGuardCondition,
   descListGuardRules, descGetGuardRule, descDeleteGuardRule,
   descListRecommendations, descGetRecommendation,
@@ -266,6 +271,23 @@ const CUSTOM_DISCOVERY_AGENT = "custom-discovery-agent";
 
 /** Chaos scope override — Chaos REST API uses organizationIdentifier (not orgIdentifier). */
 const CHAOS_SCOPE = { org: "organizationIdentifier" } as const;
+
+/** Reject a discovered_service execute call before it leaves without an environment. */
+function requireDiscoveredServiceEnvironment(input: Record<string, unknown>): void {
+  const value = input.environment_id;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(
+      "Missing required param(s) for discovered_service: environment_id. " +
+        'Pass it via params (e.g. params: { environment_id: "..." }).',
+    );
+  }
+}
+
+const sdEnvironmentParam = {
+  name: "environment_id",
+  required: true,
+  description: descSDEnvironmentId,
+};
 
 /** template_id and hub_identity are required on every experiment-template call except list and list_revisions. */
 const experimentTemplateParams = {
@@ -6232,6 +6254,115 @@ export const chaosToolset: ToolsetDefinition = {
           },
           responseExtractor: sdPageExtract,
           description: descListDiscoveredServices,
+        },
+      },
+      executeActions: {
+        list_connections: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/discoveredserviceconnections`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+            limit: "limit",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "limit", required: false, description: "Maximum traffic edges. Default and maximum 5000. No page or cursor." },
+            ],
+          },
+          responseExtractor: sdServiceConnectionsExtract,
+          actionDescription: descListDiscoveredServiceConnections,
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        list_dependencies: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/discoveredservices/{dsvcId}/dependencies`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity", service_id: "dsvcId" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+            limit: "limit",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "service_id", required: true, description: "Discovered service id, not its name. resource_id fills this when omitted and does not replace agent_identity." },
+              { name: "limit", required: false, description: "Edges per direction. Default 1000, maximum 5000. No page or cursor." },
+            ],
+          },
+          responseExtractor: sdServiceDependenciesExtract,
+          actionDescription: descListDiscoveredServiceDependencies,
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        list_traffic: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/traffic`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+            limit: "limit",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "limit", required: false, description: "Maximum edges. Default 1000, maximum 5000. No page, cursor, or filter." },
+            ],
+          },
+          responseExtractor: sdTrafficListExtract,
+          actionDescription: descListDiscoveredServiceTraffic,
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        get_fault_params: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/traffic/edges/{edgeID}/faultparams`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity", edge_id: "edgeID" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "edge_id", required: true, description: "Traffic edge id from list_traffic. resource_id fills this when omitted and does not replace agent_identity." },
+            ],
+          },
+          responseExtractor: passthrough,
+          actionDescription: descGetTrafficEdgeFaultParams,
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        list_buckets: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/traffic/edges/{edgeID}/buckets`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity", edge_id: "edgeID" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+            from: "from",
+            to: "to",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          responseExtractor: sdV2PageExtract,
+          actionDescription: descListTrafficBuckets,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "edge_id", required: true, description: "Traffic edge id from list_traffic. resource_id fills this when omitted and does not replace agent_identity." },
+              { name: "from", required: false, description: "Window start, RFC3339. Defaults to 24 hours before to." },
+              {
+                name: "to",
+                required: false,
+                description: "Window end, RFC3339. Defaults to now. The window cannot exceed 30 days.",
+              },
+            ],
+          },
+          bodySchema: { description: descBodyNoBody, fields: [] },
         },
       },
     },

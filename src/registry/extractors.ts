@@ -1944,6 +1944,82 @@ export const sdV2PageExtract = (raw: unknown): { items: unknown[]; total: number
   return { items, total: r.pagination?.total ?? items.length };
 };
 
+/** Service discovery caps these traffic lists at 5000 and accepts no page or cursor. */
+const SD_TRAFFIC_LIST_CAP = 5000;
+
+const sdTrafficCapHint =
+  "Returned the server maximum of 5000. This list has no page, cursor, or filter, so anything past this slice is not available.";
+
+function trafficCapHint(count: number): string | undefined {
+  return count >= SD_TRAFFIC_LIST_CAP ? sdTrafficCapHint : undefined;
+}
+
+/**
+ * Extract a service-discovery traffic edge list. Same shape as sdV2PageExtract,
+ * plus a hint when the result hits the server cap.
+ */
+export const sdTrafficListExtract = (
+  raw: unknown,
+): { items: unknown[]; total: number; _hint?: string } => {
+  const page = sdV2PageExtract(raw);
+  const hint = trafficCapHint(page.items.length);
+  return hint ? { ...page, _hint: hint } : page;
+};
+
+/**
+ * Extract the SD v2 service-connection graph:
+ *   { source: "traffic" | "connection", items: [...], correlationID }
+ * `source` is kept because it tells the caller whether the rows carry traffic counters.
+ */
+export const sdServiceConnectionsExtract = (
+  raw: unknown,
+): { source?: string; items: unknown[]; total: number; _hint?: string } => {
+  const r = raw as { source?: string; items?: unknown[] };
+  const items = r.items ?? [];
+  if (items.length === 0) {
+    return {
+      source: r.source,
+      items,
+      total: 0,
+      _hint:
+        "Empty result. Check agent_identity and environment_id against discovered_agent, and that the agent has " +
+        "completed a discovery sync. Connections are only recorded between services the agent can see traffic for.",
+    };
+  }
+  const hint = trafficCapHint(items.length);
+  return hint
+    ? { source: r.source, items, total: items.length, _hint: hint }
+    : { source: r.source, items, total: items.length };
+};
+
+/**
+ * Extract SD v2 discovered-service dependencies:
+ *   { upstream: [...], downstream: [...], correlationID }
+ * Flattens both lists into `items`, tagging each edge with `direction`, so list compaction and search apply.
+ */
+export const sdServiceDependenciesExtract = (
+  raw: unknown,
+): {
+  items: Array<Record<string, unknown>>;
+  total: number;
+  upstream: number;
+  downstream: number;
+  _hint?: string;
+} => {
+  const r = raw as { upstream?: Array<Record<string, unknown>>; downstream?: Array<Record<string, unknown>> };
+  const upstream = (r.upstream ?? []).map(edge => ({ ...edge, direction: "upstream" }));
+  const downstream = (r.downstream ?? []).map(edge => ({ ...edge, direction: "downstream" }));
+  const items = [...upstream, ...downstream];
+  const hint = trafficCapHint(Math.max(upstream.length, downstream.length));
+  return {
+    items,
+    total: items.length,
+    upstream: upstream.length,
+    downstream: downstream.length,
+    ...(hint ? { _hint: hint } : {}),
+  };
+};
+
 // ---------------------------------------------------------------------------
 // Feature Management Enterprise (FME) extractors
 // ---------------------------------------------------------------------------

@@ -1940,7 +1940,7 @@ export const descDiscoveredService = `Read-only snapshot of a logical 'service' 
 
 export const descListDiscoveredServices = `List logical services discovered by an SD agent — covers Kubernetes Services/Workloads, AWS resources (ALB/NLB/CLB, EC2, Lambda, RDS), VMs, and VM processes.
 Do not call until agent_identity and environment_id are set. If either is missing, harness_list resource_type=discovered_agent and use that row's identity and environmentIdentifier. Use that identity; do not assume a chaos_k8s_infrastructure identity is an agent id.
-Optional namespace filter applies an equality match on spec.kubernetes.namespace (useful for K8s-typed records). Optional search applies a case-insensitive regex on the service name. To inspect L4 network edges between services, use the future discovered_connection / discovered_service_connection resources.
+Optional namespace filter applies an equality match on spec.kubernetes.namespace (useful for K8s-typed records). Optional search applies a case-insensitive regex on the service name. For L4 traffic use the discovered_service execute actions: list_connections (the graph the UI draws), list_traffic (raw edges), list_dependencies (one service), get_fault_params (one edge) and list_buckets (hourly counters for one edge).
 
 IMPORTANT — pass compact: false on this call. The actionable payload lives inside spec.kubernetes.* (backing workloads with kind/uid, pod replicas with phase, service ports, cluster IPs, GKE NEG annotations) which the default compact mode strips because spec is not in the generic whitelist. The compacted view will silently drop these fields without indicating they exist.`;
 
@@ -1963,6 +1963,27 @@ Do not call until agent_identity and environment_id are set. If either is missin
 Supports search (name substring) and the all toggle (default false → server returns paginated chunk; true → server returns full list and skips the user-name enrichment loop).`;
 
 export const descSDNetworkMapSearch = `Case-insensitive substring match on network-map name. Optional.`;
+
+// discovered_service execute actions
+export const descListDiscoveredServiceConnections = `List every service-to-service L4 connection seen by one SD agent: the service graph the SD UI draws.
+Params: agent_identity and environment_id (required, same as discovered_service list); limit (optional, caps traffic edges, default and maximum 5000). The server accepts no page, cursor, or search. Raise limit up to 5000 to see more; edges past that cap are not returned.
+The result 'source' says where the rows came from. traffic: aggregated edges from the node collector; rows add sourceType/destinationType (discoveredService, node, external, unknown), destinationHostname, counters (connections, closed, failed, bytesToServer, bytesToClient, durationMsTotal), observedBy, firstSeenAt and lastSeenAt, and sourceID or destinationID is empty when that end is not a discovered service. connection: the older records with only service ids, names, namespaces, IP and port. The server returns traffic when traffic discovery is on for the account and the agent has edges.`;
+
+export const descListDiscoveredServiceDependencies = `List one discovered service's traffic edges: upstream (its callers) and downstream (what it calls).
+Params: agent_identity and environment_id (required); service_id (required, the discovered_service 'id', not its name); limit (optional, edges per direction, default 1000, maximum 5000). resource_id fills service_id when that field is omitted and does not replace agent_identity. The server accepts no page, cursor, or search. Raise limit up to 5000 per direction; edges past that cap are not returned.
+Each row has direction (upstream or downstream), the source and destination peers, protocol, port, counters, observedBy, firstSeenAt and lastSeenAt. The result also reports upstream and downstream counts. Only traffic edges are returned, so the list is empty when traffic discovery is off; list_connections still covers that case.`;
+
+export const descListDiscoveredServiceTraffic = `List the raw L4 traffic edges stored for one SD agent (serviceTrafficEdge), not the connection fallback the UI uses.
+Params: agent_identity and environment_id (required); limit (optional, default 1000, maximum 5000). The server accepts no page, cursor, or filter. Raise limit up to 5000 to reach a later edge; edges past that cap are not returned, so get_fault_params and list_buckets cannot target them.
+Each edge has id, source and destination peers (type is discoveredService, node, external or unknown, plus name, namespace, hostname, ip), port, protocol, observedBy (client, server or both), counters (connections, closed, failed, bytesToServer, bytesToClient, durationMsTotal), entryPoint, firstSeenAt and lastSeenAt. Empty when traffic discovery is off or the agent has not pushed edges. Take an edge id from here for get_fault_params and list_buckets.`;
+
+export const descGetTrafficEdgeFaultParams = `Return the inputs a network fault needs to disrupt one traffic edge: run it on the source, filtered to the destination.
+Params: agent_identity and environment_id (required); edge_id (required, the edge id from list_traffic). resource_id fills edge_id when that field is omitted and does not replace agent_identity.
+Returns edgeID, target (the source peer), destinationHosts, destinationIPs and destinationPorts. 404 when the edge does not belong to the agent. 422 when the destination is a discovered service with no service IP and no live pod IP, so there is no address to filter on.`;
+
+export const descListTrafficBuckets = `List the hourly client and server counters stored for one traffic edge.
+Params: agent_identity and environment_id (required); edge_id (required, the edge id from list_traffic); from and to (optional RFC3339 instants). resource_id fills edge_id when that field is omitted and does not replace agent_identity. Omit both for the last 24 hours. from must be before to, and the window cannot exceed 30 days.
+Each item has bucketStart plus client and server counters (connections, closed, failed, bytesToServer, bytesToClient, durationMsTotal). Hours with no traffic are absent. 400 for a bad window, 404 when the edge does not belong to the agent.`;
 
 export const descExperimentIdUUID = `Experiment UUID (v4). Optional for create — the server auto-generates a UUID when omitted; only pass an id if you need to control it explicitly. For update, pass the exact id from harness_get to avoid creating a duplicate.`;
 

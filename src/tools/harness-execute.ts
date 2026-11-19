@@ -103,15 +103,33 @@ function applyExecuteActionTargetRemap(
 
   if (actionTargetField) {
     input[actionTargetField] = resourceId;
-  } else {
-    const existing = input[primaryField];
-    const primaryAlreadySet = existing !== undefined && existing !== "" && existing !== resourceId;
-    if (primaryAlreadySet && def.identifierFields.length > 1) {
-      const childField = def.identifierFields[def.identifierFields.length - 1]!;
-      input[childField] = resourceId;
-    } else {
-      input[primaryField] = resourceId;
+    return input;
+  }
+
+  // discovered_service's id is the agent, but list_dependencies, get_fault_params
+  // and list_buckets also take one child path id. resource_id fills that child
+  // instead of replacing an explicit agent. Other resources keep the remap below.
+  if (primaryField === "agent_identity") {
+    const childFields = Object.keys(actionSpec?.pathParams ?? {}).filter((field) => field !== primaryField);
+    if (childFields.length === 1) {
+      const childField = childFields[0]!;
+      const empty = (value: unknown) => value === undefined || value === "";
+      if (empty(input[childField])) {
+        input[childField] = resourceId;
+      } else if (empty(input[primaryField])) {
+        input[primaryField] = resourceId;
+      }
+      return input;
     }
+  }
+
+  const existing = input[primaryField];
+  const primaryAlreadySet = existing !== undefined && existing !== "" && existing !== resourceId;
+  if (primaryAlreadySet && def.identifierFields.length > 1) {
+    const childField = def.identifierFields[def.identifierFields.length - 1]!;
+    input[childField] = resourceId;
+  } else {
+    input[primaryField] = resourceId;
   }
   return input;
 }
