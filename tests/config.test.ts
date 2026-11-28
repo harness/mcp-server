@@ -541,6 +541,14 @@ describe("ConfigSchema — boolean env var coercion", () => {
   it("HARNESS_MCP_APPS rejects unknown values", () => {
     expect(ConfigSchema.safeParse({ ...validConfig, HARNESS_MCP_APPS: "on" }).success).toBe(false);
   });
+
+  it("HARNESS_MCP_SKILLS defaults to false and accepts true", () => {
+    for (const [extra, expected] of [[{}, false], [{ HARNESS_MCP_SKILLS: "" }, false], [{ HARNESS_MCP_SKILLS: "true" }, true]] as const) {
+      const result = ConfigSchema.safeParse({ ...validConfig, ...extra });
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.HARNESS_MCP_SKILLS).toBe(expected);
+    }
+  });
 });
 
 describe("ConfigSchema — HTTPS enforcement", () => {

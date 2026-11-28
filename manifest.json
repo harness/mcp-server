@@ -55,6 +55,7 @@
         "HARNESS_BASE_URL": "${user_config.HARNESS_BASE_URL}",
         "HARNESS_SCHEMA_MODE": "${user_config.HARNESS_SCHEMA_MODE}",
         "HARNESS_MCP_APPS": "${user_config.HARNESS_MCP_APPS}",
+        "HARNESS_MCP_SKILLS": "${user_config.HARNESS_MCP_SKILLS}",
         "HARNESS_MCP_REQUEST_STATE_KEY": "${user_config.HARNESS_MCP_REQUEST_STATE_KEY}",
         "MCP_SESSION_TTL_MS": "${user_config.MCP_SESSION_TTL_MS}"
       }
@@ -164,6 +165,14 @@
       "title": "MCP Apps Views",
       "description": "off (default) or auto. off keeps text-only results. Set auto to show interactive views (pipeline execution card, dashboards) in hosts that support MCP Apps; other clients get the same text results.",
       "default": "off",
+      "required": false,
+      "sensitive": false
+    },
+    "HARNESS_MCP_SKILLS": {
+      "type": "boolean",
+      "title": "Harness Skills",
+      "description": "false (default) or true. Set true to serve Harness Skills workflows (pipelines, deployments, FME and more) that hosts supporting Skills over MCP load on demand; other clients see ordinary resources.",
+      "default": false,
       "required": false,
       "sensitive": false
     },

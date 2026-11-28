@@ -645,6 +645,7 @@ The server automatically loads environment variables from a `.env` file in the p
 | `HARNESS_READ_ONLY`         | No       | `false`                     | Block all mutating operations (create, update, delete, execute). Only list and get are allowed. Useful for shared/demo environments                                                                                                                   |
 | `HARNESS_SCHEMA_MODE`       | No       | `compact`                   | `compact` (default) or `full`. Compact replaces the per-tool resource-type enum with a plain string and shortens field copy, cutting the tool list sent to the model by about half (see `docs/schema-budget.md`). Types are discovered via `harness_describe`. Set `full` to inline every resource type. |
 | `HARNESS_MCP_APPS`          | No       | `off`                       | [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) views. `off` (default) keeps text-only results. `auto` serves the `ui://harness/app` resource and adds view data to `harness_get`, `harness_execute`, and `harness_status` results only for hosts that declare the `io.modelcontextprotocol/ui` extension; other clients still get unchanged text results |
+| `HARNESS_MCP_SKILLS`        | No       | `false`                     | [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview). `true` serves the bundled [Harness Skills](https://github.com/harness/harness-skills) workflows as `skill://harness/...` resources and declares the `io.modelcontextprotocol/skills` extension (`skills/list`, `skills/get`, `resources/directory/read`). See [Complementary Skills](#complementary-skills) |
 | `HARNESS_AUTO_APPROVE_RISK` | No       | `none`                      | Risk-based auto-approve threshold for autonomous workflows. Operations at or below this risk proceed without confirmation. Values: `none`, `low_write`, `medium_write`, `high_write`, `all`. See [Elicitation](#elicitation)                          |
 | `HARNESS_SKIP_ELICITATION`  | No       | `false`                     | **Deprecated** — use `HARNESS_AUTO_APPROVE_RISK=all` instead. Kept for backward compatibility                                                                                                                                                         |
 | `HARNESS_MCP_REQUEST_STATE_KEY` | No   | random per process          | HMAC key (at least 32 bytes) for 2026-07-28 write-confirmation state. Set the same value on every replica so a confirmation can finish on a different process                                                                                       |
@@ -2063,6 +2064,7 @@ Security exemption execute workflow:
 | `schema:///pipeline_v1` **(Alpha)**            | Harness V1 pipeline JSON Schema (simplified stages/steps format) | `application/schema+json` |
 | `schema:///agent-pipeline`                     | Harness AI agent pipeline JSON Schema                            | `application/schema+json` |
 | `agent-docs:///legacy-format`                  | Legacy agent spec format reference (`agent.step.group.steps` / `PLUGIN_TASK`), read by the `create-agent` prompt when updating an existing legacy-format agent | `text/markdown`           |
+| `skill://harness/{category}/{skill}/...`       | Harness Skills files (`SKILL.md` and supporting files), served when `HARNESS_MCP_SKILLS=true` | `text/markdown` and others |
 
 
 ## Toolset Filtering
@@ -2467,6 +2469,10 @@ HARNESS_AUTO_APPROVE_RISK=high_write
 ## Complementary Skills
 
 The Harness MCP server pairs well with **[Harness Skills](https://github.com/harness/harness-skills)** — a collection of ready-made Claude Code skills (slash commands) designed for common Harness workflows. Install them alongside this MCP server to get high-level automation like `/deploy`, `/rollback`, `/triage`, and more without writing custom prompts.
+
+With `HARNESS_MCP_SKILLS=true`, the server also serves these skills itself through the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (`io.modelcontextprotocol/skills`), so hosts that support it (for example Claude and Claude Code) can load them on demand with nothing separate to install. Each skill is exposed at `skill://harness/<category>/<skill>/SKILL.md`; shared files a skill links to are bundled under its `shared/` folder, and links to other skills use their `skill://` URIs. Clients without the extension see ordinary resources.
+
+The skills are copied from a pinned harness-skills commit into `src/data/skills/bundle.ts`. To update them, run `pnpm sync-skills` (latest `main`), `pnpm sync-skills --ref <sha>`, or `pnpm sync-skills --source <local checkout>`, then commit the regenerated bundle.
 
 ## Troubleshooting & Common Pitfalls
 

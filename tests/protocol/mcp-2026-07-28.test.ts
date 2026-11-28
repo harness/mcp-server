@@ -7,7 +7,10 @@ import {
   PROTOCOL_VERSION_META_KEY,
   createMcpHandler,
 } from "@modelcontextprotocol/server";
+import { createHash } from "node:crypto";
 import { createHarnessServer } from "../../src/index.js";
+import { loadHarnessSkills } from "../../src/resources/skills.js";
+import { HARNESS_SKILL_FILES } from "../../src/data/skills/bundle.js";
 import { makeConfig } from "../tools/diagnose/helpers.js";
 
 const VERSION = "2026-07-28";
@@ -38,10 +41,11 @@ function protocolHeaders(method: string, name?: string): Record<string, string> 
   };
 }
 
-function handler() {
+function handler(overrides: Parameters<typeof makeConfig>[0] = {}) {
   const config = makeConfig({
     HARNESS_TOOLSETS: "pipelines",
     HARNESS_MCP_REQUEST_STATE_KEY: KEY,
+    ...overrides,
   });
   return createMcpHandler(() => createHarnessServer(config).server, { legacy: "reject" });
 }
@@ -221,6 +225,73 @@ describe("MCP 2026-07-28 conformance", () => {
     await client.close();
     await server.close();
     vi.unstubAllGlobals();
+  });
+
+  describe("Skills extension", () => {
+    const SKILL_URI = "skill://harness/pipelines/create-pipeline/SKILL.md";
+    const SKILLS_ID = "io.modelcontextprotocol/skills";
+
+    async function skillsHandler() {
+      const overrides = { HARNESS_MCP_SKILLS: true, HARNESS_MCP_APPS: "auto" as const };
+      await loadHarnessSkills(makeConfig(overrides));
+      return handler(overrides);
+    }
+
+    it("is not declared when HARNESS_MCP_SKILLS is off (the default)", async () => {
+      const discovered = await post(handler(), rpc(1, "server/discover"), protocolHeaders("server/discover"));
+      const capabilities = (discovered.body.result as { capabilities?: { extensions?: Record<string, unknown> } }).capabilities;
+      expect(capabilities?.extensions?.[SKILLS_ID]).toBeUndefined();
+    });
+
+    it("declares the extension alongside MCP Apps and serves skills/list", async () => {
+      const mcp = await skillsHandler();
+      const discovered = await post(mcp, rpc(1, "server/discover"), protocolHeaders("server/discover"));
+      const capabilities = (discovered.body.result as { capabilities: { resources?: unknown; extensions: Record<string, unknown> } }).capabilities;
+      expect(capabilities.resources).toBeDefined();
+      expect(capabilities.extensions[SKILLS_ID]).toEqual({ directoryRead: true });
+      expect(capabilities.extensions["io.modelcontextprotocol/ui"]).toBeDefined();
+
+      const skillCount = Object.keys(HARNESS_SKILL_FILES).filter((path) => path.endsWith("/SKILL.md") && path.split("/").length === 3).length;
+      const uris: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const listed = await post(mcp, rpc(2, "skills/list", cursor ? { cursor } : {}), protocolHeaders("skills/list"));
+        const result = listed.body.result as { resultType: string; ttlMs: number; cacheScope: string; skills: Array<{ uri: string }>; nextCursor?: string };
+        expect(result).toMatchObject({ resultType: "complete", ttlMs: 300_000, cacheScope: "public" });
+        uris.push(...result.skills.map((skill) => skill.uri));
+        cursor = result.nextCursor;
+      } while (cursor);
+      expect(uris).toHaveLength(skillCount);
+      expect(uris).toContain(SKILL_URI);
+    });
+
+    it("serves skills/get and resources/read with matching digests", async () => {
+      const mcp = await skillsHandler();
+      const got = await post(mcp, rpc(1, "skills/get", { uri: SKILL_URI }), protocolHeaders("skills/get"));
+      const skill = (got.body.result as { skill: { frontmatter: { name: string }; resources: Array<{ uri: string; digest: string; size: number }> } }).skill;
+      expect(skill.frontmatter.name).toBe("create-pipeline");
+      const manifest = skill.resources.find((resource) => resource.uri === SKILL_URI)!;
+
+      const read = await post(mcp, rpc(2, "resources/read", { uri: SKILL_URI }), protocolHeaders("resources/read", SKILL_URI));
+      const text = (read.body.result as { contents: Array<{ text: string }> }).contents[0]!.text;
+      const bytes = Buffer.from(text, "utf8");
+      expect(bytes.byteLength).toBe(manifest.size);
+      expect(`sha256:${createHash("sha256").update(bytes).digest("hex")}`).toBe(manifest.digest);
+
+      const unknown = await post(mcp, rpc(3, "skills/get", { uri: "skill://harness/pipelines/missing/SKILL.md" }), protocolHeaders("skills/get"));
+      expect(unknown.body.error).toMatchObject({ code: -32602 });
+    });
+
+    it("keeps every relative link inside the skill that contains it", async () => {
+      const mcp = await skillsHandler();
+      const got = await post(mcp, rpc(1, "skills/get", { uri: "skill://harness/fme/create-experiment/SKILL.md" }), protocolHeaders("skills/get"));
+      const resources = (got.body.result as { skill: { resources: Array<{ uri: string }> } }).skill.resources.map((resource) => resource.uri);
+      expect(resources).toContain("skill://harness/fme/create-experiment/shared/references/fme/tool-map.md");
+      const read = await post(mcp, rpc(2, "resources/read", { uri: "skill://harness/fme/create-experiment/SKILL.md" }), protocolHeaders("resources/read", "skill://harness/fme/create-experiment/SKILL.md"));
+      const text = (read.body.result as { contents: Array<{ text: string }> }).contents[0]!.text;
+      expect(text).not.toContain("](../");
+      expect(text).toContain("](skill://harness/fme/manage-experiments/SKILL.md)");
+    });
   });
 
   it("returns -32022 for an unsupported protocol version", async () => {
