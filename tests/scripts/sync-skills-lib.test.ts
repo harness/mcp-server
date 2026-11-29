@@ -116,4 +116,18 @@ describe("renderBundle", () => {
     expect(text).toContain('{"repository":"https://example.com/repo","commit":"abc123"}');
     expect(text.indexOf('"a/SKILL.md"')).toBeLessThan(text.indexOf('"b/SKILL.md"'));
   });
+
+  it("stores identical file contents once and maps every path to them", () => {
+    const shared = "# Shared reference\n".repeat(50);
+    const files = { "a/shared/ref.md": shared, "b/shared/ref.md": shared, "a/SKILL.md": "a" };
+    const text = renderBundle({ repository: "r", commit: "c", files });
+    expect(text.split("# Shared reference").length - 1).toBe(50);
+
+    const body = text
+      .replace(/^export /gm, "")
+      .replace(/: readonly string\[\]|: Record<string, string>| as const/g, "")
+      .replace(/\]!,/g, "],");
+    const decoded = new Function(`${body}\nreturn HARNESS_SKILL_FILES;`)() as Record<string, string>;
+    expect(decoded).toEqual(files);
+  });
 });

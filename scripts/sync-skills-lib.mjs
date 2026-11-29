@@ -146,16 +146,29 @@ export function packageSkills(repoFiles) {
   return { skillCount: skillDirs.length, files, warnings };
 }
 
-/** TypeScript module that embeds the packaged files. */
+/** TypeScript module that embeds the packaged files, storing each distinct file content once. */
 export function renderBundle({ repository, commit, files }) {
-  const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  const sorted = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const contents = [];
+  const indexOf = new Map();
+  const entries = sorted.map(([filePath, content]) => {
+    if (!indexOf.has(content)) {
+      indexOf.set(content, contents.length);
+      contents.push(content);
+    }
+    return `  ${JSON.stringify(filePath)}: CONTENTS[${indexOf.get(content)}]!,`;
+  });
   return [
     `// Auto-generated from ${repository} at ${commit}.`,
     "// Do not edit manually. Run `pnpm sync-skills` to regenerate.",
     "",
     `export const HARNESS_SKILLS_SOURCE = ${JSON.stringify({ repository, commit })} as const;`,
     "",
-    `export const HARNESS_SKILL_FILES: Record<string, string> = ${JSON.stringify(sorted, null, 2)};`,
+    `const CONTENTS: readonly string[] = ${JSON.stringify(contents, null, 2)};`,
+    "",
+    "export const HARNESS_SKILL_FILES: Record<string, string> = {",
+    ...entries,
+    "};",
     "",
   ].join("\n");
 }
