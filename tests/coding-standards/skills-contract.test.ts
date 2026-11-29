@@ -28,9 +28,38 @@ function readSharedMap(): Record<string, string> {
   return out;
 }
 
+function collectTsFiles(dir: string, relPrefix = ""): string[] {
+  const results: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      results.push(...collectTsFiles(join(dir, entry.name), rel));
+    } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+      results.push(rel);
+    }
+  }
+  return results;
+}
+
 describe("Coding standards — MCP Skills contract (6-layer linter)", () => {
   const sharedFiles = readSharedMap();
   const materialized = materializeSkillFilesFromDisk(SRC_CATALOG, SRC_SHARED);
+
+  it("enforces src/skills/ as the sole entrypoint for MCP Skills (no side-door SkillsExtension or skill:// registrations)", () => {
+    const srcRoot = join(REPO_ROOT, "src");
+    const violations: string[] = [];
+    for (const relPath of collectTsFiles(srcRoot)) {
+      if (relPath.startsWith("skills/")) continue;
+      const content = readFileSync(join(srcRoot, relPath), "utf8");
+      if (/@modelcontextprotocol\/(?:server|core)\/ext\/skills/.test(content)) {
+        violations.push(`src/${relPath}: imports ext/skills outside src/skills/`);
+      }
+      if (/["'`]skill:\/\//.test(content)) {
+        violations.push(`src/${relPath}: references skill:// URI outside src/skills/`);
+      }
+    }
+    expect(violations, `Side-door skill wiring detected:\n${violations.join("\n")}`).toEqual([]);
+  });
 
   it("materializes at least one foundational domain-router skill within budget", () => {
     const skillRoots = Object.keys(materialized).filter((k) => k.endsWith("/SKILL.md"));

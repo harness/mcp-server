@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { McpServer, Resource } from "@modelcontextprotocol/server";
 import {
+  DIRECTORY_MIME_TYPE,
   SkillsExtension,
   type Skill,
   type SkillReadResult,
@@ -133,6 +134,73 @@ export function createRegistryFilteredSkillSource(
         throw new Error(`Skill integrity verification failed for ${canonical}`);
       }
       return { text: file.text, mimeType: file.mimeType };
+    },
+
+    async readDirectory(
+      uri: string,
+      { cursor }: { cursor?: string },
+    ): Promise<{ resources: Resource[]; nextCursor?: string } | undefined> {
+      const catalog = await catalogProvider();
+      const canonical = canonicalizeSkillUri(uri).replace(/\/+$/, "");
+      if (!canonical.startsWith("skill://")) return undefined;
+
+      const rest = canonical.slice("skill://".length);
+      if (!rest) return undefined;
+
+      const firstSlash = rest.indexOf("/");
+      const skillName = firstSlash === -1 ? rest : rest.slice(0, firstSlash);
+      const subDir = firstSlash === -1 ? "" : rest.slice(firstSlash + 1);
+
+      const owner = catalog.bySkillUri.get(`skill://${skillName}/SKILL.md`);
+      if (!owner || !permitted(owner)) return undefined;
+
+      const prefix = subDir === "" ? "" : `${subDir}/`;
+      const childrenByUri = new Map<string, Resource>();
+      for (const file of owner.files.values()) {
+        if (!file.relativePath.startsWith(prefix)) continue;
+        const remainder = file.relativePath.slice(prefix.length);
+        if (!remainder) continue;
+
+        const slashIdx = remainder.indexOf("/");
+        if (slashIdx === -1) {
+          childrenByUri.set(file.uri, {
+            uri: file.uri,
+            name: remainder,
+            mimeType: file.mimeType,
+            size: file.size,
+          });
+        } else {
+          const dirName = remainder.slice(0, slashIdx);
+          const dirUri = `${canonical}/${dirName}`;
+          if (!childrenByUri.has(dirUri)) {
+            childrenByUri.set(dirUri, {
+              uri: dirUri,
+              name: dirName,
+              mimeType: DIRECTORY_MIME_TYPE,
+            });
+          }
+        }
+      }
+
+      if (childrenByUri.size === 0) return undefined;
+
+      const sorted = [...childrenByUri.values()].sort((a, b) =>
+        a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0,
+      );
+      let start = 0;
+      if (cursor !== undefined) {
+        const afterUri = decodeCursor(cursor);
+        if (afterUri === undefined) return { resources: [] };
+        const idx = sorted.findIndex((r) => r.uri > afterUri);
+        start = idx === -1 ? sorted.length : idx;
+      }
+
+      const page = sorted.slice(start, start + DEFAULT_PAGE_SIZE);
+      const last = page.at(-1);
+      if (start + DEFAULT_PAGE_SIZE < sorted.length && last !== undefined) {
+        return { resources: page, nextCursor: encodeCursor(last.uri) };
+      }
+      return { resources: page };
     },
   };
 }

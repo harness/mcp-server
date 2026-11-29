@@ -86,7 +86,9 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
       capabilities?: { resources?: unknown; extensions?: Record<string, unknown> };
     };
     expect(discoverResult.capabilities?.resources).toBeDefined();
-    expect(discoverResult.capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toEqual({});
+    expect(discoverResult.capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toEqual({
+      directoryRead: true,
+    });
 
     const listed = await post(mcp, rpc(2, "skills/list"), protocolHeaders("skills/list"));
     expect(listed.status).toBe(200);
@@ -143,6 +145,43 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     const resList = await post(mcp, rpc(99, "resources/list"), protocolHeaders("resources/list"));
     const listedResources = (resList.body.result as { resources?: Array<{ uri: string }> }).resources ?? [];
     expect(listedResources.some((r) => r.uri.startsWith("skill://"))).toBe(false);
+
+    // resources/directory/read lists skill root and nested references/ directory
+    const rootDir = await post(
+      mcp,
+      rpc(100, "resources/directory/read", { uri: "skill://harness-platform-conventions" }),
+      protocolHeaders("resources/directory/read", "skill://harness-platform-conventions"),
+    );
+    expect(rootDir.status).toBe(200);
+    const rootChildren = (
+      rootDir.body.result as { resources?: Array<{ uri: string; name: string; mimeType?: string }> }
+    ).resources ?? [];
+    expect(rootChildren).toContainEqual(
+      expect.objectContaining({ uri: "skill://harness-platform-conventions/SKILL.md", name: "SKILL.md" }),
+    );
+    expect(rootChildren).toContainEqual({
+      uri: "skill://harness-platform-conventions/references",
+      name: "references",
+      mimeType: "inode/directory",
+    });
+
+    const refsDir = await post(
+      mcp,
+      rpc(101, "resources/directory/read", { uri: "skill://harness-platform-conventions/references" }),
+      protocolHeaders("resources/directory/read", "skill://harness-platform-conventions/references"),
+    );
+    expect(refsDir.status).toBe(200);
+    const refUris = (
+      (refsDir.body.result as { resources?: Array<{ uri: string }> }).resources ?? []
+    ).map((r) => r.uri);
+    expect(refUris).toContain("skill://harness-platform-conventions/references/scope-resolution.md");
+
+    const fileAsDir = await post(
+      mcp,
+      rpc(102, "resources/directory/read", { uri: "skill://harness-platform-conventions/SKILL.md" }),
+      protocolHeaders("resources/directory/read", "skill://harness-platform-conventions/SKILL.md"),
+    );
+    expect((fileAsDir.body.error as { code?: number } | undefined)?.code).toBe(-32602);
   });
 
   it("filters skills by active HARNESS_TOOLSETS and rejects skills/get with -32602 when toolset is inactive", async () => {

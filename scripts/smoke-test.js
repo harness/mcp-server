@@ -123,6 +123,7 @@ async function main() {
     HARNESS_PROJECT: "smoke",
     HARNESS_API_TIMEOUT_MS: "30000",
     HARNESS_MAX_RETRIES: "3",
+    HARNESS_SEARCH_PROVIDER: process.env.HARNESS_SEARCH_PROVIDER || "none",
     LOG_LEVEL: "error",
     ...(process.env.HARNESS_TOOLSETS ? { HARNESS_TOOLSETS: process.env.HARNESS_TOOLSETS } : {}),
     ...(process.env.HARNESS_READ_ONLY ? { HARNESS_READ_ONLY: process.env.HARNESS_READ_ONLY } : {}),
