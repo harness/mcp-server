@@ -74,7 +74,7 @@ function normalizeTriggerBody(
 // ---------------------------------------------------------------------------
 
 const pipelineV1CreateSchema: BodySchema = {
-  description: "V1 pipeline definition. Pass pipeline_yaml (YAML string of the v1 pipeline definition), identifier, and name. The version field defaults to '1'. Alternatively, pass a raw YAML string as body — identifier (from pipeline.identifier or v1 pipeline.id) and name will be extracted from the YAML. You can also pass {pipeline: {...}} as a JSON object which will be serialized to YAML automatically. For remote/Git-backed pipelines, pass Git Experience fields via params (store_type, repo_name, branch, file_path, connector_ref) or body.git_details — they are sent in the JSON body, not as query params.",
+  description: "V1 pipeline definition. Pass pipeline_yaml (YAML string of the v1 pipeline definition), identifier, and name. The version field defaults to '1'. Alternatively, pass a raw YAML string as body — identifier (from pipeline.id) and name will be extracted from the YAML. You can also pass {pipeline: {...}} as a JSON object which will be serialized to YAML automatically. For remote/Git-backed pipelines, pass Git Experience fields via params (store_type, repo_name, branch, file_path, connector_ref) or body.git_details — they are sent in the JSON body, not as query params.",
   fields: [
     { name: "pipeline_yaml", type: "string", required: true, description: "Pipeline YAML string (the v1 pipeline definition including 'pipeline:' root key)" },
     { name: "identifier", type: "string", required: true, description: "Unique pipeline identifier" },
@@ -403,18 +403,214 @@ async function preparePipelineRetry({ client, input, registry, signal }: Preflig
   }
 }
 
-const pipelineGitUpdatePreflight = remoteGitUpdatePreflight({
+const V1_ONLY_PIPELINE_KEYS = [
+  "id",
+  "clone",
+  "inputs",
+  "allow-stage-executions",
+  "fixed-inputs-on-rerun",
+  "delegate",
+  "env",
+  "repo",
+  "barriers",
+  "if",
+  "on",
+  "notifications",
+] as const;
+
+const V0_ONLY_PIPELINE_KEYS = [
+  "identifier",
+  "orgIdentifier",
+  "projectIdentifier",
+  "properties",
+  "variables",
+  "allowStageExecutions",
+  "fixedInputsOnRerun",
+  "delegateSelectors",
+  "flowControl",
+  "notificationRules",
+  "runtimeInputConfig",
+  "identities",
+] as const;
+
+const V0_STAGE_WRAPPER_KEYS = new Set(["stage", "parallel", "insert"]);
+const V0_STEP_WRAPPER_KEYS = new Set(["step", "parallel", "stepGroup", "insert"]);
+const LOWERCASE_V0_STAGE_TYPES = new Set(["ci", "cd", "deployment", "custom", "approval", "security", "iacm", "idp"]);
+
+function tryParseYamlRecord(raw: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = YAML.parse(raw);
+    return asRecord(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Deterministic v0/v1 pipeline dialect mismatch guard (`pipeline` vs `pipeline_v1`).
+ * Catches v1 YAML/envelopes sent to `resource_type="pipeline"` and v0 YAML/objects
+ * sent to `resource_type="pipeline_v1"` before elicitation, preflight GETs, or writes.
+ */
+export function assertPipelineDialectMatch(resourceType: string, body: unknown): void {
+  if (resourceType !== "pipeline" && resourceType !== "pipeline_v1") return;
+
+  const b = asRecord(body);
+  let doc: Record<string, unknown> | undefined;
+  const envelopeReasons: string[] = [];
+
+  if (typeof body === "string") {
+    doc = tryParseYamlRecord(body);
+  } else if (b) {
+    if (resourceType === "pipeline" && typeof b.pipeline_yaml === "string" && b.yamlPipeline === undefined) {
+      envelopeReasons.push(
+        "body.pipeline_yaml is a pipeline_v1 envelope field (v0 expects raw YAML, body.yamlPipeline, or body.pipeline)",
+      );
+      doc = tryParseYamlRecord(b.pipeline_yaml);
+    } else if (typeof b.yamlPipeline === "string") {
+      doc = tryParseYamlRecord(b.yamlPipeline);
+    } else if (typeof b.pipeline_yaml === "string") {
+      doc = tryParseYamlRecord(b.pipeline_yaml);
+    } else if (asRecord(b.pipeline)) {
+      doc = b;
+    } else if (resourceType === "pipeline_v1") {
+      doc = b;
+    }
+  }
+
+  if (resourceType === "pipeline") {
+    const v1Reasons = [...envelopeReasons];
+    if (doc) {
+      if ("version" in doc && "pipeline" in doc) {
+        v1Reasons.push('root "version" key');
+      }
+      const p = asRecord(doc.pipeline);
+      if (p) {
+        for (const k of V1_ONLY_PIPELINE_KEYS) {
+          if (k in p) v1Reasons.push(`pipeline.${k}`);
+        }
+        if (Array.isArray(p.stages)) {
+          for (const [idx, item] of p.stages.entries()) {
+            const stItem = asRecord(item);
+            if (!stItem) continue;
+            const keys = Object.keys(stItem);
+            if (keys.length > 0 && !keys.some((k) => V0_STAGE_WRAPPER_KEYS.has(k))) {
+              v1Reasons.push(
+                `pipeline.stages[${idx}] missing v0 "stage:" wrapper (found: ${keys.slice(0, 4).join(", ")})`,
+              );
+              continue;
+            }
+            if (Array.isArray(stItem.parallel)) {
+              const bareParallel = stItem.parallel.some((el) => {
+                const rec = asRecord(el);
+                if (!rec) return false;
+                const elKeys = Object.keys(rec);
+                return elKeys.length > 0 && !elKeys.some((k) => V0_STAGE_WRAPPER_KEYS.has(k));
+              });
+              if (bareParallel) {
+                v1Reasons.push(`pipeline.stages[${idx}].parallel item missing v0 "stage:" wrapper`);
+              }
+            }
+            const st = asRecord(stItem.stage);
+            if (st) {
+              if (typeof st.type === "string" && LOWERCASE_V0_STAGE_TYPES.has(st.type)) {
+                v1Reasons.push(
+                  `pipeline.stages[${idx}].stage.type="${st.type}" (v0 stage types are PascalCase: CI, Deployment, Custom, Approval, SecurityTests, IACM, IDP)`,
+                );
+              }
+              const spec = asRecord(st.spec);
+              if (spec && Array.isArray(spec.steps) && spec.execution === undefined) {
+                v1Reasons.push(
+                  `pipeline.stages[${idx}].stage.spec.steps (v0 nests steps under stage.spec.execution.steps)`,
+                );
+              }
+              const execSteps = asRecord(spec?.execution)?.steps;
+              if (Array.isArray(execSteps)) {
+                const bareStep = execSteps.some((el) => {
+                  const rec = asRecord(el);
+                  if (!rec) return false;
+                  const elKeys = Object.keys(rec);
+                  return elKeys.length > 0 && !elKeys.some((k) => V0_STEP_WRAPPER_KEYS.has(k));
+                });
+                if (bareStep) {
+                  v1Reasons.push(
+                    `pipeline.stages[${idx}].stage.spec.execution.steps item missing v0 "step:" wrapper`,
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if (v1Reasons.length > 0) {
+      throw new Error(
+        `Pipeline dialect mismatch: resource_type="pipeline" expects Harness v0 YAML, but detected v1 syntax (${v1Reasons.slice(0, 4).join("; ")}). ` +
+          `Use resource_type="pipeline_v1" (and validate with harness_schema(resource_type="pipeline_v1")) for v1 pipelines, ` +
+          `or rewrite in v0 format (pipeline.identifier, stages[].stage with PascalCase type and spec.execution.steps[].step, <+...> expressions).`,
+      );
+    }
+    return;
+  }
+
+  // resourceType === "pipeline_v1"
+  if (!doc) return;
+  const v0Reasons: string[] = [];
+  const innerPipe = asRecord(doc.pipeline);
+  const p = innerPipe ?? doc;
+  const allowOuterIdentifier = !innerPipe && b !== undefined;
+
+  for (const k of V0_ONLY_PIPELINE_KEYS) {
+    if (k === "identifier" && allowOuterIdentifier) continue;
+    if (k in p) v0Reasons.push(`pipeline.${k}`);
+  }
+  if (Array.isArray(p.stages)) {
+    for (const [idx, item] of p.stages.entries()) {
+      const stItem = asRecord(item);
+      if (!stItem) continue;
+      if ("stage" in stItem) {
+        v0Reasons.push(`pipeline.stages[${idx}].stage wrapper (v1 stages are flat objects without "stage:")`);
+      } else if (
+        Array.isArray(stItem.parallel) &&
+        stItem.parallel.some((el) => {
+          const rec = asRecord(el);
+          return rec !== undefined && "stage" in rec;
+        })
+      ) {
+        v0Reasons.push(`pipeline.stages[${idx}].parallel[].stage wrapper`);
+      }
+    }
+  }
+  if (v0Reasons.length > 0) {
+    throw new Error(
+      `Pipeline dialect mismatch: resource_type="pipeline_v1" expects Harness v1 YAML, but detected v0 syntax (${v0Reasons.slice(0, 4).join("; ")}). ` +
+        `Use resource_type="pipeline" (and validate with harness_schema(resource_type="pipeline")) for v0 pipelines, ` +
+        `or rewrite in v1 format (pipeline.id instead of identifier, omit orgIdentifier/projectIdentifier, clone instead of properties.ci.codebase, inputs instead of variables, flat stages[] without stage: wrapper, \${{ ... }} expressions).`,
+    );
+  }
+}
+
+const rawPipelineGitUpdatePreflight = remoteGitUpdatePreflight({
   resourceType: "pipeline",
   idKeys: ["pipeline_id"],
   copyNameTo: "pipeline_name",
 });
 
-const pipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
+const pipelineGitUpdatePreflight = async (ctx: PreflightContext): Promise<void> => {
+  assertPipelineDialectMatch("pipeline", ctx.input.body);
+  await rawPipelineGitUpdatePreflight(ctx);
+};
+
+const rawPipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
   resourceType: "pipeline_v1",
   idKeys: ["pipeline_id"],
   getDefaults: { load_from_fallback_branch: true },
   copyNameTo: "pipeline_name",
 });
+
+const pipelineV1GitUpdatePreflight = async (ctx: PreflightContext): Promise<void> => {
+  assertPipelineDialectMatch("pipeline_v1", ctx.input.body);
+  await rawPipelineV1GitUpdatePreflight(ctx);
+};
 
 /**
  * Build the v1 JSON body for pipeline create/update.
@@ -427,6 +623,7 @@ const pipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
 function buildV1PipelineBody(input: Record<string, unknown>): Record<string, unknown> {
   const b = input.body as Record<string, unknown> | string | undefined;
   if (!b) throw new Error("body is required for v1 pipeline create/update");
+  assertPipelineDialectMatch("pipeline_v1", b);
 
   let pipelineYaml: string;
   let identifier: string | undefined;
@@ -606,6 +803,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           },
           bodyBuilder: (input) => {
             const b = input.body;
+            assertPipelineDialectMatch("pipeline", b);
             if (typeof b === "string") {
               return b;
             }
@@ -642,6 +840,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           },
           bodyBuilder: (input) => {
             const b = input.body;
+            assertPipelineDialectMatch("pipeline", b);
             if (typeof b === "string") {
               return b;
             }
@@ -864,7 +1063,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           bodyBuilder: buildV1PipelineBody,
           responseExtractor: passthrough,
           paramsSchema: PIPELINE_V1_CREATE_PARAMS,
-          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from pipeline.identifier or v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
+          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
           bodySchema: pipelineV1CreateSchema,
         },
         update: {

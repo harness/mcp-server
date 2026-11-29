@@ -14,6 +14,7 @@ import { orgIdField, projectIdField, resourceScopeField, resourceTypeSchema } fr
 import { fieldCopy } from "./field-copy.js";
 import { createOutputSchema, compactOutputSchema } from "./output-schemas.js";
 import { canonicalizeResourceTypes } from "../utils/canonical-resource-type.js";
+import { assertPipelineDialectMatch } from "../registry/toolsets/pipelines.js";
 
 export function registerCreateTool(server: McpServer, registry: Registry, client: HarnessClient, config: Config): void {
   const creatableTypes = registry.getTypesForOperation("create");
@@ -81,6 +82,7 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
           );
           return errorResult(reason);
         }
+        assertPipelineDialectMatch(args.resource_type, coercedBody);
         const bodyPreview = formatBodyPreview(args.body);
         const elicit = await confirmViaElicitation({
           server,
