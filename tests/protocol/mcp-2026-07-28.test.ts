@@ -287,10 +287,22 @@ describe("MCP 2026-07-28 conformance", () => {
     );
     expect(patBobReplay.body.error).toMatchObject({ code: -32602 });
 
+    // Same principal (Alice) switched to a different account cannot replay acct-1's requestState
+    const crossAccountReplay = await runWithHarnessRequestCredentials(
+      { accountId: "acct-2", identitySubject: "user-alice", accessToken: "tok-acct2" },
+      () => post(replica2, rpc(5, "tools/call", {
+        name: "harness_delete",
+        arguments: deleteArgs,
+        inputResponses: { confirm: { action: "accept", content: { confirm: true } } },
+        requestState: state,
+      }), protocolHeaders("tools/call", "harness_delete")),
+    );
+    expect(crossAccountReplay.body.error).toMatchObject({ code: -32602 });
+
     // Alice (even after accessToken refresh!) succeeds cleanly on Replica 2
     const aliceAccept = await runWithHarnessRequestCredentials(
       { accountId: "acct-1", identitySubject: "user-alice", accessToken: "tok-v2-refreshed" },
-      () => post(replica2, rpc(5, "tools/call", {
+      () => post(replica2, rpc(6, "tools/call", {
         name: "harness_delete",
         arguments: deleteArgs,
         inputResponses: { confirm: { action: "accept", content: { confirm: true } } },

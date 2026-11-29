@@ -24,7 +24,7 @@ import { registerAllPrompts } from "./prompts/index.js";
 import { parseArgs, resolvePort, getVersion } from "./utils/cli.js";
 import { configureElicitation, confirmationRequestStateVerifier } from "./utils/elicitation.js";
 import { resolveCorsAllowOrigin, resolveHttpHostValidationOptions } from "./utils/http-hosts.js";
-import { createMcpHttpAuthMiddleware, validateHttpAuthForBindHost } from "./utils/http-auth.js";
+import { createMcpHttpAuthMiddleware, isLoopbackBindHost, validateHttpAuthForBindHost } from "./utils/http-auth.js";
 import {
   refreshOAuthSessionCredential,
   registerOAuthProtectedResourceRoutes,
@@ -413,6 +413,7 @@ async function startHttp(config: Config, port: number): Promise<void> {
   app.use(json({ limit: maxBodySize }));
 
   if (
+    !isLoopbackBindHost(host) &&
     (config.HARNESS_MCP_MODE === "multi-user" ||
       config.HARNESS_MCP_MODE === "oauth" ||
       config.HARNESS_MCP_MODE === "oauth-proxy") &&

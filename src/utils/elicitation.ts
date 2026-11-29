@@ -112,7 +112,7 @@ export function describeBlockedAudit(result: ElicitationResult): string {
 /**
  * Bind `requestState` tokens to `(method, accountId, authenticatedPrincipal)` so a
  * confirmation minted for one user or account is cryptographically rejected if
- * replayed by another principal (docs/coding-standards.md §16, §18 INV-09).
+ * replayed by another principal (docs/coding-standards.md §9, §16).
  *
  * `RequestStateCodec` hashes the returned string via keyed HMAC (`mcp.requestState.bind:`),
  * so principal identifiers never appear in clear on the wire; API keys are additionally
