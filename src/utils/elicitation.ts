@@ -9,6 +9,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import { createLogger } from "./logger.js";
+import { currentHarnessRequestCredentials } from "../client/request-credentials.js";
 import { type RiskLevel, type AutoApproveRisk, shouldAutoApprove, requiresConfirmation } from "../registry/types.js";
 
 const log = createLogger("elicitation");
@@ -108,12 +109,35 @@ export function describeBlockedAudit(result: ElicitationResult): string {
   return `Operation ${result.reason ?? "declined"} by user (${result.method})`;
 }
 
+/**
+ * Bind `requestState` tokens to `(method, accountId, authenticatedPrincipal)` so a
+ * confirmation minted for one user or account is cryptographically rejected if
+ * replayed by another principal (docs/coding-standards.md §16, §18 INV-09).
+ *
+ * `RequestStateCodec` hashes the returned string via keyed HMAC (`mcp.requestState.bind:`),
+ * so principal identifiers never appear in clear on the wire; API keys are additionally
+ * SHA-256 hashed before entering the bind string.
+ */
+export function requestPrincipalBinding(ctx: ServerContext): string {
+  const creds = currentHarnessRequestCredentials();
+  const accountId = creds?.accountId ?? "";
+  let principal = "local";
+  if (creds?.identitySubject) {
+    principal = `oauth:${creds.identitySubject}`;
+  } else if (creds?.apiKey) {
+    principal = `apikey:${createHash("sha256").update(creds.apiKey).digest("hex")}`;
+  } else if (ctx.http?.authInfo?.clientId) {
+    principal = `http:${ctx.http.authInfo.clientId}`;
+  }
+  return `${ctx.mcpReq.method}\0${accountId}\0${principal}`;
+}
+
 /** Module-level auto-approve threshold (set via HARNESS_AUTO_APPROVE_RISK). */
 let _autoApproveRisk: AutoApproveRisk = "none";
 let _requestStateCodec = createRequestStateCodec<ConfirmationState>({
   key: randomBytes(32),
   ttlSeconds: 600,
-  bind: (ctx) => ctx.mcpReq.method,
+  bind: requestPrincipalBinding,
 });
 
 /**
@@ -126,7 +150,7 @@ export function configureElicitation(opts: { autoApproveRisk?: AutoApproveRisk; 
     _requestStateCodec = createRequestStateCodec<ConfirmationState>({
       key: opts.requestStateKey,
       ttlSeconds: 600,
-      bind: (ctx) => ctx.mcpReq.method,
+      bind: requestPrincipalBinding,
     });
   }
 }
