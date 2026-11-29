@@ -17,7 +17,10 @@ const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const URL_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/;
 const LINK_DEST_RE = /(\]\(\s*)(<[^>]*>|[^\s)]+)/g;
 const CODE_SPAN_RE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
-const PATH_MENTION_RE = /^(\.\.\/)*(\.\/)?(references|templates|skills)\/[^\s<*{]+\.md(#[^\s]*)?$/;
+// Mirrors harness-skills scripts/check_links.py: whole-span repo paths agents follow as links.
+const PATH_MENTION_RE = /^(\.\.\/)*(\.\/)?((references|templates|skills)\/|[a-z0-9-]+\/references\/)[A-Za-z0-9_./-]+\.md(#[A-Za-z0-9_-]+)?$/;
+const ROOT_PREFIX_RE = /^(references|templates|skills)\//;
+const SKILL_REFERENCES_RE = /^[a-z0-9-]+\/references\//;
 
 const posix = path.posix;
 
@@ -38,11 +41,38 @@ function isInside(file, dir) {
   return file.startsWith(`${dir}/`);
 }
 
+/** Lines that are outside YAML frontmatter and fenced code, per CommonMark fence rules (as check_links.py). */
+function proseLines(lines) {
+  const prose = new Array(lines.length).fill(true);
+  let start = 0;
+  if (lines[0] === "---") {
+    const end = lines.indexOf("---", 1);
+    if (end !== -1) {
+      for (let i = 0; i <= end; i++) prose[i] = false;
+      start = end + 1;
+    }
+  }
+  let fence;
+  for (let i = start; i < lines.length; i++) {
+    const match = FENCE_RE.exec(lines[i]);
+    if (match) {
+      const marker = match[1];
+      if (fence === undefined) fence = { char: marker[0], length: marker.length };
+      else if (marker[0] === fence.char && marker.length >= fence.length && lines[i].slice(match[0].length).trim() === "") fence = undefined;
+      prose[i] = false;
+      continue;
+    }
+    if (fence !== undefined) prose[i] = false;
+  }
+  return prose;
+}
+
 /**
  * Package one skill. Returns its files keyed by path under the output root
  * (`<category>/<name>/...`) and a list of links that could not be resolved.
  */
 export function packageSkill(repoFiles, skillDir, skillDirs) {
+  const owningSkill = (repoPath) => skillDirs.find((dir) => isInside(repoPath, dir));
   const outRoot = skillDir.replace(/^skills\//, "");
   const out = {};
   const warnings = [];
@@ -66,7 +96,9 @@ export function packageSkill(repoFiles, skillDir, skillDirs) {
   /** Resolve `target` (no anchor) to a repo path, or undefined. */
   const resolveTarget = (fromRepoPath, target, isMention) => {
     const bases = [posix.dirname(fromRepoPath)];
-    if (isMention) bases.push(isInside(fromRepoPath, skillDir) ? skillDir : "", "");
+    const owner = owningSkill(fromRepoPath);
+    if (isMention && ROOT_PREFIX_RE.test(target)) bases.push(...(owner ? [owner] : []), "");
+    if (isMention && owner && SKILL_REFERENCES_RE.test(target)) bases.push(posix.dirname(owner));
     for (const base of bases) {
       const candidate = posix.normalize(posix.join(base, target));
       if (candidate.startsWith("../")) continue;
@@ -81,29 +113,24 @@ export function packageSkill(repoFiles, skillDir, skillDirs) {
     if (target === "" || URL_RE.test(target) || target.startsWith("/")) return undefined;
     const resolved = resolveTarget(fromRepoPath, decodeURI(target), isMention);
     if (resolved === undefined) {
-      if (!isMention) warnings.push(`${fromRepoPath}: unresolved link ${rawTarget}`);
+      warnings.push(`${fromRepoPath}: unresolved ${isMention ? "path mention" : "link"} ${rawTarget}`);
       return undefined;
     }
     const resolvedDir = posix.dirname(resolved);
     if (posix.basename(resolved) === "SKILL.md" && resolvedDir !== skillDir && skillDirs.includes(resolvedDir)) {
       return `${SKILL_URI_PREFIX}/${resolvedDir.replace(/^skills\//, "")}/SKILL.md${anchor}`;
     }
+    if (isInside(resolved, skillDir) && isInside(fromRepoPath, skillDir)) return undefined;
     if (!isInside(resolved, skillDir)) enqueue(resolved);
     const from = posix.dirname(outPathFor(fromRepoPath));
-    const relative = posix.relative(from, outPathFor(resolved));
-    const unchanged = posix.normalize(posix.join(posix.dirname(fromRepoPath), target)) === resolved
-      && isInside(resolved, skillDir);
-    return unchanged ? undefined : `${relative}${anchor}`;
+    return `${posix.relative(from, outPathFor(resolved))}${anchor}`;
   };
 
   const rewriteMarkdown = (repoPath, text) => {
-    let inFence = false;
-    return text.split("\n").map((line) => {
-      if (FENCE_RE.test(line)) {
-        inFence = !inFence;
-        return line;
-      }
-      if (inFence) return line;
+    const lines = text.split("\n");
+    const prose = proseLines(lines);
+    return lines.map((line, i) => {
+      if (!prose[i]) return line;
       const rewriteLinks = (segment) => segment.replace(LINK_DEST_RE, (match, open, dest) => {
         const bracketed = dest.startsWith("<") && dest.endsWith(">");
         const target = bracketed ? dest.slice(1, -1) : dest;

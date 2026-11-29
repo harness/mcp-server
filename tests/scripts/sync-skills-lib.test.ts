@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { SkillsExtension, memorySkillFiles } from "@modelcontextprotocol/server/ext/skills";
 import {
   findSkillDirs,
@@ -80,6 +84,66 @@ describe("packageSkill", () => {
     expect(warnings).toEqual(["skills/cat/alpha/SKILL.md: unresolved link ../../../references/missing.md"]);
   });
 
+  it("resolves mentions in a file copied from another skill against that skill's root", () => {
+    const files = {
+      "skills/cat/user/SKILL.md": skill("user", "Read [step](../owner/references/step.md)."),
+      "skills/cat/owner/SKILL.md": skill("owner", "Owner."),
+      "skills/cat/owner/references/step.md": "Pair with `references/group.md`.\n",
+      "skills/cat/owner/references/group.md": "# Group\n",
+    };
+    const { files: out, warnings } = packageSkill(files, "skills/cat/user", findSkillDirs(files));
+    expect(warnings).toEqual([]);
+    expect(out["cat/user/shared/skills/cat/owner/references/step.md"]).toBe("Pair with `group.md`.\n");
+    expect(out["cat/user/shared/skills/cat/owner/references/group.md"]).toBe("# Group\n");
+  });
+
+  it("resolves `<skill>/references/...` mentions against the category folder", () => {
+    const files = {
+      "skills/cat/user/SKILL.md": skill("user", "See `owner/references/step.md#usage`."),
+      "skills/cat/owner/SKILL.md": skill("owner", "Owner."),
+      "skills/cat/owner/references/step.md": "# Step\n",
+    };
+    const { files: out, warnings } = packageSkill(files, "skills/cat/user", findSkillDirs(files));
+    expect(warnings).toEqual([]);
+    expect(out["cat/user/SKILL.md"]).toContain("`shared/skills/cat/owner/references/step.md#usage`");
+    expect(out["cat/user/shared/skills/cat/owner/references/step.md"]).toBe("# Step\n");
+  });
+
+  it("warns on an unresolved path mention", () => {
+    const files = { "skills/cat/user/SKILL.md": skill("user", "See `references/gone.md`.") };
+    expect(packageSkill(files, "skills/cat/user", findSkillDirs(files)).warnings).toEqual([
+      "skills/cat/user/SKILL.md: unresolved path mention references/gone.md",
+    ]);
+  });
+
+  it("follows CommonMark fences and skips YAML frontmatter, as check_links.py does", () => {
+    const shared = "../../../references/shared.md";
+    const body = [
+      "~~~",
+      `[tilde](${shared})`,
+      "~~~",
+      "````markdown",
+      "```",
+      `[nested](${shared})`,
+      "```",
+      `[still fenced](${shared})`,
+      "```` not a close",
+      `[after info string](${shared})`,
+      "````",
+      `[prose](${shared})`,
+    ].join("\n");
+    const files = {
+      ...repo(),
+      "skills/cat/alpha/SKILL.md": `---\nname: alpha\ndescription: See [shared](${shared})\n---\n\n${body}\n`,
+    };
+    const text = packageSkill(files, "skills/cat/alpha", findSkillDirs(files)).files["cat/alpha/SKILL.md"]!;
+    expect(text).toContain(`description: See [shared](${shared})`);
+    for (const label of ["tilde", "nested", "still fenced", "after info string"]) {
+      expect(text).toContain(`[${label}](${shared})`);
+    }
+    expect(text).toContain("[prose](shared/references/shared.md)");
+  });
+
   it("keeps every relative link inside the skill folder", () => {
     for (const [path, text] of Object.entries(out)) {
       for (const [, target] of text.matchAll(/\]\(([^)#\s]+)/g)) {
@@ -107,6 +171,62 @@ describe("packageSkills", () => {
       "skill://harness/cat/alpha/SKILL.md",
       "skill://harness/cat/beta/SKILL.md",
     ]);
+  });
+});
+
+describe("sync-skills script", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function source(files: Record<string, string>): string {
+    const dir = mkdtempSync(join(tmpdir(), "sync-skills-src-"));
+    dirs.push(dir);
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), content);
+    }
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("add", "-A");
+    git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init");
+    return dir;
+  }
+
+  function run(dir: string) {
+    const out = join(dir, "out", "bundle.ts");
+    const result = spawnSync(process.execPath, ["scripts/sync-skills.mjs", "--source", dir, "--out", out], { encoding: "utf8" });
+    return { ...result, out };
+  }
+
+  it("writes the bundle and records the source commit", () => {
+    const dir = source(repo() as Record<string, string>);
+    const files = repo();
+    delete files["skills/cat/alpha/SKILL.md"];
+    files["skills/cat/alpha/SKILL.md"] = skill("alpha", "Read [shared](../../../references/shared.md).");
+    writeFileSync(join(dir, "skills/cat/alpha/SKILL.md"), files["skills/cat/alpha/SKILL.md"]);
+    execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qam", "fix"], { cwd: dir });
+    const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+    const result = run(dir);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(result.out, "utf8")).toContain(`"commit":"${commit}"`);
+  });
+
+  it("fails without writing when a reference does not resolve", () => {
+    const result = run(source(repo() as Record<string, string>));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("skills/cat/alpha/SKILL.md: unresolved link ../../../references/missing.md");
+    expect(() => readFileSync(result.out)).toThrow();
+  });
+
+  it("refuses a --source checkout with uncommitted changes to tracked files", () => {
+    const dir = source({ "skills/cat/beta/SKILL.md": skill("beta", "Clean.") });
+    writeFileSync(join(dir, "skills/cat/beta/SKILL.md"), skill("beta", "Edited."));
+    const result = run(dir);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("has uncommitted changes");
   });
 });
 

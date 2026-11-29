@@ -282,6 +282,25 @@ describe("MCP 2026-07-28 conformance", () => {
       expect(unknown.body.error).toMatchObject({ code: -32602 });
     });
 
+    it("serves resources/directory/read for skill roots and nested shared folders", async () => {
+      const mcp = await skillsHandler();
+      const read = async (id: number, uri: string) => {
+        const response = await post(mcp, rpc(id, "resources/directory/read", { uri }), protocolHeaders("resources/directory/read", uri));
+        return response.body;
+      };
+      const children = (body: Record<string, unknown>) =>
+        (body.result as { resources: Array<{ uri: string; mimeType?: string }> }).resources;
+
+      const root = children(await read(1, "skill://harness/fme/create-experiment"));
+      expect(root).toContainEqual(expect.objectContaining({ uri: "skill://harness/fme/create-experiment/SKILL.md" }));
+      expect(root).toContainEqual({ uri: "skill://harness/fme/create-experiment/shared", name: "shared", mimeType: "inode/directory" });
+
+      const nested = children(await read(2, "skill://harness/fme/create-experiment/shared/references/fme"));
+      expect(nested.map((resource) => resource.uri)).toContain("skill://harness/fme/create-experiment/shared/references/fme/tool-map.md");
+
+      expect((await read(3, "skill://harness/fme/create-experiment/SKILL.md")).error).toMatchObject({ code: -32602 });
+    });
+
     it("keeps every relative link inside the skill that contains it", async () => {
       const mcp = await skillsHandler();
       const got = await post(mcp, rpc(1, "skills/get", { uri: "skill://harness/fme/create-experiment/SKILL.md" }), protocolHeaders("skills/get"));

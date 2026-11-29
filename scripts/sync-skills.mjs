@@ -5,7 +5,8 @@
  * Usage:
  *   pnpm sync-skills                     # latest main
  *   pnpm sync-skills --ref <sha|branch>  # a specific commit
- *   pnpm sync-skills --source <dir>      # a local checkout (its HEAD commit is recorded)
+ *   pnpm sync-skills --source <dir>      # a local checkout with no uncommitted changes (its HEAD commit is recorded)
+ *   pnpm sync-skills --out <file>        # write somewhere other than src/data/skills/bundle.ts
  */
 
 import { execFileSync } from "node:child_process";
@@ -19,10 +20,11 @@ const REPOSITORY = "https://github.com/harness/harness-skills";
 const OUTPUT = path.join("src", "data", "skills", "bundle.ts");
 
 function parseArgs(argv) {
-  const args = { ref: "main", source: undefined };
+  const args = { ref: "main", source: undefined, out: OUTPUT };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--ref") args.ref = argv[++i];
     else if (argv[i] === "--source") args.source = argv[++i];
+    else if (argv[i] === "--out") args.out = argv[++i];
     else throw new Error(`Unknown argument: ${argv[i]}`);
   }
   return args;
@@ -59,18 +61,23 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const dir = args.source ?? checkout(args.ref);
   try {
+    if (args.source && git(dir, "status", "--porcelain", "--untracked-files=no") !== "") {
+      throw new Error(`${dir} has uncommitted changes; commit or stash them so the bundle matches its recorded commit`);
+    }
     const commit = git(dir, "rev-parse", "HEAD");
     const { skillCount, files, warnings } = packageSkills(readRepoFiles(dir));
-    for (const warning of warnings) console.warn(`warning: ${warning}`);
+    if (warnings.length > 0) {
+      throw new Error(`Unresolved references; fix them in harness-skills first:\n${warnings.join("\n")}`);
+    }
 
     const catalog = await SkillsExtension.load(memorySkillFiles(files), { prefix: "harness", strict: true });
     if (catalog.entries.length !== skillCount) {
       throw new Error(`Expected ${skillCount} skills, the SDK catalog has ${catalog.entries.length}`);
     }
 
-    fs.mkdirSync(path.dirname(OUTPUT), { recursive: true });
-    fs.writeFileSync(OUTPUT, renderBundle({ repository: REPOSITORY, commit, files }));
-    console.log(`Saved ${OUTPUT}: ${skillCount} skills, ${Object.keys(files).length} files from ${commit}`);
+    fs.mkdirSync(path.dirname(args.out), { recursive: true });
+    fs.writeFileSync(args.out, renderBundle({ repository: REPOSITORY, commit, files }));
+    console.log(`Saved ${args.out}: ${skillCount} skills, ${Object.keys(files).length} files from ${commit}`);
   } finally {
     if (!args.source) fs.rmSync(dir, { recursive: true, force: true });
   }

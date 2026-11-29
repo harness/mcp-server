@@ -2472,7 +2472,7 @@ The Harness MCP server pairs well with **[Harness Skills](https://github.com/har
 
 With `HARNESS_MCP_SKILLS=true`, the server also serves these skills itself through the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (`io.modelcontextprotocol/skills`), so hosts that support it (for example Claude and Claude Code) can load them on demand with nothing separate to install. Each skill is exposed at `skill://harness/<category>/<skill>/SKILL.md`; shared files a skill links to are bundled under its `shared/` folder, and links to other skills use their `skill://` URIs. Clients without the extension see ordinary resources.
 
-The skills are copied from a pinned harness-skills commit into `src/data/skills/bundle.ts`. To update them, run `pnpm sync-skills` (latest `main`), `pnpm sync-skills --ref <sha>`, or `pnpm sync-skills --source <local checkout>`, then commit the regenerated bundle.
+The skills are copied from a pinned harness-skills commit into `src/data/skills/bundle.ts`. To update them, run `pnpm sync-skills` (latest `main`), `pnpm sync-skills --ref <sha>`, or `pnpm sync-skills --source <local checkout>`, then commit the regenerated bundle. The sync stops without writing if any link or path mention does not resolve, or if a `--source` checkout has uncommitted changes.
 
 ## Troubleshooting & Common Pitfalls
 
