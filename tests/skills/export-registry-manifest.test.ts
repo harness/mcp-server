@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +9,7 @@ import {
 } from "../../scripts/export-registry-manifest.mjs";
 
 const REPO_ROOT = join(import.meta.dirname, "../..");
+const CLI_PATH = join(REPO_ROOT, "scripts/export-registry-manifest.mjs");
 
 describe("Registry & Skills contract manifest exporter", () => {
   it("exports all 11 tools, canonical resources, schema URIs, and bundled skills", { timeout: 20_000 }, async () => {
@@ -34,6 +36,60 @@ describe("Registry & Skills contract manifest exporter", () => {
       exportSkillBundles(tmp, REPO_ROOT);
       expect(existsSync(join(tmp, "harness-platform-conventions/SKILL.md"))).toBe(true);
       expect(existsSync(join(tmp, "harness-platform-conventions/references/scope-resolution.md"))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("exercises CLI entry paths (--out, --check fresh/stale/missing-out, stdout, and --export-skills cleanup)", { timeout: 30_000 }, () => {
+    const missingOut = spawnSync(process.execPath, [CLI_PATH, "--check"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(missingOut.status).toBe(1);
+    expect(missingOut.stderr).toContain("--check requires --out");
+
+    const tmp = mkdtempSync(join(tmpdir(), "harness-manifest-cli-"));
+    try {
+      const outPath = join(tmp, "registry-contract-manifest.json");
+      const skillsDir = join(tmp, "skills");
+      const staleMarker = join(skillsDir, "obsolete-skill.txt");
+
+      // Seed a stale file inside --export-skills target to verify clean replacement
+      execFileSync(process.execPath, [CLI_PATH, "--out", outPath, "--export-skills", skillsDir], {
+        cwd: REPO_ROOT,
+      });
+      writeFileSync(staleMarker, "stale", "utf8");
+      execFileSync(process.execPath, [CLI_PATH, "--out", outPath, "--export-skills", skillsDir], {
+        cwd: REPO_ROOT,
+      });
+      expect(existsSync(staleMarker)).toBe(false);
+      expect(existsSync(join(skillsDir, "harness-platform-conventions/SKILL.md"))).toBe(true);
+
+      // --check passes on up-to-date manifest
+      const freshCheck = spawnSync(process.execPath, [CLI_PATH, "--check", "--out", outPath], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      expect(freshCheck.status).toBe(0);
+
+      // --check fails when manifest drifts
+      writeFileSync(outPath, `${readFileSync(outPath, "utf8")} `, "utf8");
+      const staleCheck = spawnSync(process.execPath, [CLI_PATH, "--check", "--out", outPath], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      expect(staleCheck.status).toBe(1);
+      expect(staleCheck.stderr).toContain("Stale manifest");
+
+      // Default stdout mode emits valid JSON manifest
+      const stdoutJson = execFileSync(process.execPath, [CLI_PATH], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      const parsed = JSON.parse(stdoutJson) as { schemaVersion: number; tools: string[] };
+      expect(parsed.schemaVersion).toBe(1);
+      expect(parsed.tools).toHaveLength(11);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

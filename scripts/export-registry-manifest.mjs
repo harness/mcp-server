@@ -122,6 +122,11 @@ async function main() {
     },
   });
 
+  if (values.check && !values.out) {
+    console.error("[export-registry-manifest] --check requires --out <path>");
+    process.exit(1);
+  }
+
   const manifest = await generateRegistryContractManifest(ROOT);
   const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
 
