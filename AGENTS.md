@@ -161,6 +161,7 @@ See `.env.example` for the full list. Non-obvious ones:
 | `HARNESS_MCP_ALLOWED_HOSTS` | Comma-separated allowed hostnames for HTTP Host-header validation |
 | `HARNESS_MCP_TRUST_PROXY` | Number of proxy hops to trust for client IP (`trust proxy`); set behind an LB so rate limiting keys on the real client (default `0`) |
 | `HARNESS_MCP_REQUEST_STATE_KEY` | HMAC key (≥32 bytes) for write-confirmation `requestState`. Required on multi-replica HTTP so a confirmation started on one process verifies on another. Unset uses a random per-process key |
+| `HARNESS_MCP_SKILLS` | `auto` (default) serves session-filtered SEP-2640 skills (`io.modelcontextprotocol/skills`); `off` disables skills |
 | `HARNESS_ALLOW_HTTP` | Allow non-HTTPS base URL (default `false`) |
 
 Deprecated aliases (still work, emit deprecation warning to stderr):

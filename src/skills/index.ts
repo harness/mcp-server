@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { McpServer, Resource } from "@modelcontextprotocol/server";
+import { ProtocolError, ProtocolErrorCode, type McpServer, type Resource } from "@modelcontextprotocol/server";
 import {
   DIRECTORY_MIME_TYPE,
   SkillsExtension,
@@ -99,7 +99,7 @@ export function createRegistryFilteredSkillSource(
       if (cursor !== undefined) {
         const afterUri = decodeCursor(cursor);
         if (afterUri === undefined) {
-          return { skills: [] };
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Invalid cursor");
         }
         const idx = visible.findIndex((s) => s.uri > afterUri);
         start = idx === -1 ? visible.length : idx;
@@ -149,33 +149,32 @@ export function createRegistryFilteredSkillSource(
 
       const firstSlash = rest.indexOf("/");
       const skillName = firstSlash === -1 ? rest : rest.slice(0, firstSlash);
-      const subDir = firstSlash === -1 ? "" : rest.slice(firstSlash + 1);
 
       const owner = catalog.bySkillUri.get(`skill://${skillName}/SKILL.md`);
       if (!owner || !permitted(owner)) return undefined;
 
-      const prefix = subDir === "" ? "" : `${subDir}/`;
+      const prefix = `${canonical}/`;
       const childrenByUri = new Map<string, Resource>();
       for (const file of owner.files.values()) {
-        if (!file.relativePath.startsWith(prefix)) continue;
-        const remainder = file.relativePath.slice(prefix.length);
+        if (!file.uri.startsWith(prefix)) continue;
+        const remainder = file.uri.slice(prefix.length);
         if (!remainder) continue;
 
         const slashIdx = remainder.indexOf("/");
         if (slashIdx === -1) {
           childrenByUri.set(file.uri, {
             uri: file.uri,
-            name: remainder,
+            name: decodeURIComponent(remainder),
             mimeType: file.mimeType,
             size: file.size,
           });
         } else {
-          const dirName = remainder.slice(0, slashIdx);
-          const dirUri = `${canonical}/${dirName}`;
+          const encodedDirName = remainder.slice(0, slashIdx);
+          const dirUri = `${canonical}/${encodedDirName}`;
           if (!childrenByUri.has(dirUri)) {
             childrenByUri.set(dirUri, {
               uri: dirUri,
-              name: dirName,
+              name: decodeURIComponent(encodedDirName),
               mimeType: DIRECTORY_MIME_TYPE,
             });
           }
@@ -190,7 +189,9 @@ export function createRegistryFilteredSkillSource(
       let start = 0;
       if (cursor !== undefined) {
         const afterUri = decodeCursor(cursor);
-        if (afterUri === undefined) return { resources: [] };
+        if (afterUri === undefined) {
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Invalid cursor");
+        }
         const idx = sorted.findIndex((r) => r.uri > afterUri);
         start = idx === -1 ? sorted.length : idx;
       }

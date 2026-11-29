@@ -164,7 +164,11 @@ export async function buildLoadedSkillCatalog(
       if (!res.uri.startsWith(uriPrefix)) {
         throw new Error(`Manifest URI '${res.uri}' escapes skill root '${uriPrefix}'`);
       }
-      const relativePath = res.uri.slice(uriPrefix.length);
+      const encodedRelativePath = res.uri.slice(uriPrefix.length);
+      const relativePath = encodedRelativePath
+        .split("/")
+        .map((segment) => decodeURIComponent(segment))
+        .join("/");
       const mapKey = `${parsedFm.name}/${relativePath}`;
       const text = normalizedFiles[mapKey];
       if (text === undefined) {

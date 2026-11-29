@@ -14,6 +14,10 @@ import {
 import { SKILLS_EXTENSION_ID } from "@modelcontextprotocol/server/ext/skills";
 import { createHarnessServer } from "../../src/index.js";
 import type { Config } from "../../src/config.js";
+import { attachHarnessSkills } from "../../src/skills/index.js";
+import { buildLoadedSkillCatalog } from "../../src/skills/loader.js";
+import { Registry } from "../../src/registry/index.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { makeConfig } from "../tools/diagnose/helpers.js";
 
 const VERSION = "2026-07-28";
@@ -215,5 +219,90 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
       capabilities?: { extensions?: Record<string, unknown> };
     };
     expect(discoverResult.capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toBeUndefined();
+  });
+
+  it("rejects malformed pagination cursors on skills/list and resources/directory/read with -32602", async () => {
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines" });
+
+    const badList = await post(
+      mcp,
+      rpc(1, "skills/list", { cursor: "not-a-valid-cursor" }),
+      protocolHeaders("skills/list"),
+    );
+    expect((badList.body.error as { code?: number } | undefined)?.code).toBe(-32602);
+
+    const badDir = await post(
+      mcp,
+      rpc(2, "resources/directory/read", {
+        uri: "skill://harness-platform-conventions",
+        cursor: "not-a-valid-cursor",
+      }),
+      protocolHeaders("resources/directory/read", "skill://harness-platform-conventions"),
+    );
+    expect((badDir.body.error as { code?: number } | undefined)?.code).toBe(-32602);
+  });
+
+  it("loads, lists, and reads supporting skill files with percent-encoded path segments", async () => {
+    const catalogPromise = buildLoadedSkillCatalog({
+      "space-demo/SKILL.md": [
+        "---",
+        "name: space-demo",
+        "description: Demo skill verifying percent-encoded supporting file paths.",
+        "license: Apache-2.0",
+        "compatibility: MCP 2026-07-28+",
+        "metadata:",
+        '  author: "Harness"',
+        '  version: "1.0.0"',
+        '  mcp-server: "harness-mcp-server"',
+        '  summary: "Demo percent-encoded path verification"',
+        '  toolsets: "pipelines"',
+        '  requires-write: "false"',
+        "---",
+        "See `references/Sub Dir/My Guide.md`.",
+        "",
+      ].join("\n"),
+      "space-demo/references/Sub Dir/My Guide.md": "# Guide\nPercent-encoded segment content.\n",
+    });
+
+    const config = makeConfig({ HARNESS_TOOLSETS: "pipelines" });
+    const mcp = createMcpHandler(() => {
+      const server = new McpServer({ name: "harness-test", version: "1.0.0" });
+      const registry = new Registry(config);
+      attachHarnessSkills(server, registry, config, () => catalogPromise);
+      return server;
+    }, { legacy: "reject" });
+
+    const subDir = await post(
+      mcp,
+      rpc(1, "resources/directory/read", { uri: "skill://space-demo/references" }),
+      protocolHeaders("resources/directory/read", "skill://space-demo/references"),
+    );
+    expect((subDir.body.result as { resources?: unknown[] }).resources).toEqual([
+      {
+        uri: "skill://space-demo/references/Sub%20Dir",
+        name: "Sub Dir",
+        mimeType: "inode/directory",
+      },
+    ]);
+
+    const leafDir = await post(
+      mcp,
+      rpc(2, "resources/directory/read", { uri: "skill://space-demo/references/Sub%20Dir" }),
+      protocolHeaders("resources/directory/read", "skill://space-demo/references/Sub%20Dir"),
+    );
+    expect((leafDir.body.result as { resources?: unknown[] }).resources).toEqual([
+      expect.objectContaining({
+        uri: "skill://space-demo/references/Sub%20Dir/My%20Guide.md",
+        name: "My Guide.md",
+      }),
+    ]);
+
+    const readRes = await post(
+      mcp,
+      rpc(3, "resources/read", { uri: "skill://space-demo/references/Sub%20Dir/My%20Guide.md" }),
+      protocolHeaders("resources/read", "skill://space-demo/references/Sub%20Dir/My%20Guide.md"),
+    );
+    const contents = (readRes.body.result as { contents?: Array<{ text?: string }> }).contents;
+    expect(contents?.[0]?.text).toBe("# Guide\nPercent-encoded segment content.\n");
   });
 });
