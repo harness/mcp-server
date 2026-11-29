@@ -88,6 +88,11 @@ def find(obj: object, key: str, value: object) -> bool:
     return False
 
 
+class _SkillsListRequest(BaseModel):
+    method: str = "skills/list"
+    params: dict = {}
+
+
 class _SkillsListResult(BaseModel):
     skills: list[dict] = []
 
@@ -185,7 +190,7 @@ async def run_case(client: AsyncAnthropic, session: ClientSession, model: str, t
                 else:
                     result = await session.call_tool(tu.name, args)
                     text = "".join(getattr(p, "text", "") for p in result.content)[:tool_result_chars]
-                    is_error = bool(result.is_error)
+                    is_error = bool(getattr(result, "isError", None) or getattr(result, "is_error", False))
             except Exception as exc:  # e.g. client-side outputSchema validation failure
                 text, is_error = f"client error: {type(exc).__name__}: {str(exc)[:300]}", True
             calls.append({"name": tu.name, "args": args, "is_error": is_error, "output": text})
@@ -233,15 +238,15 @@ async def main() -> None:
     async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
         init = await session.initialize()
         listed = (await session.list_tools()).tools
-        tools = [{"name": t.name, "description": t.description or "", "input_schema": t.input_schema} for t in listed]
+        tools = [
+            {"name": t.name, "description": t.description or "", "input_schema": getattr(t, "inputSchema", None) or getattr(t, "input_schema", {})}
+            for t in listed
+        ]
         schema_bytes = len(json.dumps([t.model_dump(by_alias=True, exclude_none=True) for t in listed]))
         system = SYSTEM + (("\n\n" + init.instructions) if args.instructions == "on" and init.instructions else "")
         skills_frontmatter_bytes = 0
         if args.skills == "on":
-            skills_res = await session.send_request(
-                JSONRPCRequest(jsonrpc="2.0", id=0, method="skills/list", params={}),
-                _SkillsListResult,
-            )
+            skills_res = await session.send_request(_SkillsListRequest(), _SkillsListResult)
             skills_frontmatter_bytes = len(json.dumps([s.get("frontmatter", {}) for s in skills_res.skills]))
             if skills_res.skills:
                 tools.append(OPEN_SKILL_FILE_TOOL)
