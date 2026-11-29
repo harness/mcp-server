@@ -114,15 +114,35 @@ function getFullRegistry(): Registry {
   return cachedDefaultRegistry;
 }
 
-function stripNestedDollarSchema(value: unknown, isRoot = true): unknown {
+const NUMERIC_SCHEMA_KEYWORDS = new Set([
+  "minLength",
+  "maxLength",
+  "minimum",
+  "maximum",
+  "minItems",
+  "maxItems",
+  "minProperties",
+  "maxProperties",
+]);
+
+function cleanSchemaForAjv(value: unknown, isRoot = true): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => stripNestedDollarSchema(item, false));
+    return value.map((item) => cleanSchemaForAjv(item, false));
   }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (!isRoot && k === "$schema") continue;
-      out[k] = stripNestedDollarSchema(v, false);
+      if (v === null && k !== "default" && k !== "const") continue;
+      if (k === "enum" && Array.isArray(v) && v.length === 0) {
+        out.not = {};
+        continue;
+      }
+      if (NUMERIC_SCHEMA_KEYWORDS.has(k) && typeof v === "string" && /^-?\d+(?:\.\d+)?$/.test(v)) {
+        out[k] = Number(v);
+        continue;
+      }
+      out[k] = cleanSchemaForAjv(v, false);
     }
     return out;
   }
@@ -142,7 +162,7 @@ function validateAgainstBundledSchema(
   if (!validator) {
     const ajv = new Ajv({ strict: false, validateSchema: false, allErrors: true });
     addFormats(ajv);
-    const cleaned = stripNestedDollarSchema(rawSchema, true) as Record<string, unknown>;
+    const cleaned = cleanSchemaForAjv(rawSchema, true) as Record<string, unknown>;
     const validateFn = ajv.compile(cleaned);
     validator = (input: unknown) => {
       const valid = Boolean(validateFn(input));
@@ -595,18 +615,19 @@ export async function lintSkillFiles(
         if (!innerRt || (innerRt.startsWith("<") && innerRt.endsWith(">"))) continue;
         if (!canonicalResourceTypes.has(innerRt)) continue;
 
-        if (!registry.supportsOperation(innerRt, op)) {
-          findings.push({
-            code: "L2_OPERATION",
-            path: fullKey,
-            message: `resource_type '${innerRt}' does not support 'harness_${op}'`,
-          });
-          continue;
-        }
+        const def = registry.getResource(innerRt);
         if (op === "execute") {
+          const actions = def.executeActions ? Object.keys(def.executeActions) : [];
+          if (actions.length === 0) {
+            findings.push({
+              code: "L2_OPERATION",
+              path: fullKey,
+              message: `resource_type '${innerRt}' does not support 'harness_execute'`,
+            });
+            continue;
+          }
           const actionName = /\baction\s*[:=]\s*["'`]([^"'`]+)["'`]/.exec(argsText)?.[1]?.trim();
           if (actionName && !(actionName.startsWith("<") && actionName.endsWith(">"))) {
-            const def = registry.getResource(innerRt);
             if (!def.executeActions || !(actionName in def.executeActions)) {
               findings.push({
                 code: "L2_OPERATION",
@@ -615,6 +636,12 @@ export async function lintSkillFiles(
               });
             }
           }
+        } else if (!registry.supportsOperation(innerRt, op)) {
+          findings.push({
+            code: "L2_OPERATION",
+            path: fullKey,
+            message: `resource_type '${innerRt}' does not support 'harness_${op}'`,
+          });
         }
       }
 
