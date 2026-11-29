@@ -305,7 +305,7 @@ async def main() -> None:
         "elapsed_s": round(time.time() - started, 1),
     }
     print(json.dumps(summary, indent=2))
-    out = args.out or str(HERE / "results" / f"{args.model}_{args.mode}{args.tag}_instr-{args.instructions}.json")
+    out = args.out or str(HERE / "results" / f"{args.model}_{args.mode}{args.tag}_instr-{args.instructions}_skills-{args.skills}.json")
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text(json.dumps({"summary": summary, "cases": scored}, indent=2))
 

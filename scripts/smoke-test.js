@@ -19,7 +19,7 @@ const ROOT = join(__dirname, "..");
 
 async function main() {
   const { Registry } = await import(join(ROOT, "build", "registry", "index.js"));
-  const { createRegistryFilteredSkillSource } = await import(join(ROOT, "build", "skills", "index.js"));
+  const { createRegistryFilteredSkillSource, skillsEnabled } = await import(join(ROOT, "build", "skills", "index.js"));
 
   const baseConfig = {
     HARNESS_API_KEY: "pat.smoke.test.token",
@@ -37,12 +37,16 @@ async function main() {
     ...(process.env.HARNESS_TOOLSETS ? { HARNESS_TOOLSETS: process.env.HARNESS_TOOLSETS } : {}),
     ...(process.env.HARNESS_READ_ONLY ? { HARNESS_READ_ONLY: process.env.HARNESS_READ_ONLY === "true" } : {}),
     ...(process.env.HARNESS_PIPELINE_VERSION ? { HARNESS_PIPELINE_VERSION: process.env.HARNESS_PIPELINE_VERSION } : {}),
+    ...(process.env.HARNESS_MCP_SKILLS ? { HARNESS_MCP_SKILLS: process.env.HARNESS_MCP_SKILLS } : {}),
   };
 
   const registry = new Registry(config);
   const resourceTypes = registry.getAllResourceTypes();
   const toolsets = registry.getAllToolsets();
-  const expectedSkills = (await createRegistryFilteredSkillSource(registry, config).list({})).skills;
+  const isSkillsEnabled = skillsEnabled(config);
+  const expectedSkills = isSkillsEnabled
+    ? (await createRegistryFilteredSkillSource(registry, config).list({})).skills
+    : [];
 
   const checks = [];
   let pass = true;
@@ -128,11 +132,12 @@ async function main() {
     ...(process.env.HARNESS_TOOLSETS ? { HARNESS_TOOLSETS: process.env.HARNESS_TOOLSETS } : {}),
     ...(process.env.HARNESS_READ_ONLY ? { HARNESS_READ_ONLY: process.env.HARNESS_READ_ONLY } : {}),
     ...(process.env.HARNESS_PIPELINE_VERSION ? { HARNESS_PIPELINE_VERSION: process.env.HARNESS_PIPELINE_VERSION } : {}),
+    ...(process.env.HARNESS_MCP_SKILLS ? { HARNESS_MCP_SKILLS: process.env.HARNESS_MCP_SKILLS } : {}),
   };
 
   // Real MCP server over stdio (catches bootstrap / transport regressions)
   const serverPath = join(ROOT, "build", "index.js");
-  const startupOk = await checkServerStartup(serverPath, serverEnv, resourceTypes.length, expectedSkills.length);
+  const startupOk = await checkServerStartup(serverPath, serverEnv, resourceTypes.length, expectedSkills.length, isSkillsEnabled);
   checks.push(startupOk);
   if (!startupOk) pass = false;
 
@@ -164,7 +169,7 @@ function mcpNdjson(message) {
  * @param {number} expectedResourceCount — from Registry.getAllResourceTypes().length with same env as child
  * @returns {Promise<boolean>}
  */
-function checkServerStartup(serverPath, env, expectedResourceCount, expectedSkillCount) {
+function checkServerStartup(serverPath, env, expectedResourceCount, expectedSkillCount, isSkillsEnabled) {
   return new Promise((resolve) => {
     let settled = false;
     /** @type {import("node:child_process").ChildProcessWithoutNullStreams | undefined} */
@@ -182,7 +187,10 @@ function checkServerStartup(serverPath, env, expectedResourceCount, expectedSkil
         }
       }
       if (ok) {
-        console.error(`  [+] MCP server startup + tools/list + harness_describe + skills/list (${expectedSkillCount} skill(s))`);
+        const skillsSummary = isSkillsEnabled
+          ? `skills/list (${expectedSkillCount} skill(s))`
+          : "skills disabled (-32601)";
+        console.error(`  [+] MCP server startup + tools/list + harness_describe + ${skillsSummary}`);
         resolve(true);
       } else {
         console.error(`  [-] MCP server startup (${detail})`);
@@ -355,6 +363,14 @@ function checkServerStartup(serverPath, env, expectedResourceCount, expectedSkil
         }
 
         if (phase === "skills" && msg.id === 4) {
+          if (!isSkillsEnabled) {
+            if (msg.error?.code === -32601) {
+              finish(true);
+            } else {
+              finish(false, `expected -32601 when HARNESS_MCP_SKILLS=off, got ${JSON.stringify(msg.error ?? msg.result)}`);
+            }
+            return;
+          }
           if (msg.error) {
             finish(false, msg.error.message || "skills/list error");
             return;
