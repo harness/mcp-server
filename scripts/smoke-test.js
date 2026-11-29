@@ -9,6 +9,7 @@
  * Exit 0 = pass, exit 1 = failure.
  */
 
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -18,6 +19,7 @@ const ROOT = join(__dirname, "..");
 
 async function main() {
   const { Registry } = await import(join(ROOT, "build", "registry", "index.js"));
+  const { createRegistryFilteredSkillSource } = await import(join(ROOT, "build", "skills", "index.js"));
 
   const baseConfig = {
     HARNESS_API_KEY: "pat.smoke.test.token",
@@ -40,6 +42,7 @@ async function main() {
   const registry = new Registry(config);
   const resourceTypes = registry.getAllResourceTypes();
   const toolsets = registry.getAllToolsets();
+  const expectedSkills = (await createRegistryFilteredSkillSource(registry, config).list({})).skills;
 
   const checks = [];
   let pass = true;
@@ -128,7 +131,7 @@ async function main() {
 
   // Real MCP server over stdio (catches bootstrap / transport regressions)
   const serverPath = join(ROOT, "build", "index.js");
-  const startupOk = await checkServerStartup(serverPath, serverEnv, resourceTypes.length);
+  const startupOk = await checkServerStartup(serverPath, serverEnv, resourceTypes.length, expectedSkills.length);
   checks.push(startupOk);
   if (!startupOk) pass = false;
 
@@ -160,7 +163,7 @@ function mcpNdjson(message) {
  * @param {number} expectedResourceCount — from Registry.getAllResourceTypes().length with same env as child
  * @returns {Promise<boolean>}
  */
-function checkServerStartup(serverPath, env, expectedResourceCount) {
+function checkServerStartup(serverPath, env, expectedResourceCount, expectedSkillCount) {
   return new Promise((resolve) => {
     let settled = false;
     /** @type {import("node:child_process").ChildProcessWithoutNullStreams | undefined} */
@@ -178,7 +181,7 @@ function checkServerStartup(serverPath, env, expectedResourceCount) {
         }
       }
       if (ok) {
-        console.error("  [+] MCP server startup + tools/list + harness_describe");
+        console.error(`  [+] MCP server startup + tools/list + harness_describe + skills/list (${expectedSkillCount} skill(s))`);
         resolve(true);
       } else {
         console.error(`  [-] MCP server startup (${detail})`);
@@ -200,6 +203,8 @@ function checkServerStartup(serverPath, env, expectedResourceCount) {
     let stdoutBuf = "";
     let stderrBuf = "";
     let phase = "init";
+    /** @type {{ uri: string; digest: string; size: number } | undefined} */
+    let firstSkillFile;
 
     try {
       child = spawn(
@@ -334,6 +339,73 @@ function checkServerStartup(serverPath, env, expectedResourceCount) {
           }
           if (liveTypes !== expectedResourceCount) {
             finish(false, `resource type mismatch: live=${liveTypes} expected=${expectedResourceCount}`);
+            return;
+          }
+          phase = "skills";
+          child.stdin.write(
+            mcpNdjson({
+              jsonrpc: "2.0",
+              id: 4,
+              method: "skills/list",
+              params: {},
+            }),
+          );
+          continue;
+        }
+
+        if (phase === "skills" && msg.id === 4) {
+          if (msg.error) {
+            finish(false, msg.error.message || "skills/list error");
+            return;
+          }
+          const skills = msg.result?.skills;
+          if (!Array.isArray(skills)) {
+            finish(false, "skills/list missing skills array");
+            return;
+          }
+          if (skills.length !== expectedSkillCount) {
+            finish(false, `skills count mismatch: live=${skills.length} expected=${expectedSkillCount}`);
+            return;
+          }
+          if (skills.length === 0) {
+            finish(true);
+            return;
+          }
+          const manifestEntry = skills[0]?.resources?.[0];
+          if (!manifestEntry?.uri || !manifestEntry?.digest) {
+            finish(false, "skills/list entry missing static manifest resources");
+            return;
+          }
+          firstSkillFile = manifestEntry;
+          phase = "skillRead";
+          child.stdin.write(
+            mcpNdjson({
+              jsonrpc: "2.0",
+              id: 5,
+              method: "resources/read",
+              params: { uri: firstSkillFile.uri },
+            }),
+          );
+          continue;
+        }
+
+        if (phase === "skillRead" && msg.id === 5) {
+          if (msg.error) {
+            finish(false, msg.error.message || "resources/read skill error");
+            return;
+          }
+          const skillText = msg.result?.contents?.[0]?.text;
+          if (typeof skillText !== "string") {
+            finish(false, "resources/read skill missing text content");
+            return;
+          }
+          const bytes = Buffer.from(skillText, "utf8");
+          const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+          if (bytes.byteLength !== firstSkillFile.size || digest !== firstSkillFile.digest) {
+            finish(
+              false,
+              `skill digest/size mismatch on ${firstSkillFile.uri}: got ${digest}/${bytes.byteLength}, expected ${firstSkillFile.digest}/${firstSkillFile.size}`,
+            );
             return;
           }
           finish(true);

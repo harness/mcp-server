@@ -35,8 +35,9 @@ src/
 │   ├── scope-utils.ts  # Scope resolution utilities
 │   └── toolsets/       # 50 declarative toolset definition files (pure data — add new resources here)
 ├── tools/              # 11 consolidated tool handlers
+├── skills/             # Domain-router MCP skills (io.modelcontextprotocol/skills — see docs/coding-standards.md §18)
 ├── apps/               # MCP Apps UI views (pipeline execution card, KG dashboard)
-├── prompts/            # 35 prompt templates (one per workflow)
+├── prompts/            # 35 prompt templates (legacy 2025 slash wrappers)
 ├── resources/          # MCP resources (pipeline YAML, execution summary)
 ├── client/
 │   └── harness-client.ts  # HTTP client — auth, retry, pagination
@@ -130,7 +131,8 @@ Run this before pushing a new or changed resource, auth path, or public contract
 3. **Agent context cost and discovery** (§15): state the default `list` item size, drop bulky fields, say how an agent finds the right item.
 4. **Auth, tokens, redirects, secrets** (§16): closed-by-default allowlists, pinned endpoints, verified identity, no token contents in logs.
 5. **Every code path** (§17): scope, units, falsy values, risk gating, request and response tests, public surface in sync.
-6. **PR hygiene**: no internal ticket IDs, rebase before review, call out breaking removals.
+6. **Skills, Tasks, and Elicitation** (§18): domain-router skills (`<= 20` skills, `<= 8` KB catalog frontmatter, static SHA-256 manifests, host-neutral, `Registry`-verified, filtered by `HARNESS_TOOLSETS` / `HARNESS_READ_ONLY`), stateless principal-bound `taskId` / `requestState` (`INV-01`..`INV-10`).
+7. **PR hygiene**: no internal ticket IDs, rebase before review, call out breaking removals.
 
 ---
 
@@ -173,6 +175,7 @@ Deprecated aliases (still work, emit deprecation warning to stderr):
 - `src/registry/index.ts` — Registry dispatch; read before modifying any resource definition
 - `src/registry/types.ts` — `ResourceDefinition`, `EndpointSpec`, `OperationPolicy` types
 - `src/tools/index.ts` — The 11 tool registrations
+- `src/skills/index.ts` — MCP Skills extension (`io.modelcontextprotocol/skills`) and `RegistryFilteredSkillSource`
 - `.env.example` — All supported env vars with documentation
 
 ---

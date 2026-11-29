@@ -173,7 +173,8 @@ All Zod schemas in tool handlers must:
 | New Harness API domain | New file in `src/registry/toolsets/` |
 | New response extractor | `src/registry/extractors.ts` |
 | New MCP resource | `src/resources/` |
-| New MCP prompt | `src/prompts/` |
+| New MCP skill (domain router + modules/references) | `src/skills/catalog/<domain>/` (governed by §18) |
+| New MCP prompt (legacy 2025 wrapper) | `src/prompts/` |
 | Error handling changes | `src/utils/errors.ts` |
 | Config changes | `src/config.ts` (Zod schema + `Config` type) |
 | HTTP client changes | `src/client/harness-client.ts` |
@@ -242,6 +243,19 @@ Check every path a change adds, not only the headline endpoint (history and exam
 10. **Keep the public surface in sync.** A new env var, tool surface, or removed resource updates the README, manifests, prompts, and the PR description. Removals are called out as breaking and pinned with a test.
 11. **Advertised surface matches behaviour.** Schema enums, descriptions, and `harness_describe` metadata list only what the code handles. A documented type or option that fails at runtime wastes agent calls.
 12. **Agent-supplied input is untrusted.** Validate values interpolated into expressions, paths, or queries (for example require a UUID). A raw query passthrough (free-form GraphQL or SQL) must not allow mutations in read-only mode.
+
+### 18. Skills over MCP, Stateless Tasks, and Elicitation Invariants
+
+Every change touching skills (`io.modelcontextprotocol/skills`), long-running tasks (`io.modelcontextprotocol/tasks`), or elicitation (`input_required`) must uphold `INV-01` through `INV-10`:
+
+1. **No new tool handlers (`INV-01`).** Skills (`io.modelcontextprotocol/skills`), Tasks (`io.modelcontextprotocol/tasks`), and Elicitation (`input_required`) attach at the MCP protocol layer — never as a 12th `harness_*.ts` tool.
+2. **Strict 4-tier guidance taxonomy & prose ratchet (`INV-02`, `INV-10`).** Universal cross-tool mechanics live in `server.instructions` (`<= 2,500` chars); pure API facts live in `ResourceDefinition` / `EndpointSpec` (`description <= 500` chars); multi-step domain playbooks live in `src/skills/`; legacy 2025 slash wrappers live in `src/prompts/`. `ALLOWED_LONG_RESOURCE_DESCRIPTIONS` in `tests/coding-standards/registry-contract.test.ts` is a burn-down list only, and context/routing changes must report byte/eval impact.
+3. **Coarse domain-router topology & catalog budget (`INV-03`).** Expose at most 1 discoverable `SKILL.md` router per cohesive domain (`<= 20` skills total; `<= 8,192` B total `skills/list` frontmatter). Put capability workflows and variant YAML templates in frontmatter-free `modules/*.md` and `references/*.md` (0 catalog bytes, lazy-loaded via `resources/read`).
+4. **Static SHA-256 manifests & per-skill containment (`INV-04`).** Publish complete static file manifests (`"resources": "dynamic"` is forbidden). Never use symlinks or `..` cross-skill links; materialize shared fragments from `src/skills/_shared/` into `build/skills/<skill>/references/` during `pnpm build`.
+5. **Enterprise scanner & privilege hygiene (`INV-05`).** Keep every skill file `<= 100` KB and every skill `<= 350` KB (`<= 50` text files, trailing `\n`, no binaries/archives/scripts/`dist/`). Never request host execution/filesystem tools in `allowed-tools` (`Bash`, `Write`, `Edit`), never interpolate runtime user/tenant data into skill text, and never instruct agents to fetch external URLs for instructions.
+6. **Host-neutral portability (`INV-06`).** MCP-served skills may reference only the 11 `harness_*` tools, `harness_schema`, `harness_describe`, and relative manifest files — never host-specific internal tools or confirmation-bypass instructions.
+7. **Live `Registry` referential integrity & visibility parity (`INV-07`, `INV-08`).** Every skill declares `metadata.toolsets: ToolsetName[]`. `pnpm standards:check` verifies every cited `ToolsetName`, canonical `resource_type`, `harness_*` tool, action, and `schema:///` URI against the compiled `Registry`. `skills/list` filters skills by active `HARNESS_TOOLSETS`, module licenses, and `HARNESS_READ_ONLY`, with `cacheScope: "private"`.
+8. **Stateless, principal-bound Tasks & Elicitation (`INV-09`).** Never hold task state solely in Node process memory across HTTP requests. Every `requestState` and `taskId` envelope must be HMAC-signed with `HARNESS_MCP_REQUEST_STATE_KEY`, cryptographically bound to `(accountId, authenticatedPrincipal, method/argsHash)`, backed by Harness's durable execution resources, and safe for headless/non-interactive clients.
 
 ---
 
@@ -352,6 +366,8 @@ The MCP server exposes an `instructions` string in `src/index.ts` sent to every 
 | Debugging / troubleshooting | `diagnosticHint` on the resource |
 | Filter fields for list operations | `listFilterFields` on the resource |
 | Approval-card layout for create/update review | `reviewCard` on the resource (surfaced by `harness_describe` as `reviewCard`) |
+| Multi-step domain playbooks, YAML variants, cross-entity prerequisite order | Domain router skill in `src/skills/catalog/<domain>/` (`io.modelcontextprotocol/skills` — see §18) |
+| Parameterized user-initiated prompt for legacy 2025 clients | Thin wrapper in `src/prompts/` aligned with the owning domain skill |
 
 The `harness_describe` tool surfaces `inputExpansions` (as `inputShorthands`), `bodySchema`, `diagnosticHint`, `listFilterFields`, and `reviewCard` — prefer data over prose in the instructions block.
 
