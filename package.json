@@ -18,6 +18,7 @@
     "build": "pnpm build:apps && tsc && node scripts/build-skills.mjs",
     "build:apps": "vite build --config apps/harness-app/vite.config.ts",
     "skills:baseline": "node scripts/skill-baseline.mjs",
+    "registry:manifest": "node scripts/export-registry-manifest.mjs",
     "dev": "tsc --watch",
     "start": "node build/index.js stdio",
     "start:http": "node build/index.js http",
