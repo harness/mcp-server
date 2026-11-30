@@ -1,6 +1,7 @@
 import type { ToolsetDefinition } from "../types.js";
 import { harV3ListExtract, harV3DataArrayUnwrap, harV3DataObjectUnwrap } from "../extractors.js";
 import { buildIdListBody } from "../../utils/body-normalizer.js";
+import { encodePathSegment } from "../../utils/path.js";
 import {
   V3_SCOPE_PARAMS, V3_STATS_MAX_IDS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC, statsBodySchema,
 } from "./har-common.js";
@@ -77,6 +78,51 @@ const compactFileV3 = (item: Record<string, unknown>): Record<string, unknown> =
  */
 
 const V3_PACKAGE_KINDS = ["model", "dataset", "module", "provider"];
+
+// Conan revision ids are strings, or numbers such as "0"; anything else would
+// reach the path as "[object Object]", and blank ids would pass as present.
+const conanIdSegment = (input: Record<string, unknown>, field: string): string | undefined => {
+  const value = input[field];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw new Error(`${field} must be a string or number, got ${Array.isArray(value) ? "array" : typeof value}.`);
+  }
+  const id = String(value).trim();
+  return id === "" ? undefined : encodePathSegment(id);
+};
+
+// Each id narrows one level: version → recipe revision (RREV) → package (PKGID)
+// → package revision (PREV). A level requires every level above it.
+const conanRevisionPath = (mode: "list" | "get") => (input: Record<string, unknown>): string => {
+  const versionId = conanIdSegment(input, "version_id");
+  const rrev = conanIdSegment(input, "recipe_revision_id");
+  const pkg = conanIdSegment(input, "conan_package_id");
+  const prev = conanIdSegment(input, "package_revision_id");
+  if (!versionId) throw new Error("conan_revision requires version_id (a CONAN version UUID from package_version list).");
+  if (pkg && !rrev) throw new Error("conan_package_id requires recipe_revision_id.");
+  if (prev && !pkg) throw new Error("package_revision_id requires conan_package_id and recipe_revision_id.");
+
+  const base = `/har/api/v3/versions/${versionId}/conan/recipe-revisions`;
+  if (mode === "list") {
+    if (prev) throw new Error("package_revision_id is not a list level; use get for one package revision, or drop it to list package revisions.");
+    if (!rrev) return base;
+    if (!pkg) return `${base}/${rrev}/packages`;
+    return `${base}/${rrev}/packages/${pkg}/package-revisions`;
+  }
+  if (!rrev) throw new Error("conan_revision get requires recipe_revision_id (plus conan_package_id / package_revision_id to go deeper).");
+  // harness_get maps resource_id onto recipe_revision_id only when that param is unset. A
+  // different resource_id was not consumed, and ignoring it would return the parent level.
+  const resourceId = input.resource_id == null ? "" : String(input.resource_id).trim();
+  if (resourceId !== "" && resourceId !== String(input.recipe_revision_id).trim()) {
+    throw new Error(
+      `resource_id "${resourceId}" conflicts with recipe_revision_id "${String(input.recipe_revision_id).trim()}": ` +
+        "resource_id fills recipe_revision_id only. Pass a package or package revision as params.conan_package_id / params.package_revision_id.",
+    );
+  }
+  if (!pkg) return `${base}/${rrev}/details`;
+  if (!prev) return `${base}/${rrev}/packages/${pkg}/details`;
+  return `${base}/${rrev}/packages/${pkg}/package-revisions/${prev}/details`;
+};
 
 export const registriesV3Toolset: ToolsetDefinition = {
   name: "registries-v3",
@@ -412,6 +458,52 @@ export const registriesV3Toolset: ToolsetDefinition = {
           },
           responseExtractor: harV3ListExtract,
           description: "List possible values for a metadata key",
+        },
+      },
+    },
+    {
+      resourceType: "conan_revision",
+      displayName: "Conan Revision",
+      description:
+        "Conan drill-down under a CONAN version. version_id alone lists recipe revisions (RREV); add recipe_revision_id to list packages (PKGID); add conan_package_id to list package revisions (PREV). get returns the deepest level given; resource_id fills recipe_revision_id, deeper ids go in params. conan_package_id is the Conan PKGID, not a package UUID.",
+      toolset: "registries-v3",
+      scope: "account",
+      scopeParams: V3_SCOPE_PARAMS,
+      // harness_get maps resource_id to the last identifier field, so stop at the
+      // recipe revision; conan_package_id / package_revision_id are passed as params.
+      identifierFields: ["version_id", "recipe_revision_id"],
+      listFilterFields: [
+        { name: "version_id", description: "Version UUID of a CONAN package version (required)", required: true },
+        { name: "recipe_revision_id", description: "Recipe revision (RREV); lists its packages" },
+        { name: "conan_package_id", description: "Conan package ID (PKGID); lists its package revisions. Requires recipe_revision_id" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          pathBuilder: conanRevisionPath("list"),
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: { page: "page", size: "size" },
+          skipCompact: true,
+          responseExtractor: harV3ListExtract,
+          description: "List Conan recipe revisions, packages or package revisions",
+        },
+        get: {
+          method: "GET",
+          path: "",
+          pathBuilder: conanRevisionPath("get"),
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          responseExtractor: harV3DataObjectUnwrap,
+          description:
+            "Get a Conan recipe revision, package or package revision. Requires version_id and recipe_revision_id; add conan_package_id for a package, and package_revision_id as well for a package revision.",
+          paramsSchema: {
+            fields: [
+              { name: "version_id", required: true, description: "Version UUID of a CONAN package version" },
+              { name: "recipe_revision_id", required: true, description: "Recipe revision (RREV); resource_id fills it when omitted" },
+              { name: "conan_package_id", required: false, description: "Conan package ID (PKGID) to get a package. Requires recipe_revision_id" },
+              { name: "package_revision_id", required: false, description: "Package revision (PREV) to get one. Requires conan_package_id" },
+            ],
+          },
         },
       },
     },
