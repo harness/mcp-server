@@ -30,7 +30,7 @@ Read **exactly one** capability module below before drafting FME plans or invoki
 |---|---|
 | Create flags + safe-default definitions, update targeting/kill/restore, explain one flag across environments, run stale/promotion audits, or archive/delete flags | [modules/flags.md](modules/flags.md) |
 | Manage `STANDARD`, `LARGE`, or `RULE_BASED` segments and enforce pre-write flag/experiment dependency gates | [modules/segments.md](modules/segments.md) |
-| Select or create FME metrics, manage `FEATURE_FLAG` experiments, or reconcile experiment statistical verdicts | [modules/metrics-experiments.md](modules/metrics-experiments.md) |
+| Select or create FME metrics, manage `FEATURE_FLAG` or `AI_CONFIG` experiments, or reconcile experiment statistical verdicts | [modules/metrics-experiments.md](modules/metrics-experiments.md) |
 
 ## Cross-Workflow FME Invariants
 
