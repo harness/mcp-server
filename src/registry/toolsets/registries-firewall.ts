@@ -3,7 +3,7 @@ import {
   passthrough, harV3ListExtract, harV3DataObjectUnwrap, harV3ScanEvaluationExtract, firewallExceptionListExtract,
   bulkScanEvaluationExtract,
 } from "../extractors.js";
-import { V3_SCOPE_PARAMS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC } from "./registries-v3.js";
+import { V3_SCOPE_PARAMS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC } from "./har-common.js";
 
 // The scan list only accepts these two; the backend rejects ALLOWED/UNKNOWN with a 400.
 const V3_SCAN_LIST_STATUSES = ["BLOCKED", "WARN"];
@@ -175,16 +175,16 @@ const compactFirewallExceptionV3 = (item: Record<string, unknown>): Record<strin
  */
 export const registriesFirewallToolset: ToolsetDefinition = {
   name: "registries-firewall",
-  displayName: "Artifact Registry Firewall (v3)",
+  displayName: "Artifact Registry Firewall",
   description:
-    "Harness Artifact Registry v3 firewall — artifact scans with on-demand re-evaluation, pre-pull policy " +
+    "Harness Artifact Registry firewall — artifact scans with on-demand re-evaluation, pre-pull policy " +
     "checks for specific package versions (sync and bulk), and firewall exception " +
     "create/update/delete/approve/reject (account-scoped writes).",
   optIn: false,
   resources: [
     {
       resourceType: "artifact_scan",
-      displayName: "Artifact Scan (v3)",
+      displayName: "Artifact Scan",
       description:
         "Firewall / policy scan results for artifacts. To list across every org and project, use " +
         "resource_scope=account with filter scope=descendants; without it only that level's registries are included. " +
@@ -241,7 +241,7 @@ export const registriesFirewallToolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List artifact scan results (v3)",
+          description: "List artifact scan results",
         },
         get: {
           method: "GET",
@@ -251,7 +251,7 @@ export const registriesFirewallToolset: ToolsetDefinition = {
           queryParams: { policy_set_ref: "policy_set_ref" },
           // Response is `{ data: { packageName, scanStatus, ... } }`; unwrap.
           responseExtractor: harV3DataObjectUnwrap,
-          description: "Get scan details for a single artifact scan (v3)",
+          description: "Get scan details for a single artifact scan",
         },
       },
       executeActions: {
@@ -312,7 +312,7 @@ export const registriesFirewallToolset: ToolsetDefinition = {
     },
     {
       resourceType: "bulk_scan_evaluation",
-      displayName: "Bulk Scan Evaluation (v3)",
+      displayName: "Bulk Scan Evaluation",
       description:
         "Result of artifact_scan bulk_evaluate: per-status counts plus a page of the non-ALLOWED scans.",
       toolset: "registries-firewall",
@@ -336,13 +336,13 @@ export const registriesFirewallToolset: ToolsetDefinition = {
               { name: "page", required: false, description: "0-based page of 100 scans" },
             ],
           },
-          description: "Get bulk scan evaluation status (v3)",
+          description: "Get bulk scan evaluation status",
         },
       },
     },
     {
       resourceType: "firewall_exception",
-      displayName: "Firewall Exception (v3)",
+      displayName: "Firewall Exception",
       description: "Approved / pending exceptions that let a policy-blocked artifact through firewall.",
       toolset: "registries-firewall",
       // account-scoped: CreateFirewallExceptionV3 only accepts account_identifier (no org/project).
@@ -387,7 +387,7 @@ export const registriesFirewallToolset: ToolsetDefinition = {
             project_id: "project_identifier",
           },
           responseExtractor: firewallExceptionListExtract,
-          description: "List firewall exceptions (v3)",
+          description: "List firewall exceptions",
         },
         create: {
           method: "POST",
@@ -461,7 +461,7 @@ export const registriesFirewallToolset: ToolsetDefinition = {
     },
     {
       resourceType: "firewall_exception_version",
-      displayName: "Firewall Exception Version (v3)",
+      displayName: "Firewall Exception Version",
       description: "Version listing used when authoring a firewall exception for a specific package.",
       // Account-scoped: v3 spec's ListFirewallExceptionVersionsV3 takes only
       // AccountIdentifierV3 (no org / project). Confirmed against api.yaml.
@@ -485,7 +485,7 @@ export const registriesFirewallToolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List versions available for firewall exception creation (v3)",
+          description: "List versions available for firewall exception creation",
         },
       },
     },
