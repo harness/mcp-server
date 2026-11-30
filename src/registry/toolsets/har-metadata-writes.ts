@@ -10,14 +10,9 @@
 import type { BodySchema, EndpointSpec, PreflightContext } from "../types.js";
 import { harV3DataArrayUnwrap, passthrough } from "../extractors.js";
 import { isRecord } from "../../utils/type-guards.js";
-
-/** ValidateMetadata rejects 50 or more items, one fewer than the spec's maxItems. */
-const MAX_ITEMS = 49;
-const MAX_KEY_LENGTH = 128;
-const MAX_VALUE_LENGTH = 256;
-/** Same character set as the backend's validMetadataRegex. */
-const VALID_TEXT = /^[\p{L}\p{N}_./=+\-@]+$/u;
-const VALID_TEXT_DESC = "letters, digits and _ . / = + - @ (no spaces)";
+import {
+  METADATA_MAX_ITEMS, METADATA_MAX_KEY_LENGTH, METADATA_MAX_VALUE_LENGTH, METADATA_TEXT_DESC, parseMetadataEntries,
+} from "../../utils/har-metadata.js";
 
 export interface MetadataOwner {
   /** The `*_metadata` resource type. */
@@ -40,40 +35,11 @@ function fail(owner: MetadataOwner, op: Op, message: string): never {
 const nonEmpty = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 
-function checkText(owner: MetadataOwner, op: Op, at: string, value: unknown, max: number): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > max) {
-    fail(owner, op, `${at} must be a non-empty string of at most ${max} characters.`);
-  }
-  if (!VALID_TEXT.test(value)) fail(owner, op, `${at} "${value}" may only contain ${VALID_TEXT_DESC}.`);
-  return value;
-}
-
-/** Validates `body.metadata` and returns `{ metadata: [{ key, value }] }` as the backend expects. */
+/** Returns `{ metadata: [{ key, value }] }` as the backend expects. */
 export function metadataBody(owner: MetadataOwner, op: "create" | "replace", input: Json): Json {
-  const body = input.body;
-  if (!isRecord(body) || !Array.isArray(body.metadata)) {
-    fail(owner, op, 'body must be { metadata: [{ key, value }] }, e.g. { metadata: [{ key: "env", value: "prod" }] }.');
-  }
-  const extra = Object.keys(body).filter((k) => k !== "metadata");
-  if (extra.length > 0) fail(owner, op, `unknown body field(s) ${extra.join(", ")}; only metadata is accepted.`);
-  const items = body.metadata;
-  if (items.length === 0 || items.length > MAX_ITEMS) {
-    fail(owner, op, `body.metadata needs 1 to ${MAX_ITEMS} entries; got ${items.length}.`);
-  }
-  const seen = new Set<string>();
-  const metadata = items.map((item: unknown, i: number) => {
-    const at = `body.metadata[${i}]`;
-    if (!isRecord(item)) fail(owner, op, `${at} must be an object { key, value }.`);
-    const unknown = Object.keys(item).filter((k) => k !== "key" && k !== "value");
-    if (unknown.length > 0) fail(owner, op, `${at} has unknown field(s) ${unknown.join(", ")}; only key and value are accepted.`);
-    const key = checkText(owner, op, `${at}.key`, item.key, MAX_KEY_LENGTH);
-    const value = checkText(owner, op, `${at}.value`, item.value, MAX_VALUE_LENGTH);
-    const pair = JSON.stringify([key, value]);
-    if (seen.has(pair)) fail(owner, op, `${at} repeats ${key}=${value}.`);
-    seen.add(pair);
-    return { key, value };
-  });
-  return { metadata };
+  const parsed = parseMetadataEntries(input.body);
+  if ("error" in parsed) fail(owner, op, parsed.error);
+  return { metadata: parsed.entries };
 }
 
 function requireOwnerId(owner: MetadataOwner, op: Op, input: Json): string {
@@ -127,8 +93,8 @@ const metadataBodySchema = (owner: MetadataOwner, description: string): BodySche
       required: true,
       itemType: "object",
       description:
-        `1-${MAX_ITEMS} { key, value } entries for this ${owner.noun}. key at most ${MAX_KEY_LENGTH} characters, value at ` +
-        `most ${MAX_VALUE_LENGTH}; both ${VALID_TEXT_DESC}. A key may hold several values.`,
+        `1-${METADATA_MAX_ITEMS} { key, value } entries for this ${owner.noun}. key at most ${METADATA_MAX_KEY_LENGTH} characters, value at ` +
+        `most ${METADATA_MAX_VALUE_LENGTH}; both ${METADATA_TEXT_DESC}. A key may hold several values.`,
     },
   ],
 });
