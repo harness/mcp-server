@@ -22,7 +22,7 @@ RUN pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src/ src/
 COPY apps/ apps/
-COPY scripts/preload-hf-model.mjs scripts/
+COPY scripts/build-skills.mjs scripts/preload-hf-model.mjs scripts/
 RUN pnpm build
 
 # Bake the local-search embedding model into the image (~23MB)
@@ -45,7 +45,7 @@ WORKDIR /app
 
 # The GHA build cache replays this layer until a referenced ARG changes, so a
 # Debian security update never lands. Bump the date when a new apt CVE appears.
-ARG DEBIAN_SECURITY_REFRESH=2026-11-05
+ARG DEBIAN_SECURITY_REFRESH=2026-11-29
 RUN echo "debian-security-refresh=${DEBIAN_SECURITY_REFRESH}" \
   && apt-get update \
   && apt-get upgrade -y --no-install-recommends \
