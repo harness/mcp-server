@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -41,13 +41,35 @@ describe("Registry & Skills contract manifest exporter", () => {
     }
   });
 
-  it("exercises CLI entry paths (--out, --check fresh/stale/missing-out, stdout, and --export-skills cleanup)", { timeout: 30_000 }, () => {
+  it("fails loudly when build/skills/catalog is missing", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "harness-missing-catalog-"));
+    try {
+      writeFileSync(join(tmp, "package.json"), JSON.stringify({ version: "1.0.0" }), "utf8");
+      mkdirSync(join(tmp, "build", "data"), { recursive: true });
+      symlinkSync(join(REPO_ROOT, "build", "registry"), join(tmp, "build", "registry"));
+      symlinkSync(join(REPO_ROOT, "build", "data", "schemas"), join(tmp, "build", "data", "schemas"));
+
+      await expect(generateRegistryContractManifest(tmp)).rejects.toThrow(/build\/ artifacts not found/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("exercises CLI entry paths (--out, --check fresh/stale/missing-out, unsafe --export-skills, stdout, and cleanup)", { timeout: 30_000 }, () => {
     const missingOut = spawnSync(process.execPath, [CLI_PATH, "--check"], {
       cwd: REPO_ROOT,
       encoding: "utf8",
     });
     expect(missingOut.status).toBe(1);
     expect(missingOut.stderr).toContain("--check requires --out");
+
+    const unsafeDest = spawnSync(process.execPath, [CLI_PATH, "--export-skills", "."], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(unsafeDest.status).toBe(1);
+    expect(unsafeDest.stderr).toContain("Refusing to overwrite unsafe --export-skills destination");
+    expect(existsSync(join(REPO_ROOT, "package.json"))).toBe(true);
 
     const tmp = mkdtempSync(join(tmpdir(), "harness-manifest-cli-"));
     try {

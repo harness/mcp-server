@@ -14,7 +14,7 @@
  */
 
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, parse, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
@@ -43,7 +43,7 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
   const schemasModPath = join(rootDir, "build", "data", "schemas", "index.js");
   const builtSkillsDir = join(rootDir, "build", "skills", "catalog");
 
-  if (!existsSync(registryModPath) || !existsSync(schemasModPath)) {
+  if (!existsSync(registryModPath) || !existsSync(schemasModPath) || !existsSync(builtSkillsDir)) {
     throw new Error("build/ artifacts not found — run `pnpm build` first.");
   }
 
@@ -77,17 +77,14 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
     };
   }
 
-  let skills = [];
-  if (existsSync(builtSkillsDir)) {
-    const catalog = await SkillCatalog.load(nodeSkillFiles(builtSkillsDir), { strict: true });
-    skills = catalog.entries.map((e) => ({
-      name: e.frontmatter.name,
-      uri: e.uri,
-      toolsets: e.frontmatter.metadata?.toolsets ?? "",
-      ownsResources: e.frontmatter.metadata?.["owns-resources"] ?? "",
-      files: Array.isArray(e.resources) ? e.resources.map((r) => r.uri) : [],
-    }));
-  }
+  const catalog = await SkillCatalog.load(nodeSkillFiles(builtSkillsDir), { strict: true });
+  const skills = catalog.entries.map((e) => ({
+    name: e.frontmatter.name,
+    uri: e.uri,
+    toolsets: e.frontmatter.metadata?.toolsets ?? "",
+    ownsResources: e.frontmatter.metadata?.["owns-resources"] ?? "",
+    files: Array.isArray(e.resources) ? e.resources.map((r) => r.uri) : [],
+  }));
 
   return {
     schemaVersion: 1,
@@ -103,12 +100,32 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
   };
 }
 
+function assertSafeSkillsExportDest(dest, rootDir = ROOT, cwd = process.cwd()) {
+  const resolvedRoot = resolve(rootDir);
+  const resolvedCwd = resolve(cwd);
+  const builtSkillsDir = join(resolvedRoot, "build", "skills", "catalog");
+  const isSameOrAncestor = (ancestor, child) =>
+    child === ancestor || child.startsWith(`${ancestor}${sep}`);
+
+  if (
+    dest === parse(dest).root ||
+    isSameOrAncestor(dest, resolvedRoot) ||
+    isSameOrAncestor(dest, resolvedCwd) ||
+    isSameOrAncestor(dest, builtSkillsDir) ||
+    isSameOrAncestor(builtSkillsDir, dest) ||
+    existsSync(join(dest, ".git"))
+  ) {
+    throw new Error(`Refusing to overwrite unsafe --export-skills destination '${dest}'`);
+  }
+}
+
 export function exportSkillBundles(targetDir, rootDir = ROOT) {
   const builtSkillsDir = join(rootDir, "build", "skills", "catalog");
   if (!existsSync(builtSkillsDir)) {
     throw new Error("build/skills/catalog not found — run `pnpm build` first.");
   }
   const dest = resolve(targetDir);
+  assertSafeSkillsExportDest(dest, rootDir);
   mkdirSync(dest, { recursive: true });
   cpSync(builtSkillsDir, dest, { recursive: true });
 }
@@ -132,6 +149,7 @@ async function main() {
 
   if (values["export-skills"]) {
     const outSkills = resolve(values["export-skills"]);
+    assertSafeSkillsExportDest(outSkills, ROOT);
     rmSync(outSkills, { recursive: true, force: true });
     exportSkillBundles(outSkills, ROOT);
     console.error(`[export-registry-manifest] Exported ${manifest.skills.length} self-contained skill bundles -> ${outSkills}`);
