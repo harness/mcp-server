@@ -9,17 +9,13 @@
  */
 
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, posix } from "node:path";
+import { dirname, extname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
 import { nodeSkillFiles } from "@modelcontextprotocol/server/ext/skills/node";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
-const SRC_SKILLS = join(ROOT, "src", "skills");
-const SRC_CATALOG = join(SRC_SKILLS, "catalog");
-const SRC_SHARED = join(SRC_SKILLS, "_shared");
-const OUT_CATALOG = join(ROOT, "build", "skills", "catalog");
 
 const ALLOWED_EXTS = new Set([".md", ".yaml", ".yml", ".json", ".txt"]);
 const INCLUDE_RE = /^[ \t]*<!--\s*@include\s+_shared\/([A-Za-z0-9._-]+\.md)\s*-->[ \t]*$/gm;
@@ -29,7 +25,12 @@ function normalizeText(raw) {
   return lf.endsWith("\n") ? lf : `${lf}\n`;
 }
 
-async function main() {
+export async function buildSkillsBundle(rootDir = ROOT) {
+  const srcSkills = join(rootDir, "src", "skills");
+  const SRC_CATALOG = join(srcSkills, "catalog");
+  const SRC_SHARED = join(srcSkills, "_shared");
+  const OUT_CATALOG = join(rootDir, "build", "skills", "catalog");
+
   rmSync(OUT_CATALOG, { recursive: true, force: true });
   mkdirSync(OUT_CATALOG, { recursive: true });
 
@@ -144,7 +145,10 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(`[build-skills] FAILED: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
-});
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : undefined;
+if (invokedPath && fileURLToPath(import.meta.url) === invokedPath) {
+  buildSkillsBundle().catch((err) => {
+    console.error(`[build-skills] FAILED: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+}
