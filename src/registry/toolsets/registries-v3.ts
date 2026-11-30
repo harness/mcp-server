@@ -80,17 +80,17 @@ const V3_PACKAGE_KINDS = ["model", "dataset", "module", "provider"];
 
 export const registriesV3Toolset: ToolsetDefinition = {
   name: "registries-v3",
-  displayName: "Artifact Registries (v3)",
+  displayName: "Artifact Registry Packages",
   description:
-    "Harness Artifact Registry v3 — packages, versions, files, metadata, scans, firewall exceptions. Includes firewall exception create/update/delete and approve/reject (account-scoped writes).",
+    "Harness Artifact Registry packages, versions and files, with their metadata and metadata key/value discovery.",
   // Opt-in until a v3 registry list lands, so agents don't have to
   // disambiguate between v1 registries/artifacts and v3 packages/versions.
   optIn: true,
   resources: [
     {
       resourceType: "package",
-      displayName: "Package (v3)",
-      description: "Package in a registry. v3 term for what v1 calls an artifact.",
+      displayName: "Package",
+      description: "Package in a registry (the registries toolset calls it an artifact).",
       toolset: "registries-v3",
       scope: "project",
       supportedScopes: ["account", "org", "project"],
@@ -137,7 +137,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List packages (v3)",
+          description: "List packages",
         },
       },
       executeActions: {
@@ -156,7 +156,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
     },
     {
       resourceType: "package_version",
-      displayName: "Version (v3)",
+      displayName: "Package Version",
       description: "Version of a package.",
       toolset: "registries-v3",
       scope: "project",
@@ -198,7 +198,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List versions (v3)",
+          description: "List versions",
         },
       },
       executeActions: {
@@ -237,7 +237,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
     },
     {
       resourceType: "package_file",
-      displayName: "File (v3)",
+      displayName: "Package File",
       description:
         "Files stored in a registry, scoped by registry / package / version. Use get by file_id for checksums, size, contentType, and downloadUrl (file bytes are not returned).",
       toolset: "registries-v3",
@@ -268,7 +268,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List files (v3)",
+          description: "List files",
         },
         get: {
           method: "GET",
@@ -277,7 +277,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
           scope: "account",
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataObjectUnwrap,
-          description: "Get file details by UUID (v3): checksums, size, contentType, and downloadUrl / downloadCmd.",
+          description: "Get file details by UUID: checksums, size, contentType, and downloadUrl / downloadCmd.",
         },
       },
     },
@@ -287,7 +287,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
     // `{ items: [...] }` so the tool boundary matches every other v3 list.
     {
       resourceType: "registry_metadata",
-      displayName: "Registry Metadata (v3)",
+      displayName: "Registry Metadata",
       description: "Metadata key-value pairs attached to a registry.",
       toolset: "registries-v3",
       scope: "account",
@@ -300,13 +300,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
           pathParams: { registry_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a registry (v3)",
+          description: "Get metadata for a registry",
         },
       },
     },
     {
       resourceType: "package_metadata",
-      displayName: "Package Metadata (v3)",
+      displayName: "Package Metadata",
       description: "Metadata key-value pairs attached to a package.",
       toolset: "registries-v3",
       scope: "account",
@@ -319,13 +319,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
           pathParams: { package_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a package (v3)",
+          description: "Get metadata for a package",
         },
       },
     },
     {
       resourceType: "version_metadata",
-      displayName: "Version Metadata (v3)",
+      displayName: "Version Metadata",
       description: "Metadata key-value pairs attached to a version.",
       toolset: "registries-v3",
       scope: "account",
@@ -338,13 +338,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
           pathParams: { version_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a version (v3)",
+          description: "Get metadata for a version",
         },
       },
     },
     {
       resourceType: "file_metadata",
-      displayName: "File Metadata (v3)",
+      displayName: "File Metadata",
       description: "Metadata key-value pairs attached to a file.",
       toolset: "registries-v3",
       scope: "account",
@@ -357,13 +357,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
           pathParams: { file_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a file (v3)",
+          description: "Get metadata for a file",
         },
       },
     },
     {
       resourceType: "metadata_key",
-      displayName: "Metadata Key (v3)",
+      displayName: "Metadata Key",
       description: "Discover metadata keys defined in the account/org/project scope.",
       toolset: "registries-v3",
       scope: "project",
@@ -383,13 +383,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List metadata keys (v3)",
+          description: "List metadata keys",
         },
       },
     },
     {
       resourceType: "metadata_value",
-      displayName: "Metadata Value (v3)",
+      displayName: "Metadata Value",
       description: "Discover the values a metadata key has taken across the scope.",
       toolset: "registries-v3",
       scope: "project",
@@ -411,7 +411,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List possible values for a metadata key (v3)",
+          description: "List possible values for a metadata key",
         },
       },
     },
