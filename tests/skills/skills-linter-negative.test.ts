@@ -127,6 +127,15 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
     await expectRule(
       {
         "harness-demo/SKILL.md": validSkillMd({
+          body: "# Demo\n\nCall `harness_execute(resource_type=\"pipeline_resolved_yaml\", action=\"run\")`.\n",
+        }),
+      },
+      "L2_OPERATION",
+    );
+
+    await expectRule(
+      {
+        "harness-demo/SKILL.md": validSkillMd({
           body: "# Demo\n\nCall `harness_execute(resource_type=\"pipeline\", action=\"nonexistent_action\")`.\n",
         }),
       },
@@ -158,6 +167,75 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
         "harness-demo/SKILL.md": validSkillMd({
           body:
             "# Demo\n\n```yaml validate=environment.project\nenvironment:\n  identifier: missing_required_fields_only\n```\n",
+        }),
+      },
+      "L3_SCHEMA_VALIDATION",
+    );
+
+    const validPipelineFindings = await lintSkillFiles({
+      "harness-demo/SKILL.md": validSkillMd({
+        body: [
+          "# Demo",
+          "",
+          "```yaml validate=pipeline",
+          "pipeline:",
+          "  name: Build App",
+          "  identifier: build_app",
+          "  orgIdentifier: acme",
+          "  projectIdentifier: web",
+          "  stages:",
+          "    - stage:",
+          "        name: Build",
+          "        identifier: build",
+          "        type: Custom",
+          "        spec:",
+          "          execution:",
+          "            steps:",
+          "              - step:",
+          "                  type: Email",
+          "                  name: Notify",
+          "                  identifier: notify",
+          "                  timeout: 5m",
+          "                  spec:",
+          "                    to: team@acme.com",
+          "                    ccUserGroups: <+input>",
+          "                    subject: Built",
+          "                    body: Done",
+          "```",
+          "",
+        ].join("\n"),
+      }),
+    });
+    expect(validPipelineFindings).toEqual([]);
+
+    await expectRule(
+      {
+        "harness-demo/SKILL.md": validSkillMd({
+          body: [
+            "# Demo",
+            "",
+            "```yaml validate=pipeline",
+            "pipeline:",
+            "  name: Bad Step Type",
+            "  identifier: bad_step_type",
+            "  orgIdentifier: acme",
+            "  projectIdentifier: web",
+            "  stages:",
+            "    - stage:",
+            "        name: Build",
+            "        identifier: build",
+            "        type: Custom",
+            "        spec:",
+            "          execution:",
+            "            steps:",
+            "              - step:",
+            "                  type: NonexistentEmptyEnumStep",
+            "                  name: Bad",
+            "                  identifier: bad",
+            "                  spec: {}",
+            "```",
+            "",
+          ].join("\n"),
         }),
       },
       "L3_SCHEMA_VALIDATION",
