@@ -50,6 +50,9 @@ describe("Registry & Skills contract manifest exporter", () => {
       symlinkSync(join(REPO_ROOT, "build", "data", "schemas"), join(tmp, "build", "data", "schemas"));
 
       await expect(generateRegistryContractManifest(tmp)).rejects.toThrow(/build\/ artifacts not found/);
+
+      mkdirSync(join(tmp, "build", "skills", "catalog"), { recursive: true });
+      await expect(generateRegistryContractManifest(tmp)).rejects.toThrow(/contains 0 skills/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -73,6 +76,17 @@ describe("Registry & Skills contract manifest exporter", () => {
 
     const tmp = mkdtempSync(join(tmpdir(), "harness-manifest-cli-"));
     try {
+      const symlinkToRepo = join(tmp, "repo-link");
+      symlinkSync(REPO_ROOT, symlinkToRepo);
+      const symlinkSubdir = spawnSync(
+        process.execPath,
+        [CLI_PATH, "--export-skills", join(symlinkToRepo, "src")],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      expect(symlinkSubdir.status).toBe(1);
+      expect(symlinkSubdir.stderr).toContain("Refusing to overwrite unsafe --export-skills destination");
+      expect(existsSync(join(REPO_ROOT, "src", "index.ts"))).toBe(true);
+
       const outPath = join(tmp, "registry-contract-manifest.json");
       const skillsDir = join(tmp, "skills");
       const staleMarker = join(skillsDir, "obsolete-skill.txt");

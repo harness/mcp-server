@@ -13,8 +13,8 @@
  *   pnpm build && node scripts/export-registry-manifest.mjs [--out path/to/manifest.json] [--export-skills path/to/dir]
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, parse, resolve, sep } from "node:path";
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, parse, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
@@ -78,6 +78,9 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
   }
 
   const catalog = await SkillCatalog.load(nodeSkillFiles(builtSkillsDir), { strict: true });
+  if (catalog.entries.length === 0) {
+    throw new Error("build/skills/catalog contains 0 skills — run `pnpm build` first.");
+  }
   const skills = catalog.entries.map((e) => ({
     name: e.frontmatter.name,
     uri: e.uri,
@@ -100,20 +103,34 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
   };
 }
 
+function resolveThroughExistingAncestor(targetPath) {
+  const lexical = resolve(targetPath);
+  const root = parse(lexical).root;
+  const tailSegments = [];
+  let cursor = lexical;
+  while (!existsSync(cursor) && cursor !== root) {
+    tailSegments.unshift(basename(cursor));
+    cursor = dirname(cursor);
+  }
+  const realBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
+  return tailSegments.length > 0 ? join(realBase, ...tailSegments) : realBase;
+}
+
 function assertSafeSkillsExportDest(dest, rootDir = ROOT, cwd = process.cwd()) {
-  const resolvedRoot = resolve(rootDir);
-  const resolvedCwd = resolve(cwd);
+  const resolvedDest = resolveThroughExistingAncestor(dest);
+  const resolvedRoot = resolveThroughExistingAncestor(rootDir);
+  const resolvedCwd = resolveThroughExistingAncestor(cwd);
   const builtSkillsDir = join(resolvedRoot, "build", "skills", "catalog");
   const isSameOrAncestor = (ancestor, child) =>
     child === ancestor || child.startsWith(`${ancestor}${sep}`);
 
   if (
-    dest === parse(dest).root ||
-    isSameOrAncestor(dest, resolvedRoot) ||
-    isSameOrAncestor(dest, resolvedCwd) ||
-    isSameOrAncestor(dest, builtSkillsDir) ||
-    isSameOrAncestor(builtSkillsDir, dest) ||
-    existsSync(join(dest, ".git"))
+    resolvedDest === parse(resolvedDest).root ||
+    isSameOrAncestor(resolvedDest, resolvedRoot) ||
+    isSameOrAncestor(resolvedDest, resolvedCwd) ||
+    isSameOrAncestor(resolvedDest, builtSkillsDir) ||
+    isSameOrAncestor(resolvedRoot, resolvedDest) ||
+    existsSync(join(resolvedDest, ".git"))
   ) {
     throw new Error(`Refusing to overwrite unsafe --export-skills destination '${dest}'`);
   }
