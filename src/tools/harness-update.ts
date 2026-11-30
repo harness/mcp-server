@@ -14,7 +14,7 @@ import { orgIdField, projectIdField, resourceScopeField, resourceTypeSchema } fr
 import { fieldCopy } from "./field-copy.js";
 import { updateOutputSchema, compactOutputSchema } from "./output-schemas.js";
 import { canonicalizeResourceTypes } from "../utils/canonical-resource-type.js";
-import { assertPipelineDialectMatch } from "../registry/toolsets/pipelines.js";
+import { assertPipelineDialectMatch } from "../utils/pipeline-dialect-guard.js";
 
 export function registerUpdateTool(server: McpServer, registry: Registry, client: HarnessClient, config: Config): void {
   const updatableTypes = registry.getTypesForOperation("update");
@@ -100,7 +100,7 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
           );
           return errorResult(reason);
         }
-        assertPipelineDialectMatch(args.resource_type, coercedBody);
+        assertPipelineDialectMatch(args.resource_type, input.body);
         const bodyPreview = formatBodyPreview(args.body);
         const elicit = await confirmViaElicitation({
           server,

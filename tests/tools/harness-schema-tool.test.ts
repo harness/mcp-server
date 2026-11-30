@@ -377,7 +377,7 @@ describe("harness_schema static summary hints", () => {
     const v1 = parseResult(await server.call("harness_schema", { resource_type: "pipeline_v1" })) as {
       authoring_notes?: string[];
     };
-    expect(v1.authoring_notes?.join(" ")).toContain("service: { items:");
+    expect(v1.authoring_notes?.join(" ")).toContain("items: [{ id:");
     expect(v1.authoring_notes?.join(" ")).toContain("parallel: { steps:");
   });
 });

@@ -3,7 +3,7 @@ import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import { Registry } from "../../src/registry/index.js";
-import { assertPipelineDialectMatch } from "../../src/registry/toolsets/pipelines.js";
+import { assertPipelineDialectMatch } from "../../src/utils/pipeline-dialect-guard.js";
 import { registerCreateTool } from "../../src/tools/harness-create.js";
 import { registerUpdateTool } from "../../src/tools/harness-update.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
@@ -220,6 +220,26 @@ describe("assertPipelineDialectMatch — v0 vs v1 pipeline dialect guard", () =>
         },
       }),
     ).toThrow(/pipeline\.identifier.*pipeline\.stages\[0\]\.stage wrapper/);
+    expect(() =>
+      assertPipelineDialectMatch("pipeline_v1", {
+        identifier: "unrooted_v0",
+        name: "Unrooted",
+        stages: [],
+      }),
+    ).toThrow(/pipeline\.identifier/);
+    // pipeline_yaml takes precedence over legacy yamlPipeline on pipeline_v1
+    expect(() =>
+      assertPipelineDialectMatch("pipeline_v1", {
+        pipeline_yaml: VALID_V1_YAML,
+        yamlPipeline: VALID_V0_YAML,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertPipelineDialectMatch("pipeline_v1", {
+        pipeline_yaml: VALID_V0_YAML,
+        yamlPipeline: VALID_V1_YAML,
+      }),
+    ).toThrow(/pipeline\.identifier/);
   });
 
   it("blocks remote update preflight GET and tool-handler elicitation when dialect mismatches", async () => {
@@ -245,14 +265,21 @@ describe("assertPipelineDialectMatch — v0 vs v1 pipeline dialect guard", () =>
     ).rejects.toThrow(/Pipeline dialect mismatch/);
     expect(mockRequest).not.toHaveBeenCalled();
 
-    // Tool-handler entry path returns actionable errorResult with zero network calls
+    // Attach confirmNote spies to prove tool handlers reject BEFORE elicitation preparation
+    const createNoteSpy = vi.fn(() => "note");
+    const updateNoteSpy = vi.fn(() => "note");
+    registry.getResource("pipeline").operations.create!.confirmNote = createNoteSpy;
+    registry.getResource("pipeline_v1").operations.update!.confirmNote = updateNoteSpy;
+
+    // Tool-handler entry path returns actionable errorResult with zero elicitation or network calls
     const mcpServer = makeMcpServer();
     registerCreateTool(mcpServer, registry, client, config);
     registerUpdateTool(mcpServer, registry, client, config);
 
     const createRes = await mcpServer.call("harness_create", {
       resource_type: "pipeline",
-      body: VALID_V1_YAML,
+      body: VALID_V0_YAML,
+      params: { body: VALID_V1_YAML },
     });
     expect(createRes.isError).toBe(true);
     expect((JSON.parse(createRes.content[0]!.text) as { error: string }).error).toContain(
@@ -268,6 +295,8 @@ describe("assertPipelineDialectMatch — v0 vs v1 pipeline dialect guard", () =>
     expect((JSON.parse(updateRes.content[0]!.text) as { error: string }).error).toContain(
       'Use resource_type="pipeline"',
     );
+    expect(createNoteSpy).not.toHaveBeenCalled();
+    expect(updateNoteSpy).not.toHaveBeenCalled();
     expect(mcpServer.elicitInput).not.toHaveBeenCalled();
     expect(mockRequest).not.toHaveBeenCalled();
   });

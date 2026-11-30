@@ -25,7 +25,7 @@ metadata:
 
 Open **only one** module below. Never draft YAML directly from this router, and **never** read both `modules/v0.md` and `modules/v1.md` in one task.
 
-For live writes, apply [references/scope-resolution.md](references/scope-resolution.md) and [references/schema-validation-loop.md](references/schema-validation-loop.md).
+For live writes, apply [references/scope-resolution.md](references/scope-resolution.md) (for `pipeline_v1`, pass `org_id`/`project_id` as tool arguments only and omit `orgIdentifier`/`projectIdentifier` inside YAML) and [references/schema-validation-loop.md](references/schema-validation-loop.md).
 
 ## 1. Dialect & Workflow Routing
 

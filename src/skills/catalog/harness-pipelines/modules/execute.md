@@ -6,7 +6,7 @@ Call `harness_get(resource_type="pipeline_v1")` and check `version` (`"0"` vs `"
 
 ## 2. Running a v0 Pipeline (`resource_type="pipeline"`)
 
-1. Inspect required `<+input>` fields via `harness_get(resource_type="runtime_input_template", resource_id="<pipeline_id>")`.
+1. Inspect required `<+input>` fields via `harness_get(resource_type="runtime_input_template", resource_id="<pipeline_id>")` (pass `params={"branch": "<pipeline_branch>"}` when running a remote pipeline from a non-default branch).
 2. For template-backed inputs, list saved sets via `harness_list(resource_type="input_set", filters={"pipeline_id": "<pipeline_id>"})`.
 3. Call `harness_execute(resource_type="pipeline", action="run")` with `inputs` (`branch`, `tag`, `pr_number`, `commit_sha` shorthands auto-expand), optional `input_set_ids`, and `params={"pipeline_branch": "..."}` when loading remote YAML from a non-default branch.
 4. For dynamic YAML against a shell with dynamic execution enabled, call `harness_execute(resource_type="pipeline_dynamic_execution", action="run")` with fully resolved `body={"yaml": "..."}`.

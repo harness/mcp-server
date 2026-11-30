@@ -17,7 +17,7 @@ Run `pnpm build && pnpm skills:baseline` to inspect current counts and byte tota
 
 ## Full-Suite A/B Benchmark (`harness-pipelines`)
 
-### 1. Pipeline Authoring (`evals/pipeline-authoring/run_eval.py`, `mode=compact`, `--repeats 2`)
+### 1. Pipeline Authoring (`mode=compact`, 2 repeats across 24 `v0` + 22 `v1` tasks)
 
 | Suite & Model | Skills | `n` | `all_pass` | `schema_calls/task` | `schema_bytes/task` | `skill_reads/task` | `dual_version_read` | `input_tokens/task` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -33,4 +33,4 @@ Run `pnpm build && pnpm skills:baseline` to inspect current counts and byte tota
 | Skills | `cases` | `any_call_correct` | `first_call_correct` | `false_skill_activation` | `unknown_type_error` | `wrong_scope` |
 |---|---:|---:|---:|---:|---:|---:|
 | `off` (`2025` clients) | `60` | `98.3%` | `88.3%` | `0.0%` | `0.0%` | `0.0%` |
-| `on` (`2026` SEP-2640 clients) | `60` | `98.3%` | `91.7%` | **`0.0%`** (`0/60`) | `0.0%` | `0.0%` |
+| `on` (`2026` SEP-2640 clients) | `60` | `98.3%` | `91.7%` | **`0.0%`** (`0/52` read-only) | `0.0%` | `0.0%` |
