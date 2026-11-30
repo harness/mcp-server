@@ -5,7 +5,11 @@
  * every layer (`L1`..`L6`) fails with its exact expected rule code.
  */
 
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildSkillsBundle } from "../../scripts/build-skills.mjs";
 import { lintSkillFiles, type SkillLintRuleCode } from "../helpers/skill-linter.js";
 
 function validSkillMd(overrides?: {
@@ -343,5 +347,17 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
       },
       "L6_TRIGGER_COLLISION",
     );
+  });
+
+  it("build-skills bundler fails loudly when src/skills/catalog is missing or empty", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "harness-build-skills-neg-"));
+    try {
+      await expect(buildSkillsBundle(tmp)).rejects.toThrow(/src\/skills\/catalog directory not found/);
+
+      mkdirSync(join(tmp, "src", "skills", "catalog"), { recursive: true });
+      await expect(buildSkillsBundle(tmp)).rejects.toThrow(/contains 0 skills/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
