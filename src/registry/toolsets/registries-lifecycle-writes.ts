@@ -479,7 +479,9 @@ const ruleFields = (required: boolean): BodyFieldSpec[] => [
       "{ packageType, ...pattern arrays }: packageNameAllowedPattern, versionNameAllowedPattern, " +
       "tagNameAllowedPattern (DOCKER), groupIdAllowedPattern (MAVEN), modelAllowedPattern / datasetAllowedPattern " +
       '(HUGGINGFACE); semverOnly for DELETE rules. Patterns are RE2 regular expressions, not globs, and match ' +
-      'anywhere in the name: "-SNAPSHOT$", "^my-app$"',
+      'anywhere in the name: "-SNAPSHOT$", "^my-app$". Supported: literals, ., [...], (...), (?:...), (?P<name>...), ' +
+      "(?i) flags, |, * + ? {n,m}, ^ $, \\d \\w \\s \\b and escaped punctuation. Not supported: \\p{...}, \\x{...}, " +
+      "octal, \\Q...\\E, [[:alpha:]] and (?<name>...)",
   },
   { name: "packageType", type: "string", required: false, description: "Package type the rule targets, e.g. DOCKER" },
   {

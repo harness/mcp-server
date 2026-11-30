@@ -11,6 +11,7 @@ import type { HarnessClient } from "../../src/client/harness-client.js";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 import { DRY_RUN_MAX_AGE_MS } from "../../src/registry/toolsets/registries-lifecycle-writes.js";
+import { re2SubsetError } from "../../src/utils/re2-subset.js";
 
 type Json = Record<string, unknown>;
 interface Req { method: string; path: string; params?: Json; body?: unknown }
@@ -606,6 +607,24 @@ describe("lifecycle_rule delete", () => {
       expect(req).toMatchObject({ method: "DELETE", path: `${RULES_PATH}/rule-1` });
       expect(scopeOf(req)).toEqual({ account: "acct123", org: undefined, project: undefined });
     }
+  });
+});
+
+describe("lifecycle_rule filterConfig description", () => {
+  const def = new Registry(makeConfig()).getResource("lifecycle_rule");
+  const fields = (op: "create" | "update") =>
+    (def.operations[op]?.bodySchema?.fields ?? []) as Array<{ name: string; description?: string }>;
+
+  it.each(["create", "update"] as const)("on %s advertises the pattern syntax the check enforces", (op) => {
+    const text = fields(op).find((f) => f.name === "filterConfig")?.description ?? "";
+    for (const pattern of ["(?P<major>\\d+)", "(?i)^rc-\\d+$", "^my-app$", "-SNAPSHOT$", "a{1,3}\\.b|[x-z]+"]) {
+      expect(re2SubsetError(pattern), pattern).toBeUndefined();
+    }
+    for (const pattern of ["\\p{L}", "\\x{41}", "\\012", "\\Q.\\E", "[[:alpha:]]", "(?<name>a)"]) {
+      expect(re2SubsetError(pattern), pattern).toBeDefined();
+    }
+    expect(text).toContain("Not supported: \\p{...}, \\x{...}, octal, \\Q...\\E, [[:alpha:]] and (?<name>...)");
+    expect(text).toContain("(?P<name>...)");
   });
 });
 
