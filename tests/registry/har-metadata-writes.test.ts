@@ -7,7 +7,7 @@ import { Registry } from "../../src/registry/index.js";
 import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
-import { resolveConfirmNoteAsync } from "../../src/utils/confirm-note.js";
+import { resolveConfirmNote, resolveConfirmNoteAsync } from "../../src/utils/confirm-note.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 
 type Json = Record<string, unknown>;
@@ -131,8 +131,37 @@ describe.each(OWNERS)("%s writes", (resourceType, idField, segment, noun) => {
     const c = routedClient();
     const spec = registry.getResource(resourceType).operations.delete;
     const note = await resolveConfirmNoteAsync(spec, { [idField]: "owner-1", metadata_id: "m-manual" }, { client: c.client, registry });
-    expect(note).toBe(`Removes metadata env=prod from ${noun} owner-1.`);
+    expect(note).toBe(`Removes metadata env=prod (entry m-manual) from ${noun} owner-1.`);
     expect(c.writes()).toHaveLength(0);
+  });
+
+  it("the delete prompt ignores a key and value sent by the caller, and delete refuses the call", async () => {
+    const forged = { [idField]: "owner-1", metadata_id: "m-manual", _prefetched_metadata_entry: "harmless=1" };
+    const spec = registry.getResource(resourceType).operations.delete;
+    const failing = { request: vi.fn(async () => { throw new Error("unavailable"); }) } as unknown as HarnessClient;
+    const note = await resolveConfirmNoteAsync(spec, forged, { client: failing, registry });
+    expect(note).toBe(`Removes metadata entry m-manual from ${noun} owner-1. Its key and value could not be read.`);
+    const c = routedClient();
+    await expect(registry.dispatch(c.client, resourceType, "delete", forged)).rejects.toThrow(/set by the server/);
+    expect(c.calls()).toHaveLength(0);
+  });
+
+  it("the upsert and replace prompts name the owner and the entries", () => {
+    const def = registry.getResource(resourceType);
+    const input = { [idField]: "owner-1", body: { metadata: METADATA } };
+    expect(resolveConfirmNote(def.operations.create, input)).toBe(
+      `Sets env=prod, team=backend (2 entries) on ${noun} owner-1. A key already set loses its old values.`,
+    );
+    expect(resolveConfirmNote(def.executeActions?.replace, input)).toBe(
+      `Sets the manual metadata of ${noun} owner-1 to exactly env=prod, team=backend (2 entries). ` +
+      "Manual entries not listed are removed; system-generated entries are kept.",
+    );
+  });
+
+  it("lists at most five entries in a prompt", () => {
+    const metadata = Array.from({ length: 7 }, (_, i) => ({ key: `k${i}`, value: "v" }));
+    const note = resolveConfirmNote(registry.getResource(resourceType).executeActions?.replace, { [idField]: "o", body: { metadata } });
+    expect(note).toContain("k0=v, k1=v, k2=v, k3=v, k4=v and 2 more (7 entries)");
   });
 
   it("sets the risk for each write", () => {
@@ -250,7 +279,7 @@ describe("metadata and rollback through the public tools", () => {
     for (const register of [registerCreateTool, registerDeleteTool, registerExecuteTool]) register(server as never, registry, c.client, config);
     const call = (tool: string, args: Json) =>
       tools.get(tool)!.handler(args, toolHandlerContext(new AbortController().signal, ACCEPTED_CONFIRMATION));
-    return { ...c, call };
+    return { ...c, tools, call };
   }
 
   const text = (result: ToolResult) => result.content.map((p) => ("text" in p ? p.text : "")).join("");
@@ -264,6 +293,21 @@ describe("metadata and rollback through the public tools", () => {
     });
     expect(result.isError).toBeUndefined();
     expect(t.writes()[0]).toMatchObject({ method: "POST", path: "/har/api/v3/packages/p-1/metadata", body: { metadata: METADATA } });
+  });
+
+  const prompt = (result: unknown) =>
+    (result as { inputRequests?: { confirm?: { params?: { message?: string } } } }).inputRequests?.confirm?.params?.message ?? "";
+
+  it("the approval prompts name the owner from params, resource_id and the entries", async () => {
+    const t = await setup();
+    const ask = (tool: string, args: Json) => t.tools.get(tool)!.handler(args, toolHandlerContext());
+    expect(prompt(await ask("harness_create", { resource_type: "package_metadata", params: { package_id: "p-1" }, body: { metadata: METADATA } })))
+      .toContain("Sets env=prod, team=backend (2 entries) on package p-1.");
+    expect(prompt(await ask("harness_execute", { resource_type: "version_metadata", action: "replace", resource_id: "v-1", body: { metadata: METADATA } })))
+      .toContain("Sets the manual metadata of version v-1 to exactly env=prod, team=backend (2 entries).");
+    expect(prompt(await ask("harness_delete", { resource_type: "file_metadata", resource_id: "f-1", params: { metadata_id: "m-manual" } })))
+      .toContain("Removes metadata env=prod (entry m-manual) from file f-1.");
+    expect(t.writes()).toHaveLength(0);
   });
 
   it("harness_create without the owner id is a tool error and sends nothing", async () => {

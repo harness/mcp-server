@@ -4657,11 +4657,11 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_repository.disable", "aicr_repository.enable", "aicr_review.request_review",
       "aicr_rule.create", "aicr_rule.delete", "aicr_rule.override", "aicr_rule.update",
       "aicr_setting.set",
-      "file_metadata.delete", "file_metadata.replace",
-      "package_metadata.delete", "package_metadata.replace",
+      "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
+      "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
       "package_version.terraform_rollback",
-      "registry_metadata.delete", "registry_metadata.replace",
-      "version_metadata.delete", "version_metadata.replace",
+      "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
+      "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
   });
 

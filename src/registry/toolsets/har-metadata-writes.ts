@@ -97,6 +97,21 @@ function requireMetadataId(owner: MetadataOwner, input: Json): string {
   return id;
 }
 
+/**
+ * Where confirmPrefetch puts the entry it read, for the delete note. The prefetch clears any value the
+ * caller sent, and preflight rejects a call that sends one, so the note never names an unverified entry.
+ */
+const PREFETCHED_ENTRY = "_prefetched_metadata_entry";
+const NOTE_ENTRIES = 5;
+
+/** `key=value, ...` for the approval prompt, which shows no body for execute actions. */
+function describeEntries(input: Json): string {
+  const items = isRecord(input.body) && Array.isArray(input.body.metadata) ? input.body.metadata : [];
+  const shown = items.slice(0, NOTE_ENTRIES).map((e: unknown) => (isRecord(e) ? `${String(e.key)}=${String(e.value)}` : "?"));
+  const more = items.length > NOTE_ENTRIES ? ` and ${items.length - NOTE_ENTRIES} more` : "";
+  return `${shown.join(", ")}${more} (${items.length} ${items.length === 1 ? "entry" : "entries"})`;
+}
+
 async function findEntry(owner: MetadataOwner, ctx: PreflightContext, ownerId: string, metadataId: string): Promise<Json | undefined> {
   const got = await ctx.registry.dispatch(ctx.client, owner.resourceType, "get", { [owner.idField]: ownerId }, ctx.signal);
   const items = isRecord(got) && Array.isArray(got.items) ? got.items : [];
@@ -132,6 +147,8 @@ export function metadataWriteOperations(owner: MetadataOwner): { create: Endpoin
         return metadataBody(owner, "create", input);
       },
       responseExtractor: harV3DataArrayUnwrap,
+      confirmNote: (input) =>
+        `Sets ${describeEntries(input)} on ${owner.noun} ${String(input[owner.idField])}. A key already set loses its old values.`,
       description:
         `Add manual metadata to a ${owner.noun} (params.${owner.idField}). A key already set gets the new value(s) in place of its ` +
         "old ones; other keys are kept. Returns the full metadata list.",
@@ -143,6 +160,7 @@ export function metadataWriteOperations(owner: MetadataOwner): { create: Endpoin
       pathParams: { metadata_id: "id" },
       operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
       preflight: async (ctx) => {
+        if (ctx.input[PREFETCHED_ENTRY] !== undefined) fail(owner, "delete", `${PREFETCHED_ENTRY} is set by the server; do not pass it.`);
         const ownerId = requireOwnerId(owner, "delete", ctx.input);
         const metadataId = requireMetadataId(owner, ctx.input);
         const entry = await findEntry(owner, ctx, ownerId, metadataId);
@@ -159,15 +177,19 @@ export function metadataWriteOperations(owner: MetadataOwner): { create: Endpoin
         }
       },
       confirmPrefetch: async (ctx) => {
+        delete ctx.input[PREFETCHED_ENTRY];
         const ownerId = nonEmpty(ctx.input[owner.idField]);
         const metadataId = nonEmpty(ctx.input.metadata_id);
         if (ownerId === undefined || metadataId === undefined) return;
         const entry = await findEntry(owner, ctx, ownerId, metadataId);
-        if (entry !== undefined) ctx.input.metadata_entry = `${String(entry.key)}=${String(entry.value)}`;
+        if (entry !== undefined) ctx.input[PREFETCHED_ENTRY] = `${String(entry.key)}=${String(entry.value)}`;
       },
       confirmNote: (input) => {
-        const entry = typeof input.metadata_entry === "string" ? input.metadata_entry : `entry ${String(input.metadata_id)}`;
-        return `Removes metadata ${entry} from ${owner.noun} ${String(input[owner.idField])}.`;
+        const target = `${owner.noun} ${String(input[owner.idField])}`;
+        const entry = input[PREFETCHED_ENTRY];
+        return typeof entry === "string"
+          ? `Removes metadata ${entry} (entry ${String(input.metadata_id)}) from ${target}.`
+          : `Removes metadata entry ${String(input.metadata_id)} from ${target}. Its key and value could not be read.`;
       },
       responseExtractor: passthrough,
       description:
@@ -190,7 +212,9 @@ export function metadataReplaceAction(owner: MetadataOwner): EndpointSpec & { ac
       return metadataBody(owner, "replace", input);
     },
     responseExtractor: harV3DataArrayUnwrap,
-    confirmNote: `Manual metadata on this ${owner.noun} that is not in the list is removed. System-generated entries are kept.`,
+    confirmNote: (input) =>
+      `Sets the manual metadata of ${owner.noun} ${String(input[owner.idField])} to exactly ${describeEntries(input)}. ` +
+      "Manual entries not listed are removed; system-generated entries are kept.",
     actionDescription:
       `Set the ${owner.noun}'s (resource_id) manual metadata to exactly body.metadata: entries not listed are removed. ` +
       "Use harness_create to add or change keys without removing others.",
