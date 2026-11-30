@@ -4,9 +4,12 @@
  * A rule deletes versions only when all three hold: action is DELETE, it is enabled, and it has a
  * schedule. The backend enables every new rule and gives no way to create one disabled, so:
  *  - create rejects a DELETE rule that has a schedule (it would run before anyone dry-ran it);
- *  - a write that would leave a DELETE rule enabled and scheduled needs a successful dry run of the
- *    rule since it last changed, and may not change what the rule selects in the same call;
+ *  - a write that turns on either switch of a DELETE rule (enabled, or a schedule) needs a successful
+ *    dry run of the rule since it last changed, and may not change what the rule selects in the same
+ *    call. Requiring it per switch, not only for the write that completes the pair, keeps two
+ *    concurrent writes that each read the same snapshot from arming the rule without a dry run;
  *  - an enabled, scheduled DELETE rule must be disabled before what it selects can change.
+ * The PATCH has no conditional-update parameter, so these checks read a snapshot and are not atomic.
  *
  * Only the scope that owns a rule can change its fields; from a child scope the backend applies
  * `applyTo` (that scope's registries) and silently ignores the rest, so those calls fail here instead.
@@ -20,6 +23,8 @@ const CRITERIA_TYPES = ["KEEP_LAST_N", "AGE_BASED", "UNUSED_FOR"];
 const CRITERIA_UNITS = ["DAYS", "MONTHS", "YEARS"];
 const MAX_RULE_NAME_LENGTH = 256;
 const DRY_RUN_LOOKUP_SIZE = 100;
+/** Executions are listed newest first; stop paging after this many pages and treat the dry run as missing. */
+const DRY_RUN_LOOKUP_MAX_PAGES = 10;
 /** A successful dry run older than this does not count when activating a DELETE rule. */
 export const DRY_RUN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -98,13 +103,37 @@ function checkCriteria(op: Op, value: unknown): void {
   });
 }
 
+/** Lookarounds and backreferences, which JavaScript accepts but Go's RE2 does not. */
+const NON_RE2_SYNTAX = /\(\?<?[=!]|\\[1-9]|\\k</;
+
+/** Rewrites RE2-only syntax (`(?P<name>`, inline flags) into JavaScript equivalents for the compile check. */
+const toJsSyntax = (pattern: string): string =>
+  pattern.replace(/\(\?P</g, "(?<").replace(/\(\?[imsU]+\)/g, "").replace(/\(\?[imsU]*-?[imsU]*:/g, "(?:");
+
+/**
+ * The backend matches filter patterns with Go regexp.MatchString and treats a pattern that does not
+ * compile as matching nothing, which silently empties a PROTECT rule.
+ */
+function checkPattern(op: Op, key: string, pattern: string): void {
+  let valid = !NON_RE2_SYNTAX.test(pattern);
+  if (valid) {
+    try {
+      new RegExp(toJsSyntax(pattern));
+    } catch {
+      valid = false;
+    }
+  }
+  if (!valid) fail(op, `filterConfig.${key} pattern ${JSON.stringify(pattern)} is not a valid RE2 regular expression.`);
+}
+
 function checkFilterConfig(op: Op, value: unknown): void {
   if (!isRecord(value)) fail(op, "filterConfig must be an object.");
   // Unknown keys are dropped by the backend, so a misspelled pattern would silently widen the rule.
   checkKeys(op, "filterConfig", value, ["packageType", "semverOnly", ...FILTER_PATTERN_KEYS]);
   if (nonEmpty(value.packageType) === undefined) fail(op, "filterConfig.packageType is required, e.g. DOCKER or MAVEN.");
   for (const key of FILTER_PATTERN_KEYS) {
-    if (value[key] !== undefined) checkStringList(op, `filterConfig.${key}`, value[key]);
+    if (value[key] === undefined) continue;
+    for (const pattern of checkStringList(op, `filterConfig.${key}`, value[key])) checkPattern(op, key, pattern);
   }
   if (value.semverOnly !== undefined && typeof value.semverOnly !== "boolean") {
     fail(op, "filterConfig.semverOnly must be a boolean.");
@@ -219,26 +248,42 @@ function ownerScopeHint(owner: { org?: string; project?: string }): string {
   return 'resource_scope="account"';
 }
 
-async function hasRecentDryRun(ctx: PreflightContext, rule: Json, ruleId: string): Promise<boolean> {
-  const listed = await ctx.registry.dispatch(
-    ctx.client,
-    "lifecycle_execution",
-    "list",
-    { ...scopeInput(ctx.input), search_term: rule.name, status: "SUCCESS", page: 0, size: DRY_RUN_LOOKUP_SIZE },
-    ctx.signal,
-  );
-  const items = isRecord(listed) && Array.isArray(listed.items) ? listed.items : [];
-  const changedAt = typeof rule.updatedAt === "number" ? rule.updatedAt : 0;
+/**
+ * Looks for a successful dry run of the rule triggered after its last change. The list can only be
+ * narrowed by rule name and status, and is ordered newest first, so it pages until it reaches
+ * executions created before the change.
+ */
+async function hasRecentDryRun(ctx: PreflightContext, op: Op, rule: Json, ruleId: string): Promise<boolean> {
+  const changedAt = rule.updatedAt;
+  if (typeof changedAt !== "number" || !Number.isFinite(changedAt) || changedAt <= 0) {
+    fail(op, `could not tell when lifecycle rule ${ruleId} last changed (no updatedAt), so no dry run can be matched to it.`);
+  }
   const now = Date.now();
-  return items.some((e: unknown) =>
-    isRecord(e)
-    && e.policyId === ruleId
-    && e.triggerType === "DRY_RUN"
-    && e.status === "SUCCESS"
-    // Triggered after the last change, so it evaluated the rule as it is now.
-    && typeof e.createdAt === "number" && e.createdAt >= changedAt
-    && typeof e.completedAt === "number" && now - e.completedAt <= DRY_RUN_MAX_AGE_MS,
-  );
+  for (let page = 0; page < DRY_RUN_LOOKUP_MAX_PAGES; page++) {
+    const listed = await ctx.registry.dispatch(
+      ctx.client,
+      "lifecycle_execution",
+      "list",
+      { ...scopeInput(ctx.input), search_term: rule.name, status: "SUCCESS", page, size: DRY_RUN_LOOKUP_SIZE },
+      ctx.signal,
+    );
+    const items: unknown[] = isRecord(listed) && Array.isArray(listed.items) ? listed.items : [];
+    const found = items.some((e) =>
+      isRecord(e)
+      && e.policyId === ruleId
+      && e.triggerType === "DRY_RUN"
+      && e.status === "SUCCESS"
+      // Triggered after the last change, so it evaluated the rule as it is now.
+      && typeof e.createdAt === "number" && e.createdAt >= changedAt
+      && typeof e.completedAt === "number" && now - e.completedAt <= DRY_RUN_MAX_AGE_MS,
+    );
+    if (found) return true;
+    const last = items[items.length - 1];
+    const reachedOlder = isRecord(last) && typeof last.createdAt === "number" && last.createdAt < changedAt;
+    const morePages = isRecord(listed) && listed.hasMore === true && items.length > 0;
+    if (reachedOlder || !morePages) return false;
+  }
+  return false;
 }
 
 /**
@@ -275,34 +320,47 @@ export async function guardLifecycleRulePatch(ctx: PreflightContext, op: Op, pat
     fail(op, "a DELETE rule needs criteria; without them it selects every version in its registries. Pass criteria.");
   }
 
-  const wasDeleting = deletesOnSchedule(rule.action, rule.enabled, rule.schedule);
-  const willDelete = isOwner
-    ? deletesOnSchedule(action, patch.enabled ?? rule.enabled, patch.schedule ?? rule.schedule)
-    : wasDeleting;
-  if (!willDelete) return;
-
   const selectionChanges = SELECTION_FIELDS.filter((k) => patch[k] !== undefined);
+  const wasDeleting = deletesOnSchedule(rule.action, rule.enabled, rule.schedule);
+  if (wasDeleting) {
+    const willDelete = isOwner
+      ? deletesOnSchedule(action, patch.enabled ?? rule.enabled, patch.schedule ?? rule.schedule)
+      : true;
+    if (willDelete && selectionChanges.length > 0) {
+      fail(
+        op,
+        `rule ${ruleId} is an enabled, scheduled DELETE rule, so changing ${selectionChanges.join(", ")} would apply ` +
+        "on its next run without a dry run. Disable it first" +
+        (isOwner ? "" : ` (from its owner scope: ${ownerScopeHint(owner!)})`) +
+        ", make the change, dry-run it, then enable it.",
+      );
+    }
+    return;
+  }
+
+  const enables = patch.enabled === true && rule.enabled !== true;
+  const schedules = patch.schedule !== undefined && hasSchedule(patch.schedule);
+  const becomesDelete = patch.action === "DELETE" && rule.action !== "DELETE"
+    && ((patch.enabled ?? rule.enabled) === true || hasSchedule(patch.schedule ?? rule.schedule));
+  const arms = isOwner && action === "DELETE" && (enables || schedules || becomesDelete);
+  if (!arms) return;
+
   if (selectionChanges.length > 0) {
     fail(
       op,
-      wasDeleting
-        ? `rule ${ruleId} is an enabled, scheduled DELETE rule, so changing ${selectionChanges.join(", ")} would apply ` +
-          "on its next run without a dry run. Disable it first" +
-          (isOwner ? "" : ` (from its owner scope: ${ownerScopeHint(owner!)})`) +
-          ", make the change, dry-run it, then enable it."
-        : `do not change ${selectionChanges.join(", ")} in the same call that schedules or enables a DELETE rule. ` +
-          "Make the change, dry-run the rule, then schedule or enable it in a separate call.",
+      `do not change ${selectionChanges.join(", ")} in the same call that enables or schedules a DELETE rule. Make ` +
+      "the change while the rule is disabled and unscheduled, dry-run it, then enable or schedule it in a separate call.",
     );
   }
-  if (wasDeleting) return;
 
-  if (!(await hasRecentDryRun(ctx, rule, ruleId))) {
+  if (!(await hasRecentDryRun(ctx, op, rule, ruleId))) {
+    const scope = ownerScopeHint(req);
     fail(
       op,
-      `rule ${ruleId} would start deleting versions on its schedule, but it has no successful dry run since it ` +
-      `last changed in the past 24 hours. Run harness_execute(resource_type="lifecycle_rule", action="dry_run", ` +
-      `resource_id="${ruleId}"), wait for status SUCCESS, review lifecycle_execution items with ` +
-      "params.status=WOULD_BE_DELETED, then retry.",
+      `rule ${ruleId} is a DELETE rule, and enabling or scheduling it needs a successful dry run since it last changed, ` +
+      `in the past 24 hours. Run harness_execute(resource_type="lifecycle_rule", action="dry_run", ` +
+      `resource_id="${ruleId}", ${scope}), wait for status SUCCESS, review lifecycle_execution items with ` +
+      `params.status=WOULD_BE_DELETED (same ${scope}), then retry.`,
     );
   }
 }
@@ -343,9 +401,10 @@ const ruleFields = (required: boolean): BodyFieldSpec[] => [
     type: "object",
     required: false,
     description:
-      "{ packageType, ...glob pattern arrays }: packageNameAllowedPattern, versionNameAllowedPattern, " +
+      "{ packageType, ...pattern arrays }: packageNameAllowedPattern, versionNameAllowedPattern, " +
       "tagNameAllowedPattern (DOCKER), groupIdAllowedPattern (MAVEN), modelAllowedPattern / datasetAllowedPattern " +
-      "(HUGGINGFACE); semverOnly for DELETE rules",
+      '(HUGGINGFACE); semverOnly for DELETE rules. Patterns are RE2 regular expressions, not globs, and match ' +
+      'anywhere in the name: "-SNAPSHOT$", "^my-app$"',
   },
   { name: "packageType", type: "string", required: false, description: "Package type the rule targets, e.g. DOCKER" },
   {

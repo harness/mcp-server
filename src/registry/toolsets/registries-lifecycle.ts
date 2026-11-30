@@ -65,7 +65,7 @@ const enabledPatch = (enabled: boolean) => (): Record<string, unknown> => ({ ena
 const NO_BODY: BodySchema = { description: "No body. Pass resource_id = rule_id.", fields: [] };
 
 /**
- * HAR v3 lifecycle (retention / cleanup) toolset.
+ * Artifact Registry lifecycle (retention / cleanup) toolset.
  *
  * Lifecycle rules have no v1 equivalent, so like `registries-firewall` this is
  * default-enabled rather than gated behind the `registries-v3` opt-in.
@@ -155,8 +155,8 @@ export const registriesLifecycleToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           description:
             "Change only the fields passed. Only the rule's owner scope can change fields other than applyTo. " +
-            "Scheduling a DELETE rule needs a successful dry run since its last change, within 24 hours; an " +
-            "enabled, scheduled DELETE rule must be disabled before changing what it selects.",
+            "Scheduling a DELETE rule needs a successful dry run since its last change, within 24 hours, and cannot " +
+            "change what it selects in the same call; an enabled, scheduled DELETE rule must be disabled first.",
           bodySchema: lifecycleRuleUpdateSchema,
         },
         delete: {
@@ -185,8 +185,8 @@ export const registriesLifecycleToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           confirmNote: "If this is a scheduled DELETE rule, it deletes the versions it selects on each run.",
           actionDescription:
-            "Turn a lifecycle rule on, from its owner scope (resource_id = rule_id). A scheduled DELETE rule needs a " +
-            "successful dry run since its last change, within 24 hours.",
+            "Turn a lifecycle rule on, from its owner scope (resource_id = rule_id). A DELETE rule needs a successful " +
+            "dry run since its last change, within 24 hours.",
         },
         disable: {
           method: "PATCH",

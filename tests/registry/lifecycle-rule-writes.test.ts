@@ -73,11 +73,18 @@ function makeDryRun(overrides: Json = {}): Json {
   };
 }
 
-/** Answers rule GETs with `rule`, execution lists with `executions`, and writes with `{ ok: true }`. */
-function routedClient(rule: Json = makeRule(), executions: Json[] = []) {
+/**
+ * Answers rule GETs with `rule`, execution lists with `executions` (one page, or one array per page),
+ * and writes with `{ ok: true }`.
+ */
+function routedClient(rule: Json = makeRule(), executions: Json[] | Json[][] = []) {
+  const pages = (executions.length > 0 && Array.isArray(executions[0]) ? executions : [executions]) as Json[][];
   const request = vi.fn(async (req: Req) => {
     if (req.method === "GET" && req.path.startsWith(`${RULES_PATH}/`)) return rule;
-    if (req.method === "GET" && req.path === EXECUTIONS_PATH) return { items: executions, page: 0, size: 100, hasMore: false };
+    if (req.method === "GET" && req.path === EXECUTIONS_PATH) {
+      const page = Number(req.params?.page ?? 0);
+      return { items: pages[page] ?? [], page, size: 100, hasMore: page < pages.length - 1 };
+    }
     return { ok: true };
   });
   const client = { request } as unknown as HarnessClient;
@@ -136,6 +143,16 @@ describe("lifecycle_rule create", () => {
     expect(c.writes()).toHaveLength(2);
   });
 
+  it("accepts RE2 filter patterns, including RE2-only named groups and inline flags", async () => {
+    const c = routedClient();
+    const filterConfig = {
+      packageType: "MAVEN",
+      versionNameAllowedPattern: ["-SNAPSHOT$", "(?i)^rc-\\d+$", "(?P<major>\\d+)\\.x", "(?s:a.b)"],
+    };
+    await registry.dispatch(c.client, "lifecycle_rule", "create", { body: { ...deleteRule, filterConfig } });
+    expect(c.writes()[0].body).toMatchObject({ filterConfig });
+  });
+
   const invalid: Array<[string, Json, RegExp]> = [
     ["no body", {}, /body must be an object/],
     ["missing name", { action: "DELETE", applyTo: APPLY_TO, criteria: CRITERIA }, /name is required/],
@@ -164,6 +181,10 @@ describe("lifecycle_rule create", () => {
     ["filterConfig typo", { ...deleteRule, filterConfig: { packageType: "MAVEN", versionNamePattern: ["*"] } }, /filterConfig has unknown field\(s\) versionNamePattern/],
     ["filterConfig without packageType", { ...deleteRule, filterConfig: { versionNameAllowedPattern: ["*"] } }, /filterConfig.packageType is required/],
     ["filterConfig pattern not array", { ...deleteRule, filterConfig: { packageType: "MAVEN", versionNameAllowedPattern: "*" } }, /array of non-empty strings/],
+    ["filterConfig glob that is not a regex", { ...deleteRule, filterConfig: { packageType: "MAVEN", versionNameAllowedPattern: ["*-SNAPSHOT"] } }, /"\*-SNAPSHOT" is not a valid RE2/],
+    ["filterConfig unclosed group", { ...deleteRule, filterConfig: { packageType: "DOCKER", tagNameAllowedPattern: ["(v1"] } }, /not a valid RE2/],
+    ["filterConfig lookahead", { ...deleteRule, filterConfig: { packageType: "DOCKER", packageNameAllowedPattern: ["^(?!prod)"] } }, /not a valid RE2/],
+    ["filterConfig backreference", { ...deleteRule, filterConfig: { packageType: "DOCKER", packageNameAllowedPattern: ["(a)\\1"] } }, /not a valid RE2/],
     ["filterConfig semverOnly string", { ...deleteRule, filterConfig: { packageType: "MAVEN", semverOnly: "yes" } }, /semverOnly must be a boolean/],
     ["schedule without timezone", { name: "r", action: "PROTECT", applyTo: APPLY_TO, schedule: { expression: "0 3 * * *" } }, /timezone/],
     ["schedule unknown key", { name: "r", action: "PROTECT", applyTo: APPLY_TO, schedule: { ...SCHEDULE, cron: "x" } }, /schedule has unknown field/],
@@ -266,7 +287,9 @@ describe("lifecycle_rule update", () => {
   describe("scheduling a DELETE rule", () => {
     it("needs a dry run, looked up at the same scope", async () => {
       const c = routedClient();
-      await expect(update(c, { body: { schedule: SCHEDULE } })).rejects.toThrow(/no successful dry run.*action="dry_run", resource_id="rule-1"/);
+      await expect(update(c, { body: { schedule: SCHEDULE } })).rejects.toThrow(
+        /needs a successful dry run.*action="dry_run", resource_id="rule-1", org_id="PROD", project_id="Harness_Commons"\)/,
+      );
       expect(c.writes()).toHaveLength(0);
       const [lookup] = c.executionReads();
       expect(scopeOf(lookup)).toEqual(PROJECT_SCOPE);
@@ -288,14 +311,48 @@ describe("lifecycle_rule update", () => {
       ["not finished", { completedAt: undefined }],
     ])("does not count a dry run %s", async (_label, overrides) => {
       const c = routedClient(makeRule(), [makeDryRun(overrides)]);
-      await expect(update(c, { body: { schedule: SCHEDULE } })).rejects.toThrow(/no successful dry run/);
+      await expect(update(c, { body: { schedule: SCHEDULE } })).rejects.toThrow(/needs a successful dry run/);
       expect(c.writes()).toHaveLength(0);
     });
 
-    it("counts the dry run against a rule with no updatedAt", async () => {
-      const c = routedClient(makeRule({ updatedAt: undefined }), [makeDryRun()]);
-      await update(c, { body: { schedule: SCHEDULE } });
-      expect(c.writes()).toHaveLength(1);
+    it.each([undefined, 0, "1700000000000"])("refuses when the rule's updatedAt is %o", async (updatedAt) => {
+      const c = routedClient(makeRule({ updatedAt }), [makeDryRun()]);
+      await expect(update(c, { body: { schedule: SCHEDULE } })).rejects.toThrow(/no updatedAt/);
+      expect(c.executionReads()).toHaveLength(0);
+      expect(c.writes()).toHaveLength(0);
+    });
+
+    it("names the request scope in the dry_run hint at org scope", async () => {
+      const c = routedClient(makeRule({ projectIdentifier: "" }));
+      await expect(update(c, { resource_scope: "org", body: { schedule: SCHEDULE } })).rejects.toThrow(
+        /resource_id="rule-1", resource_scope="org", org_id="PROD"\)/,
+      );
+    });
+
+    describe("finding the dry run", () => {
+      const other = (i: number, createdAt = NOW - HOUR + i): Json =>
+        makeDryRun({ id: `other-${i}`, policyId: "rule-2", createdAt });
+      const page = (from: number, createdAt?: number) =>
+        Array.from({ length: 100 }, (_, i) => other(from + i, createdAt));
+
+      it("pages past executions of other rules with the same name", async () => {
+        const c = routedClient(makeRule(), [page(0), page(100), [makeDryRun()]]);
+        await update(c, { body: { schedule: SCHEDULE } });
+        expect(c.executionReads().map((r) => r.params?.page)).toEqual([0, 1, 2]);
+        expect(c.writes()).toHaveLength(1);
+      });
+
+      it("stops paging once executions are older than the rule's last change", async () => {
+        const c = routedClient(makeRule(), [page(0, NOW - 3 * HOUR), [makeDryRun()]]);
+        await expect(update(c, { body: { schedule: SCHEDULE } })).rejects.toThrow(/needs a successful dry run/);
+        expect(c.executionReads()).toHaveLength(1);
+      });
+
+      it("gives up after 10 pages", async () => {
+        const c = routedClient(makeRule(), Array.from({ length: 12 }, (_, p) => page(p * 100)));
+        await expect(update(c, { body: { schedule: SCHEDULE } })).rejects.toThrow(/needs a successful dry run/);
+        expect(c.executionReads()).toHaveLength(10);
+      });
     });
 
     it("rejects changing what the rule selects in the same call", async () => {
@@ -311,12 +368,40 @@ describe("lifecycle_rule update", () => {
       expect(c.writes()).toHaveLength(0);
     });
 
-    it("needs no dry run while the rule is disabled", async () => {
+    it("needs a dry run to schedule a disabled DELETE rule too", async () => {
       const c = routedClient(makeRule({ enabled: false }));
-      await update(c, { body: { schedule: SCHEDULE, criteria: CRITERIA } });
+      await expect(update(c, { body: { schedule: SCHEDULE } })).rejects.toThrow(/needs a successful dry run/);
+      expect(c.writes()).toHaveLength(0);
+    });
+
+    it("rejects changing what a disabled rule selects in the call that schedules it", async () => {
+      const c = routedClient(makeRule({ enabled: false }), [makeDryRun()]);
+      await expect(update(c, { body: { schedule: SCHEDULE, criteria: CRITERIA } })).rejects.toThrow(/same call/);
+      expect(c.writes()).toHaveLength(0);
+    });
+
+    it.each([
+      ["criteria on a disabled, unscheduled rule", makeRule({ enabled: false }), { criteria: CRITERIA }],
+      ["criteria on an enabled, unscheduled rule", makeRule(), { criteria: CRITERIA }],
+      ["removing the schedule of a disabled rule", makeRule({ enabled: false, schedule: SCHEDULE }), { schedule: { expression: "", timezone: "UTC" } }],
+      ["switching a disabled, unscheduled PROTECT rule to DELETE", makeRule({ action: "PROTECT", enabled: false }), { action: "DELETE" }],
+    ])("needs no dry run for %s", async (_label, rule, body) => {
+      const c = routedClient(rule);
+      await update(c, { body });
       expect(c.executionReads()).toHaveLength(0);
       expect(c.writes()).toHaveLength(1);
     });
+  });
+
+  it("an enable and a schedule that read the same disabled, unscheduled rule both need the dry run", async () => {
+    const rule = makeRule({ enabled: false });
+    const c = routedClient(rule);
+    const results = await Promise.allSettled([
+      registry.dispatchExecute(c.client, "lifecycle_rule", "enable", { rule_id: "rule-1" }),
+      update(c, { body: { schedule: SCHEDULE } }),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(c.writes()).toHaveLength(0);
   });
 
   describe("an enabled, scheduled DELETE rule", () => {
@@ -325,7 +410,7 @@ describe("lifecycle_rule update", () => {
     it.each([
       ["criteria", { criteria: CRITERIA }],
       ["applyTo", { applyTo: APPLY_TO }],
-      ["filterConfig", { filterConfig: { packageType: "MAVEN", versionNameAllowedPattern: ["*-SNAPSHOT"] } }],
+      ["filterConfig", { filterConfig: { packageType: "MAVEN", versionNameAllowedPattern: ["-SNAPSHOT$"] } }],
       ["packageType", { packageType: "MAVEN" }],
     ])("must be disabled before %s changes", async (_label, body) => {
       const c = routedClient(active());
@@ -373,13 +458,21 @@ describe("lifecycle_rule enable and disable", () => {
 
   it("enable refuses a scheduled DELETE rule without a dry run", async () => {
     const c = routedClient(makeRule({ enabled: false, schedule: SCHEDULE }));
-    await expect(run(c, "enable")).rejects.toThrow(/lifecycle_rule enable: .*no successful dry run/);
+    await expect(run(c, "enable")).rejects.toThrow(/lifecycle_rule enable: .*needs a successful dry run/);
     expect(c.writes()).toHaveLength(0);
+  });
+
+  it("enable refuses an unscheduled DELETE rule without a dry run, and allows it with one", async () => {
+    const c = routedClient(makeRule({ enabled: false }));
+    await expect(run(c, "enable")).rejects.toThrow(/needs a successful dry run/);
+    const ok = routedClient(makeRule({ enabled: false }), [makeDryRun()]);
+    await run(ok, "enable");
+    expect(ok.writes()).toHaveLength(1);
   });
 
   it.each([
     ["a PROTECT rule", makeRule({ action: "PROTECT", enabled: false, schedule: SCHEDULE })],
-    ["an unscheduled DELETE rule", makeRule({ enabled: false })],
+    ["a DELETE rule that is already enabled", makeRule()],
   ])("enable needs no dry run for %s", async (_label, rule) => {
     const c = routedClient(rule);
     await run(c, "enable");
@@ -519,12 +612,12 @@ describe("lifecycle_rule writes through the public tools", () => {
     const t = await setup();
     const result = await t.call("harness_update", { resource_type: "lifecycle_rule", resource_id: "rule-1", body: { schedule: SCHEDULE } });
     expect(result.isError).toBe(true);
-    expect(text(result)).toMatch(/no successful dry run/);
+    expect(text(result)).toMatch(/needs a successful dry run/);
     expect(t.writes()).toHaveLength(0);
   });
 
   it("harness_execute enable maps resource_id and honours an explicit resource_scope", async () => {
-    const t = await setup(makeRule({ projectIdentifier: "", enabled: false }));
+    const t = await setup(makeRule({ projectIdentifier: "", enabled: false, action: "PROTECT", criteria: undefined }));
     const result = await t.call("harness_execute", { resource_type: "lifecycle_rule", action: "enable", resource_id: "rule-1", resource_scope: "org" });
     expect(result.isError).toBeUndefined();
     for (const req of t.calls()) {
