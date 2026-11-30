@@ -34,8 +34,7 @@ async function main() {
   mkdirSync(OUT_CATALOG, { recursive: true });
 
   if (!existsSync(SRC_CATALOG)) {
-    console.error("[build-skills] No src/skills/catalog directory found; wrote empty build/skills/catalog.");
-    return;
+    throw new Error("src/skills/catalog directory not found.");
   }
 
   const shared = new Map();
@@ -121,6 +120,9 @@ async function main() {
     }
   }
 
+  if (skillCount === 0) {
+    throw new Error("src/skills/catalog contains 0 skills.");
+  }
   const warnings = [];
   const catalog = await SkillCatalog.load(nodeSkillFiles(OUT_CATALOG), {
     strict: true,

@@ -127,7 +127,7 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
     await expectRule(
       {
         "harness-demo/SKILL.md": validSkillMd({
-          body: "# Demo\n\nCall `harness_execute(resource_type=\"pipeline_resolved_yaml\", action=\"run\")`.\n",
+          body: "# Demo\n\nCall `harness_execute(resource_type=\"pipeline_resolved_yaml\")`.\n",
         }),
       },
       "L2_OPERATION",
