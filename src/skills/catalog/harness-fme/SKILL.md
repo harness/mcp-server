@@ -17,7 +17,7 @@ metadata:
   summary: Multi-step FME flag targeting, lifecycle, segment, metric, and experiment workflows
   toolsets: feature-flags
   owns-resources: fme_feature_flag,fme_feature_flag_definition,fme_segment,fme_segment_definition,fme_metric,fme_experiment,fme_experiment_result
-  requires-write: "false"
+  requires-write: "true"
 ---
 
 # Harness FME (Feature Management & Experimentation) Router
