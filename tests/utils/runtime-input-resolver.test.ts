@@ -616,6 +616,53 @@ describe("fetchRuntimeInputTemplate — caching", () => {
     expect(second).toBeNull();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("forwards remote Git params and isolates cache entries across repo/connector/storeType", async () => {
+    fetchSpy
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({
+          status: "SUCCESS",
+          data: { inputSetTemplateYaml: SIMPLE_TEMPLATE_YAML },
+        }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({
+          status: "SUCCESS",
+          data: { inputSetTemplateYaml: SAMPLE_TEMPLATE_YAML },
+        }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+
+    const client = new HarnessClient(makeConfig());
+
+    const first = await fetchRuntimeInputTemplate(client, {
+      pipelineId: "remote_pipe",
+      orgId: "default",
+      projectId: "proj",
+      branch: "feature/x",
+      repoName: "repo-a",
+      connectorRef: "gh_a",
+      storeType: "REMOTE",
+    });
+    const second = await fetchRuntimeInputTemplate(client, {
+      pipelineId: "remote_pipe",
+      orgId: "default",
+      projectId: "proj",
+      branch: "feature/x",
+      repoName: "repo-b",
+      connectorRef: "gh_b",
+      storeType: "REMOTE",
+    });
+
+    expect(first).toBe(SIMPLE_TEMPLATE_YAML);
+    expect(second).toBe(SAMPLE_TEMPLATE_YAML);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    const firstUrl = new URL(String(fetchSpy.mock.calls[0]![0]));
+    expect(firstUrl.searchParams.get("branch")).toBe("feature/x");
+    expect(firstUrl.searchParams.get("repoName")).toBe("repo-a");
+    expect(firstUrl.searchParams.get("connectorRef")).toBe("gh_a");
+    expect(firstUrl.searchParams.get("storeType")).toBe("REMOTE");
+  });
 });
 
 describe("isResolvableInputs", () => {

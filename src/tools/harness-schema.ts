@@ -312,6 +312,20 @@ function staticSummaryHint(resourceType: string, sections: string[], kinds?: str
   );
 }
 
+const STATIC_AUTHORING_NOTES: Partial<Record<string, readonly string[]>> = {
+  pipeline: [
+    "Deployment stages (type: Deployment) require failureStrategies on stage alongside spec.",
+    "HarnessApproval steps require timeout and nest minimumCount + disallowPipelineExecutor inside spec.approvers (omit empty approverInputs).",
+    "CI Cloud stages use spec.platform + spec.runtime: { type: Cloud, spec: {} } (not spec.infrastructure); cloneCodebase: true requires pipeline.properties.ci.codebase.",
+    "Use YAML block scalars (|-) whenever command or script values contain ': '.",
+  ],
+  pipeline_v1: [
+    "Root pipeline uses id (never identifier, orgIdentifier, or projectIdentifier) and flat stages[] without stage:/step:/type: wrappers.",
+    "CD stages: environment must be an object (items: [{ id: <env>, deploy-to?: <infra> }], { id: <env> }, group, or filters) or an expression string (${{ ... }} or <+...>) — never a plain environment ID string; service accepts string, { id }, or { items: [<id>] }.",
+    "Parallel step items contain only parallel: { steps: [...] } with no sibling id or name; use |- block scalars when scripts contain ': '.",
+  ],
+};
+
 function getStaticSummary(schema: Record<string, unknown>, resourceType: string): Record<string, unknown> {
   const definitions = schema.definitions as Record<string, Record<string, unknown>> | undefined;
   const harnessRootDef = definitions?.[resourceType]?.[resourceType] as Record<string, unknown> | undefined;
@@ -330,6 +344,7 @@ function getStaticSummary(schema: Record<string, unknown>, resourceType: string)
       ? [...kinds, ...definitionKeys.filter((key) => !kinds.includes(key))]
       : definitionKeys;
   const typeEnum = kinds ? collectKindTypeEnums(schema, resourceType, kinds) : [];
+  const authoringNotes = STATIC_AUTHORING_NOTES[resourceType];
 
   return {
     resource_type: resourceType,
@@ -338,6 +353,7 @@ function getStaticSummary(schema: Record<string, unknown>, resourceType: string)
     available_sections: sections,
     ...(kinds && kinds.length > 0 ? { yaml_kinds: kinds } : {}),
     ...(typeEnum.length > 0 ? { type_enum: typeEnum } : {}),
+    ...(authoringNotes ? { authoring_notes: authoringNotes } : {}),
     hint: staticSummaryHint(resourceType, sections, kinds),
   };
 }
