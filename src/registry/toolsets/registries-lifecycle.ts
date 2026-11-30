@@ -154,7 +154,7 @@ export const registriesLifecycleToolset: ToolsetDefinition = {
           bodyBuilder: (input) => lifecycleRuleBody("update", input),
           responseExtractor: passthrough,
           description:
-            "Change only the fields passed. Only the rule's owner scope can change fields other than applyTo. " +
+            "Change only the fields passed, from the rule's owner scope. " +
             "Scheduling a DELETE rule needs a successful dry run since its last change, within 24 hours, and cannot " +
             "change what it selects in the same call; an enabled, scheduled DELETE rule must be disabled first.",
           bodySchema: lifecycleRuleUpdateSchema,

@@ -6,22 +6,30 @@
  *  - create rejects a DELETE rule that has a schedule (it would run before anyone dry-ran it);
  *  - a write that turns on either switch of a DELETE rule (enabled, or a schedule) needs a successful
  *    dry run of the rule since it last changed, and may not change what the rule selects in the same
- *    call. Requiring it per switch, not only for the write that completes the pair, keeps two
- *    concurrent writes that each read the same snapshot from arming the rule without a dry run;
+ *    call;
  *  - an enabled, scheduled DELETE rule must be disabled before what it selects can change.
- * The PATCH has no conditional-update parameter, so these checks read a snapshot and are not atomic.
  *
- * Only the scope that owns a rule can change its fields; from a child scope the backend applies
- * `applyTo` (that scope's registries) and silently ignores the rest, so those calls fail here instead.
+ * The PATCH has no conditional-update parameter, so the checks above run on a snapshot that a
+ * concurrent write can change before this one lands. The preflight therefore sends the PATCH itself
+ * and checks the rule it produced: if that rule deletes on a schedule but its selection is not the
+ * one the checks (and the dry run) saw, the rule is disabled at once and the call fails. Every write
+ * checks the state it produced, so the last write to land always leaves a checked state.
+ *
+ * Only the scope that owns a rule can change it. From a child scope the backend applies only `applyTo`
+ * (that scope's registries), ignores the other fields and does not bump `updatedAt`, so a dry run
+ * cannot tell such a change happened; those calls fail here.
  */
 import type { BodyFieldSpec, BodySchema, PreflightContext } from "../types.js";
 import { isRecord } from "../../utils/type-guards.js";
+import { encodePathSegment } from "../../utils/path.js";
+import { re2SubsetError } from "../../utils/re2-subset.js";
 
 export const LIFECYCLE_ACTIONS = ["DELETE", "PROTECT"];
 const APPLY_TO_MODES = ["EXPLICIT", "ALL_IN_SCOPE"];
 const CRITERIA_TYPES = ["KEEP_LAST_N", "AGE_BASED", "UNUSED_FOR"];
 const CRITERIA_UNITS = ["DAYS", "MONTHS", "YEARS"];
 const MAX_RULE_NAME_LENGTH = 256;
+const RULES_PATH = "/har/api/v3/lifecycle/rules";
 const DRY_RUN_LOOKUP_SIZE = 100;
 /** Executions are listed newest first; stop paging after this many pages and treat the dry run as missing. */
 const DRY_RUN_LOOKUP_MAX_PAGES = 10;
@@ -103,27 +111,19 @@ function checkCriteria(op: Op, value: unknown): void {
   });
 }
 
-/** Lookarounds and backreferences, which JavaScript accepts but Go's RE2 does not. */
-const NON_RE2_SYNTAX = /\(\?<?[=!]|\\[1-9]|\\k</;
-
-/** Rewrites RE2-only syntax (`(?P<name>`, inline flags) into JavaScript equivalents for the compile check. */
-const toJsSyntax = (pattern: string): string =>
-  pattern.replace(/\(\?P</g, "(?<").replace(/\(\?[imsU]+\)/g, "").replace(/\(\?[imsU]*-?[imsU]*:/g, "(?:");
-
 /**
  * The backend matches filter patterns with Go regexp.MatchString and treats a pattern that does not
  * compile as matching nothing, which silently empties a PROTECT rule.
  */
 function checkPattern(op: Op, key: string, pattern: string): void {
-  let valid = !NON_RE2_SYNTAX.test(pattern);
-  if (valid) {
-    try {
-      new RegExp(toJsSyntax(pattern));
-    } catch {
-      valid = false;
-    }
+  const reason = re2SubsetError(pattern);
+  if (reason !== undefined) {
+    fail(
+      op,
+      `filterConfig.${key} pattern ${JSON.stringify(pattern)} is not accepted (${reason}). Use RE2 syntax: literals, ., ` +
+      "[...] classes, (...) groups, |, * + ? {n,m}, ^ $, \\d \\w \\s \\b and escaped punctuation such as \\.",
+    );
   }
-  if (!valid) fail(op, `filterConfig.${key} pattern ${JSON.stringify(pattern)} is not a valid RE2 regular expression.`);
 }
 
 function checkFilterConfig(op: Op, value: unknown): void {
@@ -286,12 +286,22 @@ async function hasRecentDryRun(ctx: PreflightContext, op: Op, rule: Json, ruleId
   return false;
 }
 
+interface CheckedPatch {
+  ruleId: string;
+  /** The rule as the checks read it. */
+  rule: Json;
+  scope: Scope;
+  /** Whether the checks allow the rule to end up enabled and scheduled with its current selection. */
+  mayDelete: boolean;
+}
+
+type Scope = { org?: string; project?: string };
+
 /**
- * Preflight for every PATCH of a rule. Reads the rule at the requested scope, then blocks a change
- * the backend would ignore (non-owner scope) or one that would start or alter scheduled deletion
- * without a matching dry run.
+ * Checks a PATCH against the rule as it is now: rejects a non-owner scope, and a change that would
+ * start or alter scheduled deletion without a matching dry run.
  */
-export async function guardLifecycleRulePatch(ctx: PreflightContext, op: Op, patch: Json): Promise<void> {
+async function checkPatch(ctx: PreflightContext, op: Op, patch: Json): Promise<CheckedPatch> {
   const ruleId = requireRuleId(op, ctx.input.rule_id);
   const fetched = await ctx.registry.dispatch(
     ctx.client, "lifecycle_rule", "get", { ...scopeInput(ctx.input), rule_id: ruleId }, ctx.signal,
@@ -300,15 +310,9 @@ export async function guardLifecycleRulePatch(ctx: PreflightContext, op: Op, pat
   const rule = fetched;
 
   const owner = ownerScope(rule);
-  const req = requestScope(ctx);
-  const isOwner = owner === undefined || (owner.org === req.org && owner.project === req.project);
-  const ownerOnly = Object.keys(patch).filter((k) => k !== "applyTo");
-  if (!isOwner && ownerOnly.length > 0) {
-    fail(
-      op,
-      `rule ${ruleId} is owned by another scope, and from this scope only applyTo can change (${ownerOnly.join(", ")} ` +
-      `would be ignored). Retry with ${ownerScopeHint(owner!)}.`,
-    );
+  const scope = requestScope(ctx);
+  if (owner !== undefined && (owner.org !== scope.org || owner.project !== scope.project)) {
+    fail(op, `rule ${ruleId} is owned by another scope, and only its owner scope can change it. Retry with ${ownerScopeHint(owner)}.`);
   }
 
   const action = patch.action ?? rule.action;
@@ -321,29 +325,23 @@ export async function guardLifecycleRulePatch(ctx: PreflightContext, op: Op, pat
   }
 
   const selectionChanges = SELECTION_FIELDS.filter((k) => patch[k] !== undefined);
-  const wasDeleting = deletesOnSchedule(rule.action, rule.enabled, rule.schedule);
-  if (wasDeleting) {
-    const willDelete = isOwner
-      ? deletesOnSchedule(action, patch.enabled ?? rule.enabled, patch.schedule ?? rule.schedule)
-      : true;
+  if (deletesOnSchedule(rule.action, rule.enabled, rule.schedule)) {
+    const willDelete = deletesOnSchedule(action, patch.enabled ?? rule.enabled, patch.schedule ?? rule.schedule);
     if (willDelete && selectionChanges.length > 0) {
       fail(
         op,
         `rule ${ruleId} is an enabled, scheduled DELETE rule, so changing ${selectionChanges.join(", ")} would apply ` +
-        "on its next run without a dry run. Disable it first" +
-        (isOwner ? "" : ` (from its owner scope: ${ownerScopeHint(owner!)})`) +
-        ", make the change, dry-run it, then enable it.",
+        "on its next run without a dry run. Disable it first, make the change, dry-run it, then enable it.",
       );
     }
-    return;
+    return { ruleId, rule, scope, mayDelete: selectionChanges.length === 0 };
   }
 
   const enables = patch.enabled === true && rule.enabled !== true;
   const schedules = patch.schedule !== undefined && hasSchedule(patch.schedule);
   const becomesDelete = patch.action === "DELETE" && rule.action !== "DELETE"
     && ((patch.enabled ?? rule.enabled) === true || hasSchedule(patch.schedule ?? rule.schedule));
-  const arms = isOwner && action === "DELETE" && (enables || schedules || becomesDelete);
-  if (!arms) return;
+  if (!(action === "DELETE" && (enables || schedules || becomesDelete))) return { ruleId, rule, scope, mayDelete: false };
 
   if (selectionChanges.length > 0) {
     fail(
@@ -352,27 +350,104 @@ export async function guardLifecycleRulePatch(ctx: PreflightContext, op: Op, pat
       "the change while the rule is disabled and unscheduled, dry-run it, then enable or schedule it in a separate call.",
     );
   }
-
   if (!(await hasRecentDryRun(ctx, op, rule, ruleId))) {
-    const scope = ownerScopeHint(req);
+    const hint = ownerScopeHint(scope);
     fail(
       op,
       `rule ${ruleId} is a DELETE rule, and enabling or scheduling it needs a successful dry run since it last changed, ` +
       `in the past 24 hours. Run harness_execute(resource_type="lifecycle_rule", action="dry_run", ` +
-      `resource_id="${ruleId}", ${scope}), wait for status SUCCESS, review lifecycle_execution items with ` +
-      `params.status=WOULD_BE_DELETED (same ${scope}), then retry.`,
+      `resource_id="${ruleId}", ${hint}), wait for status SUCCESS, review lifecycle_execution items with ` +
+      `params.status=WOULD_BE_DELETED (same ${hint}), then retry.`,
     );
   }
+  return { ruleId, rule, scope, mayDelete: true };
 }
 
-export const updatePreflight = (ctx: PreflightContext): Promise<void> =>
-  guardLifecycleRulePatch(ctx, "update", lifecycleRuleBody("update", ctx.input));
+/** Sends PATCH /lifecycle/rules/{id} at the scope the checks read the rule at, as the dispatcher would. */
+function sendPatch(ctx: PreflightContext, checked: CheckedPatch, body: Json): Promise<unknown> {
+  const params: Record<string, string> = { account_identifier: ctx.accountId ?? ctx.client.account };
+  if (checked.scope.org) params.org_identifier = checked.scope.org;
+  if (checked.scope.project) params.project_identifier = checked.scope.project;
+  return ctx.client.request({
+    method: "PATCH",
+    path: `${RULES_PATH}/${encodePathSegment(checked.ruleId)}`,
+    params,
+    body,
+    retryPolicy: "do_not_retry",
+    signal: ctx.signal,
+  });
+}
 
-export const enablePreflight = (ctx: PreflightContext): Promise<void> =>
-  guardLifecycleRulePatch(ctx, "enable", { enabled: true });
+/** Key-order independent form of a value, with null and absent treated alike and registries sorted. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!isRecord(value)) return value ?? null;
+  const out: Json = {};
+  for (const key of Object.keys(value).sort()) {
+    const v = value[key];
+    if (v === undefined || v === null) continue;
+    out[key] = key === "registries" && Array.isArray(v) ? [...v].map(String).sort() : canonical(v);
+  }
+  return out;
+}
 
-export const disablePreflight = (ctx: PreflightContext): Promise<void> =>
-  guardLifecycleRulePatch(ctx, "disable", { enabled: false });
+const selectionOf = (rule: Json): string =>
+  JSON.stringify(canonical(Object.fromEntries(SELECTION_FIELDS.map((k) => [k, rule[k]]))));
+
+/**
+ * Checks the rule a PATCH produced. If it deletes on a schedule but its selection is not the one the
+ * checks and the dry run saw (a concurrent write landed in between), disables it and fails the call.
+ */
+async function checkWrittenRule(ctx: PreflightContext, op: Op, checked: CheckedPatch, written: unknown): Promise<void> {
+  const rule = isRecord(written) && "action" in written && "enabled" in written
+    ? written
+    : await ctx.registry.dispatch(
+      ctx.client, "lifecycle_rule", "get", { ...scopeInput(ctx.input), rule_id: checked.ruleId }, ctx.signal,
+    );
+  if (!isRecord(rule)) fail(op, `the change was sent, but lifecycle rule ${checked.ruleId} could not be read back to check it.`);
+  if (!deletesOnSchedule(rule.action, rule.enabled, rule.schedule)) return;
+  if (checked.mayDelete && selectionOf(rule) === selectionOf(checked.rule)) return;
+
+  const retry = `harness_execute(resource_type="lifecycle_rule", action="disable", resource_id="${checked.ruleId}", ` +
+    `${ownerScopeHint(checked.scope)})`;
+  let disabled: unknown;
+  try {
+    disabled = await sendPatch(ctx, checked, { enabled: false });
+  } catch (err) {
+    fail(
+      op,
+      `lifecycle rule ${checked.ruleId} changed while this call was applied and is now an enabled, scheduled DELETE ` +
+      `rule whose selection has not been dry-run. Disabling it failed (${err instanceof Error ? err.message : String(err)}); ` +
+      `disable it now with ${retry}.`,
+    );
+  }
+  const stillOn = isRecord(disabled) && "enabled" in disabled && disabled.enabled !== false;
+  fail(
+    op,
+    `lifecycle rule ${checked.ruleId} changed while this call was applied: another write landed between the checks and ` +
+    "this one, leaving an enabled, scheduled DELETE rule whose selection has not been dry-run. " +
+    (stillOn
+      ? `Disabling it did not take effect; disable it now with ${retry}.`
+      : "It has been disabled. Review the rule, dry-run it, then enable it again."),
+  );
+}
+
+/** Checks, sends and re-checks one PATCH; the dispatcher does not send the request itself. */
+async function patchRule(ctx: PreflightContext, op: Op, patch: Json): Promise<{ result: unknown }> {
+  const checked = await checkPatch(ctx, op, patch);
+  const result = await sendPatch(ctx, checked, patch);
+  await checkWrittenRule(ctx, op, checked, result);
+  return { result };
+}
+
+export const updatePreflight = (ctx: PreflightContext): Promise<{ result: unknown }> =>
+  patchRule(ctx, "update", lifecycleRuleBody("update", ctx.input));
+
+export const enablePreflight = (ctx: PreflightContext): Promise<{ result: unknown }> =>
+  patchRule(ctx, "enable", { enabled: true });
+
+export const disablePreflight = (ctx: PreflightContext): Promise<{ result: unknown }> =>
+  patchRule(ctx, "disable", { enabled: false });
 
 const ruleFields = (required: boolean): BodyFieldSpec[] => [
   { name: "name", type: "string", required, description: `Rule name, at most ${MAX_RULE_NAME_LENGTH} characters` },

@@ -74,16 +74,31 @@ function makeDryRun(overrides: Json = {}): Json {
 }
 
 /**
- * Answers rule GETs with `rule`, execution lists with `executions` (one page, or one array per page),
- * and writes with `{ ok: true }`.
+ * Behaves like the backend for one rule: GET returns its current state, PATCH merges the body into it
+ * and returns the result (`onPatch` can change the state first, to simulate a concurrent write),
+ * execution lists return `executions` (one page, or one array per page), other writes `{ ok: true }`.
  */
-function routedClient(rule: Json = makeRule(), executions: Json[] | Json[][] = []) {
+function routedClient(
+  rule: Json = makeRule(),
+  executions: Json[] | Json[][] = [],
+  onPatch?: (state: Json, body: Json, n: number) => Json | Error | void,
+) {
   const pages = (executions.length > 0 && Array.isArray(executions[0]) ? executions : [executions]) as Json[][];
+  let state: Json = { ...rule };
+  let patches = 0;
   const request = vi.fn(async (req: Req) => {
-    if (req.method === "GET" && req.path.startsWith(`${RULES_PATH}/`)) return rule;
+    if (req.method === "GET" && req.path.startsWith(`${RULES_PATH}/`)) return state;
     if (req.method === "GET" && req.path === EXECUTIONS_PATH) {
       const page = Number(req.params?.page ?? 0);
       return { items: pages[page] ?? [], page, size: 100, hasMore: page < pages.length - 1 };
+    }
+    if (req.method === "PATCH") {
+      const body = req.body as Json;
+      const changed = onPatch?.(state, body, patches++);
+      if (changed instanceof Error) throw changed;
+      if (changed) state = changed;
+      state = { ...state, ...body, updatedAt: Date.now() };
+      return state;
     }
     return { ok: true };
   });
@@ -181,10 +196,10 @@ describe("lifecycle_rule create", () => {
     ["filterConfig typo", { ...deleteRule, filterConfig: { packageType: "MAVEN", versionNamePattern: ["*"] } }, /filterConfig has unknown field\(s\) versionNamePattern/],
     ["filterConfig without packageType", { ...deleteRule, filterConfig: { versionNameAllowedPattern: ["*"] } }, /filterConfig.packageType is required/],
     ["filterConfig pattern not array", { ...deleteRule, filterConfig: { packageType: "MAVEN", versionNameAllowedPattern: "*" } }, /array of non-empty strings/],
-    ["filterConfig glob that is not a regex", { ...deleteRule, filterConfig: { packageType: "MAVEN", versionNameAllowedPattern: ["*-SNAPSHOT"] } }, /"\*-SNAPSHOT" is not a valid RE2/],
-    ["filterConfig unclosed group", { ...deleteRule, filterConfig: { packageType: "DOCKER", tagNameAllowedPattern: ["(v1"] } }, /not a valid RE2/],
-    ["filterConfig lookahead", { ...deleteRule, filterConfig: { packageType: "DOCKER", packageNameAllowedPattern: ["^(?!prod)"] } }, /not a valid RE2/],
-    ["filterConfig backreference", { ...deleteRule, filterConfig: { packageType: "DOCKER", packageNameAllowedPattern: ["(a)\\1"] } }, /not a valid RE2/],
+    ["filterConfig glob that is not a regex", { ...deleteRule, filterConfig: { packageType: "MAVEN", versionNameAllowedPattern: ["*-SNAPSHOT"] } }, /"\*-SNAPSHOT" is not accepted \(nothing to repeat/],
+    ["filterConfig unclosed group", { ...deleteRule, filterConfig: { packageType: "DOCKER", tagNameAllowedPattern: ["(v1"] } }, /not accepted \(missing "\)"/],
+    ["filterConfig lookahead", { ...deleteRule, filterConfig: { packageType: "DOCKER", packageNameAllowedPattern: ["^(?!prod)"] } }, /not accepted \(unsupported group syntax/],
+    ["filterConfig backreference", { ...deleteRule, filterConfig: { packageType: "DOCKER", packageNameAllowedPattern: ["(a)\\1"] } }, /not accepted \(unsupported escape \\1/],
     ["filterConfig semverOnly string", { ...deleteRule, filterConfig: { packageType: "MAVEN", semverOnly: "yes" } }, /semverOnly must be a boolean/],
     ["schedule without timezone", { name: "r", action: "PROTECT", applyTo: APPLY_TO, schedule: { expression: "0 3 * * *" } }, /timezone/],
     ["schedule unknown key", { name: "r", action: "PROTECT", applyTo: APPLY_TO, schedule: { ...SCHEDULE, cron: "x" } }, /schedule has unknown field/],
@@ -262,15 +277,12 @@ describe("lifecycle_rule update", () => {
       expect(ok.writes()).toHaveLength(1);
     });
 
-    it("lets a child scope change applyTo on a rule that is not deleting on a schedule", async () => {
-      const c = routedClient(makeRule({ projectIdentifier: "" }));
-      await update(c, { body: { applyTo: APPLY_TO } });
-      expect(c.writes()[0].body).toEqual({ applyTo: APPLY_TO });
-    });
-
-    it("blocks a child scope from changing applyTo on an enabled, scheduled DELETE rule", async () => {
-      const c = routedClient(makeRule({ projectIdentifier: "", schedule: SCHEDULE }));
-      await expect(update(c, { body: { applyTo: APPLY_TO } })).rejects.toThrow(/Disable it first \(from its owner scope: resource_scope="org"/);
+    it.each([
+      ["a PROTECT rule", makeRule({ projectIdentifier: "", action: "PROTECT", criteria: undefined })],
+      ["a disabled DELETE rule", makeRule({ projectIdentifier: "", enabled: false })],
+    ])("refuses applyTo from a child scope on %s, since it would not bump updatedAt", async (_label, rule) => {
+      const c = routedClient(rule);
+      await expect(update(c, { body: { applyTo: APPLY_TO } })).rejects.toThrow(/only its owner scope can change it.*resource_scope="org"/);
       expect(c.writes()).toHaveLength(0);
     });
 
@@ -444,6 +456,85 @@ describe("lifecycle_rule update", () => {
   });
 });
 
+describe("lifecycle_rule writes that race another write", () => {
+  const registry = new Registry(makeConfig());
+  const update = (c: ReturnType<typeof routedClient>, body: Json) =>
+    registry.dispatch(c.client, "lifecycle_rule", "update", { rule_id: "rule-1", body });
+  const enable = (c: ReturnType<typeof routedClient>) =>
+    registry.dispatchExecute(c.client, "lifecycle_rule", "enable", { rule_id: "rule-1" });
+  const NEW_CRITERIA = { match: "ALL", rules: [{ type: "KEEP_LAST_N", config: { value: 1 } }] };
+  const disarmed = /changed while this call was applied.*It has been disabled\. Review the rule, dry-run it/;
+
+  it("disables the rule when a selection change lands just before a dry-run-checked enable", async () => {
+    const c = routedClient(makeRule({ enabled: false, schedule: SCHEDULE }), [makeDryRun()], (state, _body, n) =>
+      n === 0 ? { ...state, criteria: NEW_CRITERIA } : undefined);
+    await expect(enable(c)).rejects.toThrow(disarmed);
+    expect(c.writes().map((w) => w.body)).toEqual([{ enabled: true }, { enabled: false }]);
+    expect(scopeOf(c.writes()[1])).toEqual(PROJECT_SCOPE);
+  });
+
+  it("disables the rule when a filterConfig the dry run never saw is added concurrently", async () => {
+    const filterConfig = { packageType: "MAVEN", versionNameAllowedPattern: ["-SNAPSHOT$"] };
+    const c = routedClient(makeRule(), [makeDryRun()], (state, _body, n) =>
+      n === 0 ? { ...state, filterConfig } : undefined);
+    await expect(update(c, { schedule: SCHEDULE })).rejects.toThrow(disarmed);
+    expect(c.writes().at(-1)?.body).toEqual({ enabled: false });
+  });
+
+  it("disables the rule when an enable lands just before a selection change on a disabled, scheduled rule", async () => {
+    const c = routedClient(makeRule({ enabled: false, schedule: SCHEDULE }), [], (state, _body, n) =>
+      n === 0 ? { ...state, enabled: true } : undefined);
+    await expect(update(c, { criteria: NEW_CRITERIA })).rejects.toThrow(disarmed);
+    expect(c.writes().map((w) => w.body)).toEqual([{ criteria: NEW_CRITERIA }, { enabled: false }]);
+  });
+
+  it("says to disable the rule now when the disabling PATCH fails", async () => {
+    const c = routedClient(makeRule({ enabled: false, schedule: SCHEDULE }), [makeDryRun()], (state, _body, n) =>
+      n === 0 ? { ...state, criteria: NEW_CRITERIA } : new Error("503 Service Unavailable"));
+    await expect(enable(c)).rejects.toThrow(
+      /Disabling it failed \(503 Service Unavailable\); disable it now with harness_execute\(resource_type="lifecycle_rule", action="disable", resource_id="rule-1", org_id="PROD", project_id="Harness_Commons"\)/,
+    );
+  });
+
+  it("says to disable the rule now when the disabling PATCH does not take effect", async () => {
+    const c = routedClient(makeRule({ enabled: false, schedule: SCHEDULE }), [makeDryRun()], (state, _body, n) =>
+      n === 0 ? { ...state, criteria: NEW_CRITERIA } : { ...state, enabled: true, ignored: true });
+    const request = c.client.request as ReturnType<typeof vi.fn>;
+    const inner = request.getMockImplementation()!;
+    request.mockImplementation(async (req: Req) => {
+      const res = await inner(req);
+      return req.method === "PATCH" && (req.body as Json).enabled === false ? { ...res, enabled: true } : res;
+    });
+    await expect(enable(c)).rejects.toThrow(/Disabling it did not take effect; disable it now with/);
+  });
+
+  it("re-reads the rule when the PATCH response does not include it", async () => {
+    const c = routedClient(makeRule({ enabled: false, schedule: SCHEDULE }), [makeDryRun()], (state, _body, n) =>
+      n === 0 ? { ...state, criteria: NEW_CRITERIA } : undefined);
+    const request = c.client.request as ReturnType<typeof vi.fn>;
+    const inner = request.getMockImplementation()!;
+    request.mockImplementation(async (req: Req) => {
+      const res = await inner(req);
+      return req.method === "PATCH" ? {} : res;
+    });
+    await expect(enable(c)).rejects.toThrow(disarmed);
+    expect(c.ruleReads()).toHaveLength(2);
+  });
+
+  it.each([
+    ["an enable after a dry run", makeRule({ enabled: false, schedule: SCHEDULE }), [makeDryRun()], (c: ReturnType<typeof routedClient>) => enable(c)],
+    ["a rename of an armed rule", makeRule({ schedule: SCHEDULE }), [], (c: ReturnType<typeof routedClient>) => update(c, { name: "renamed" })],
+    ["a schedule change of an armed rule", makeRule({ schedule: SCHEDULE }), [], (c: ReturnType<typeof routedClient>) => update(c, { schedule: { expression: "0 4 * * *", timezone: "UTC" } })],
+    ["registries in a different order", makeRule({ enabled: false, schedule: SCHEDULE, applyTo: { mode: "EXPLICIT", registries: ["a", "b"] } }), [makeDryRun()], (c: ReturnType<typeof routedClient>) => enable(c)],
+  ])("leaves the rule alone after %s with no concurrent change", async (label, rule, executions, act) => {
+    const c = routedClient(rule, executions, label.startsWith("registries")
+      ? (state, _body, n) => (n === 0 ? { ...state, applyTo: { registries: ["b", "a"], mode: "EXPLICIT" } } : undefined)
+      : undefined);
+    await act(c);
+    expect(c.writes()).toHaveLength(1);
+  });
+});
+
 describe("lifecycle_rule enable and disable", () => {
   const registry = new Registry(makeConfig());
   const run = (c: ReturnType<typeof routedClient>, action: string, input: Json = {}) =>
@@ -493,7 +584,7 @@ describe("lifecycle_rule enable and disable", () => {
 
   it.each(["enable", "disable"])("%s is rejected from a non-owner scope", async (action) => {
     const c = routedClient(makeRule({ projectIdentifier: "" }));
-    await expect(run(c, action)).rejects.toThrow(/owned by another scope.*enabled would be ignored/);
+    await expect(run(c, action)).rejects.toThrow(/owned by another scope, and only its owner scope can change it/);
     expect(c.writes()).toHaveLength(0);
   });
 
