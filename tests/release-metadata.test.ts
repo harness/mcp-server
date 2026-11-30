@@ -161,6 +161,18 @@ describe("release metadata", () => {
     }
   });
 
+  it("exposes Skills over MCP config in packaged manifests", () => {
+    for (const manifest of [readJson("manifest.json"), readJson("mcp-directory/manifest.json")]) {
+      expect(manifest.server.mcp_config.env.HARNESS_MCP_SKILLS).toBe("${user_config.HARNESS_MCP_SKILLS}");
+      expect(manifest.user_config.HARNESS_MCP_SKILLS).toMatchObject({
+        type: "boolean",
+        default: false,
+        required: false,
+        sensitive: false,
+      });
+    }
+  });
+
   it("exposes the confirmation state key in packaged manifests", () => {
     for (const manifest of [readJson("manifest.json"), readJson("mcp-directory/manifest.json")]) {
       expect(manifest.server.mcp_config.env.HARNESS_MCP_REQUEST_STATE_KEY).toBe(

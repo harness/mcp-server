@@ -37,7 +37,8 @@
     "docker:build": "docker build -t harness-mcp-server .",
     "docker:run": "docker run --rm -p 3000:3000 --env-file .env harness-mcp-server",
     "prepublishOnly": "pnpm build && pnpm npm-shrinkwrap:check",
-    "postinstall": "node scripts/ensure-secure-adm-zip.mjs"
+    "postinstall": "node scripts/ensure-secure-adm-zip.mjs",
+    "sync-skills": "node scripts/sync-skills.mjs"
   },
   "keywords": [
     "mcp",

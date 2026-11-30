@@ -20,6 +20,7 @@ import { RateLimiter } from "./utils/rate-limiter.js";
 import { Registry } from "./registry/index.js";
 import { registerAllTools } from "./tools/index.js";
 import { registerAllResources } from "./resources/index.js";
+import { loadHarnessSkills } from "./resources/skills.js";
 import { registerAllPrompts } from "./prompts/index.js";
 import { parseArgs, resolvePort, getVersion } from "./utils/cli.js";
 import { configureElicitation, confirmationRequestStateVerifier } from "./utils/elicitation.js";
@@ -853,6 +854,8 @@ async function main(): Promise<void> {
     defaultProject: config.HARNESS_PROJECT ?? "(none)",
     toolsets: config.HARNESS_TOOLSETS ?? "(all)",
   });
+
+  await loadHarnessSkills(config);
 
   if (transport === "stdio") {
     await startStdio(config);
