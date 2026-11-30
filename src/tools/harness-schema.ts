@@ -321,7 +321,7 @@ const STATIC_AUTHORING_NOTES: Partial<Record<string, readonly string[]>> = {
   ],
   pipeline_v1: [
     "Root pipeline uses id (never identifier, orgIdentifier, or projectIdentifier) and flat stages[] without stage:/step:/type: wrappers.",
-    "CD stages: environment must be an object (items: [{ id: <env>, deploy-to?: <infra> }], { id: <env> }, group, or filters) or a ${{ ... }} expression — never a plain environment ID string; service accepts string, { id }, or { items: [<id>] }.",
+    "CD stages: environment must be an object (items: [{ id: <env>, deploy-to?: <infra> }], { id: <env> }, group, or filters) or an expression string (${{ ... }} or <+...>) — never a plain environment ID string; service accepts string, { id }, or { items: [<id>] }.",
     "Parallel step items contain only parallel: { steps: [...] } with no sibling id or name; use |- block scalars when scripts contain ': '.",
   ],
 };

@@ -378,6 +378,7 @@ describe("harness_schema static summary hints", () => {
       authoring_notes?: string[];
     };
     expect(v1.authoring_notes?.join(" ")).toContain("items: [{ id:");
+    expect(v1.authoring_notes?.join(" ")).toContain("${{ ... }} or <+...>");
     expect(v1.authoring_notes?.join(" ")).toContain("parallel: { steps:");
   });
 });
