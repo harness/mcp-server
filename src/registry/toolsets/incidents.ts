@@ -40,6 +40,20 @@ const incidentCreateSchema: BodySchema = {
     { name: "slackChannelUrl", type: "string", required: false, description: "URL to the incident Slack channel" },
     { name: "reportedAtTimestamp", type: "number", required: false, description: "Epoch-millis time the incident was reported" },
     { name: "customFields", type: "object", required: false, description: "Custom field key-value map" },
+    {
+      name: "cosmosSessionId",
+      type: "string",
+      required: false,
+      description:
+        "Your Cosmos session (agent) id, when your session declares the incident and will run it. AI SRE then leaves the incident's summary and root cause analysis to the session instead of generating its own.",
+    },
+    {
+      name: "sourceActivityId",
+      type: "string",
+      required: false,
+      description:
+        "Id (e.g. INV_proj-12) of the activity in the same project the incident is declared from, such as an ad hoc investigation. The incident is linked to it, as an alert is linked to the incident it raises.",
+    },
   ],
 };
 
