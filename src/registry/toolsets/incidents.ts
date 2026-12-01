@@ -52,7 +52,7 @@ const incidentCreateSchema: BodySchema = {
       type: "string",
       required: false,
       description:
-        "Id (e.g. INV_proj-12) of the activity in the same project the incident is declared from, such as an ad hoc investigation. The incident is linked to it, as an alert is linked to the incident it raises.",
+        "Id (e.g. INV_proj-12) of the activity in the same project the incident is declared from, such as an ad hoc investigation. The incident is linked to it.",
     },
   ],
 };
