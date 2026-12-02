@@ -172,6 +172,7 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   // `[]` means no meetings; the backend omits the field when it couldn't load them, so keep the two apart.
   if (verbose && Array.isArray(raw.transcripts)) {
     slim.transcripts = raw.transcripts.map(projectTranscriptSummary);
+    if (typeof raw.transcriptCount === "number") slim.transcriptCount = raw.transcriptCount;
   }
   if (Array.isArray(raw.relatedActivities) && raw.relatedActivities.length > 0) {
     slim.relatedActivities = raw.relatedActivities.map(projectRelatedActivity);
@@ -219,11 +220,10 @@ function projectSentence(u: unknown): unknown {
   return out;
 }
 
-/** The backend returns `{ transcripts }` unpaginated: one entry per meeting, so the list stays small. */
 export function transcriptListExtract(raw: unknown): unknown {
-  const transcripts = isRecord(raw) && Array.isArray(raw.transcripts) ? raw.transcripts : [];
-  const items = transcripts.map(projectTranscriptSummary);
-  return { items, total: items.length };
+  const entities = isRecord(raw) && Array.isArray(raw.entities) ? raw.entities : [];
+  const total = isRecord(raw) && typeof raw.totalCount === "number" ? raw.totalCount : 0;
+  return { items: entities.map(projectTranscriptSummary), total };
 }
 
 export function transcriptGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {

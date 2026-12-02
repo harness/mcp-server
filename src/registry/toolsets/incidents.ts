@@ -243,7 +243,7 @@ export const incidentsToolset: ToolsetDefinition = {
         {
           resourceType: "incident_transcript",
           relationship: "child",
-          description: "Meeting transcripts; incident get lists their descriptors under `transcripts` ([] = no meetings). If the field is absent, list them with harness_list(incident_transcript)",
+          description: "Meeting transcripts; incident get lists the newest 100 descriptors under `transcripts` ([] = no meetings) and the total under `transcriptCount`. If the field is absent, or transcriptCount exceeds the list, list them with harness_list(incident_transcript)",
         },
       ],
       listFilterFields: [
@@ -405,8 +405,8 @@ export const incidentsToolset: ToolsetDefinition = {
       displayName: "Incident Transcript",
       description:
         "A recorded meeting transcript attached to an incident (one per meeting); read-only, written by the meeting "
-        + "recorder. harness_list (incident_id filter) returns metadata only: meeting id, URL, provider, state, "
-        + "timestamps, sentence count. harness_get adds one page of sentences (params.cursor, params.size). "
+        + "recorder. harness_list (incident_id filter) returns metadata only, newest first: meeting id, URL, "
+        + "provider, state, timestamps, sentence count. harness_get adds one page of sentences (params.cursor, params.size). "
         + "Sentence startTime/endTime are seconds from the start of the recording, not epoch times; createdAt "
         + "(epoch ms) + startTime*1000 approximates wall-clock time.",
       toolset: "incidents",
@@ -432,9 +432,10 @@ export const incidentsToolset: ToolsetDefinition = {
           path: "/gateway/ir/tp/api/v1/mc/activities/{activityId}/transcripts",
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { incident_id: "activityId" },
+          queryParams: { page: "page", size: "pageSize" },
           responseExtractor: transcriptListExtract,
           skipCompact: true,
-          description: "List an incident's meeting transcripts, metadata only (requires incident_id)",
+          description: "List an incident's meeting transcripts, metadata only, newest first (requires incident_id)",
         },
         get: {
           method: "GET",
