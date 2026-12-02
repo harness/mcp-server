@@ -3241,6 +3241,8 @@ export {
   schemaTypesExtract,
   scorecardStatsExtract,
   securityIssueListExtract,
+  transcriptGetExtract,
+  transcriptListExtract,
   unifiedSearchExecuteExtract,
   unifiedSearchListExtract,
   unifiedSearchSourcesExtract,
