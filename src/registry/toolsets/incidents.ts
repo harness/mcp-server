@@ -1,6 +1,13 @@
 import type { ToolsetDefinition, BodySchema, EndpointSpec, ParamsSchema } from "../types.js";
 import { buildBodyNormalized } from "../../utils/body-normalizer.js";
-import { addRootCauseTheoryExtract, incidentGetExtract, offsetListExtract, projectIncident } from "../extractors.js";
+import {
+  addRootCauseTheoryExtract,
+  incidentGetExtract,
+  offsetListExtract,
+  projectIncident,
+  transcriptGetExtract,
+  transcriptListExtract,
+} from "../extractors.js";
 import { MC_SCOPE } from "./scopes.js";
 import { isRecord } from "../../utils/type-guards.js";
 
@@ -225,6 +232,11 @@ export const incidentsToolset: ToolsetDefinition = {
           relationship: "child",
           description: "Chronological event stream for this incident; list it with filters.activity_id = the incident prettyId",
         },
+        {
+          resourceType: "incident_transcript",
+          relationship: "child",
+          description: "Meeting transcripts; incident get lists their descriptors under `transcripts`",
+        },
       ],
       listFilterFields: [
         { name: "status", description: "Filter by incident status (multi-value). Matching is case-insensitive, but responses return status uppercase (e.g. CLOSED) — compare case-insensitively when post-filtering results", enum: ["new", "investigating", "fixing", "monitoring", "closed"] },
@@ -378,6 +390,53 @@ export const incidentsToolset: ToolsetDefinition = {
           "undo",
           "Return a confirmed or ruled-out root-cause theory to INVESTIGATING.",
         ),
+      },
+    },
+    {
+      resourceType: "incident_transcript",
+      displayName: "Incident Transcript",
+      description:
+        "A recorded meeting transcript attached to an incident (one per meeting). Read-only: transcripts are created "
+        + "by the meeting recorder, never through MCP. harness_list (incident_id filter) returns metadata only — "
+        + "meeting id, URL, provider, state, timestamps and utterance count. harness_get returns the metadata plus one "
+        + "page of timestamped utterances; page long calls with params.cursor and params.size.",
+      toolset: "incidents",
+      scope: "project",
+      scopeParams: MC_SCOPE,
+      identifierFields: ["incident_id", "transcript_id"],
+      searchAliases: ["meeting transcript", "incident call transcript", "incident meeting"],
+      diagnosticHint:
+        "List transcripts with harness_list(resource_type='incident_transcript', filters={incident_id:'INC-123'}), then "
+        + "read one with harness_get(resource_type='incident_transcript', resource_id=<meetingId>, params={incident_id:'INC-123'}). "
+        + "Follow pagination.next_cursor (pass it as params.cursor) until has_more is false. An unfinished meeting "
+        + "(state IN_CALL) may have a partial transcript.",
+      relatedResources: [
+        { resourceType: "incident", relationship: "parent", description: "The incident the meeting belongs to" },
+      ],
+      listFilterFields: [
+        { name: "incident_id", required: true, description: "Incident prettyId whose transcripts to list, e.g. INC-123" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "/gateway/ir/tp/api/v1/mc/activities/{activityId}/transcripts",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { incident_id: "activityId" },
+          responseExtractor: transcriptListExtract,
+          skipCompact: true,
+          description: "List an incident's meeting transcripts, metadata only (requires incident_id)",
+        },
+        get: {
+          method: "GET",
+          path: "/gateway/ir/tp/api/v1/mc/activities/{activityId}/transcripts/{meetingId}",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { incident_id: "activityId", transcript_id: "meetingId" },
+          queryParams: { cursor: "cursor", size: "pageSize" },
+          responseExtractor: transcriptGetExtract,
+          description:
+            "Get a transcript's metadata and one page of utterances ordered by start time. Pass incident_id via "
+            + "params; use params.cursor / params.size to page.",
+        },
       },
     },
   ],
