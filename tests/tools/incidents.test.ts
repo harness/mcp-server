@@ -965,7 +965,7 @@ describe("incident — harness_execute (root-cause theory status actions)", () =
 
 describe("incident_transcript", () => {
   const summary = {
-    meetingId: "m-1", incidentId: "INC-7", meetingUrl: "https://zoom.example/j/1", provider: "ZOOM",
+    meetingId: "m-1", activityId: "INC-7", meetingUrl: "https://zoom.example/j/1", provider: "ZOOM",
     state: "DONE", createdAt: 1000, updatedAt: 2000, itemCount: 120, internal: "x",
   };
   let server: ReturnType<typeof makeMcpServer>;
@@ -990,7 +990,7 @@ describe("incident_transcript", () => {
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/activities/INC-7/transcripts");
     const data = parseResult(result) as { items: Array<Record<string, unknown>>; total: number };
     expect(data.total).toBe(1);
-    expect(data.items[0]).toMatchObject({ meetingId: "m-1", provider: "ZOOM", itemCount: 120 });
+    expect(data.items[0]).toMatchObject({ meetingId: "m-1", activityId: "INC-7", provider: "ZOOM", itemCount: 120 });
     expect(data.items[0]).not.toHaveProperty("internal");
   });
 
@@ -1048,5 +1048,41 @@ describe("incident_transcript", () => {
     const data = parseResult(result) as { transcripts: Array<Record<string, unknown>> };
     expect(data.transcripts[0]).toMatchObject({ meetingId: "m-1", itemCount: 120 });
     expect(data.transcripts[0]).not.toHaveProperty("internal");
+  });
+
+  it("keeps an empty transcripts list distinct from a missing one in the incident detail view", async () => {
+    const mockRequest = vi.fn()
+      .mockResolvedValueOnce({ prettyId: "INC-7", title: "No calls", transcripts: [] })
+      .mockResolvedValueOnce({ prettyId: "INC-7", title: "Lookup failed", transcripts: null });
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+
+    const none = parseResult(await server.call("harness_get", { resource_type: "incident", resource_id: "INC-7" }));
+    expect(none).toHaveProperty("transcripts", []);
+    const unknown = parseResult(await server.call("harness_get", { resource_type: "incident", resource_id: "INC-7" }));
+    expect(unknown).not.toHaveProperty("transcripts");
+  });
+
+  it("lists nothing when the backend returns no transcripts envelope", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_list", {
+      resource_type: "incident_transcript",
+      filters: { incident_id: "INC-7" },
+    });
+    expect(parseResult(result)).toEqual({ items: [], total: 0 });
+  });
+
+  it("rejects get without incident_id before calling the backend", async () => {
+    const mockRequest = vi.fn();
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_get", { resource_type: "incident_transcript", resource_id: "m-1" });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("incident_id");
+    expect(mockRequest).not.toHaveBeenCalled();
   });
 });

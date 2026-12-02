@@ -1,4 +1,4 @@
-import { aiEvalsListExtract, ngExtract, pageExtract } from "../extractors.js";
+import { aiEvalsListExtract, cursorPagination, ngExtract, pageExtract } from "../extractors.js";
 import { asRecord, isRecord } from "../../utils/type-guards.js";
 import { stripInternalMeta } from "../../utils/strip-meta.js";
 import { projectRelatedActivity } from "../toolsets/related-activities.js";
@@ -169,7 +169,8 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (verbose && typeof raw.rootCauseTheoriesSha === "string") {
     slim.rootCauseTheoriesSha = raw.rootCauseTheoriesSha;
   }
-  if (verbose && Array.isArray(raw.transcripts) && raw.transcripts.length > 0) {
+  // `[]` means no meetings; the backend omits the field when it couldn't load them, so keep the two apart.
+  if (verbose && Array.isArray(raw.transcripts)) {
     slim.transcripts = raw.transcripts.map(projectTranscriptSummary);
   }
   if (Array.isArray(raw.relatedActivities) && raw.relatedActivities.length > 0) {
@@ -199,7 +200,7 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
 function projectTranscriptSummary(t: unknown): unknown {
   if (!isRecord(t)) return t;
   const out: Record<string, unknown> = {};
-  for (const key of ["meetingId", "incidentId", "meetingUrl", "provider", "state"]) {
+  for (const key of ["meetingId", "activityId", "meetingUrl", "provider", "state"]) {
     if (typeof t[key] === "string") out[key] = t[key];
   }
   for (const key of ["createdAt", "updatedAt", "itemCount"]) {
@@ -227,16 +228,10 @@ export function transcriptListExtract(raw: unknown): unknown {
 
 export function transcriptGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
-  const hasMore = raw.hasMoreResults === true;
   return {
     transcript: projectTranscriptSummary(raw.transcript),
     utterances: Array.isArray(raw.utterances) ? raw.utterances.map(projectUtterance) : [],
-    pagination: {
-      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-      // Only emit a cursor that has a page behind it, so an agent's `while (next_cursor)` loop terminates.
-      next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
-      has_more: hasMore,
-    },
+    pagination: cursorPagination(raw, input),
   };
 }
 

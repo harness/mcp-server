@@ -171,6 +171,14 @@ const rootCauseTheoryParamsSchema: ParamsSchema = {
   ],
 };
 
+const transcriptGetParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "incident_id", required: true, description: "Incident prettyId the meeting belongs to, e.g. INC-123" },
+    { name: "cursor", required: false, description: "pagination.next_cursor from the previous page; omit for the first page" },
+    { name: "size", required: false, description: "Utterances per page; the server caps it (100 by default)" },
+  ],
+};
+
 const THEORY_EDIT_RULES =
   "Only an INVESTIGATING theory can be changed; CONFIRMED and RULED_OUT theories can't. When the caller's "
   + "credential is the project's bound Agent Account, only AI-generated theories can be changed. Theories "
@@ -235,7 +243,7 @@ export const incidentsToolset: ToolsetDefinition = {
         {
           resourceType: "incident_transcript",
           relationship: "child",
-          description: "Meeting transcripts; incident get lists their descriptors under `transcripts`",
+          description: "Meeting transcripts; incident get lists their descriptors under `transcripts` ([] = no meetings). If the field is absent, list them with harness_list(incident_transcript)",
         },
       ],
       listFilterFields: [
@@ -396,10 +404,11 @@ export const incidentsToolset: ToolsetDefinition = {
       resourceType: "incident_transcript",
       displayName: "Incident Transcript",
       description:
-        "A recorded meeting transcript attached to an incident (one per meeting). Read-only: transcripts are created "
-        + "by the meeting recorder, never through MCP. harness_list (incident_id filter) returns metadata only — "
-        + "meeting id, URL, provider, state, timestamps and utterance count. harness_get returns the metadata plus one "
-        + "page of timestamped utterances; page long calls with params.cursor and params.size.",
+        "A recorded meeting transcript attached to an incident (one per meeting); read-only, written by the meeting "
+        + "recorder. harness_list (incident_id filter) returns metadata only: meeting id, URL, provider, state, "
+        + "timestamps, utterance count. harness_get adds one page of utterances (params.cursor, params.size). "
+        + "Utterance startTime/endTime are seconds from the start of the recording, not epoch times; createdAt "
+        + "(epoch ms) + startTime*1000 approximates wall-clock time.",
       toolset: "incidents",
       scope: "project",
       scopeParams: MC_SCOPE,
@@ -408,7 +417,8 @@ export const incidentsToolset: ToolsetDefinition = {
       diagnosticHint:
         "List transcripts with harness_list(resource_type='incident_transcript', filters={incident_id:'INC-123'}), then "
         + "read one with harness_get(resource_type='incident_transcript', resource_id=<meetingId>, params={incident_id:'INC-123'}). "
-        + "Follow pagination.next_cursor (pass it as params.cursor) until has_more is false. An unfinished meeting "
+        + "Follow pagination.next_cursor (pass it as params.cursor) until has_more is false; the server caps "
+        + "params.size (100 by default), and a page can run slightly over it so utterances sharing a start time stay together. An unfinished meeting "
         + "(state IN_CALL) may have a partial transcript.",
       relatedResources: [
         { resourceType: "incident", relationship: "parent", description: "The incident the meeting belongs to" },
@@ -432,6 +442,7 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { incident_id: "activityId", transcript_id: "meetingId" },
           queryParams: { cursor: "cursor", size: "pageSize" },
+          paramsSchema: transcriptGetParamsSchema,
           responseExtractor: transcriptGetExtract,
           description:
             "Get a transcript's metadata and one page of utterances ordered by start time. Pass incident_id via "
