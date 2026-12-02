@@ -965,7 +965,7 @@ describe("incident — harness_execute (root-cause theory status actions)", () =
 
 describe("incident_transcript", () => {
   const summary = {
-    meetingId: "m-1", activityId: "INC-7", meetingUrl: "https://zoom.example/j/1", provider: "ZOOM",
+    meetingId: "m-1", incidentId: "INC-7", meetingUrl: "https://zoom.example/j/1", provider: "ZOOM",
     state: "DONE", createdAt: 1000, updatedAt: 2000, itemCount: 120, internal: "x",
   };
   let server: ReturnType<typeof makeMcpServer>;
@@ -989,12 +989,12 @@ describe("incident_transcript", () => {
     });
     expect(result.isError).toBeUndefined();
     const callArgs = mockRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown> };
-    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/activities/INC-7/transcripts");
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-7/transcripts");
     expect(callArgs.params.page).toBe(1);
     expect(callArgs.params.pageSize).toBe(5);
     const data = parseResult(result) as { items: Array<Record<string, unknown>>; total: number };
     expect(data.total).toBe(7);
-    expect(data.items[0]).toMatchObject({ meetingId: "m-1", activityId: "INC-7", provider: "ZOOM", itemCount: 120 });
+    expect(data.items[0]).toMatchObject({ meetingId: "m-1", incidentId: "INC-7", provider: "ZOOM", itemCount: 120 });
     expect(data.items[0]).not.toHaveProperty("internal");
   });
 
@@ -1015,7 +1015,7 @@ describe("incident_transcript", () => {
     });
     expect(result.isError).toBeUndefined();
     const callArgs = mockRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown> };
-    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/activities/INC-7/transcripts/m-1");
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-7/transcripts/m-1");
     expect(callArgs.params.cursor).toBe("100.5");
     expect(callArgs.params.pageSize).toBe(50);
     const data = parseResult(result) as {

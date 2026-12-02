@@ -201,7 +201,7 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
 function projectTranscriptSummary(t: unknown): unknown {
   if (!isRecord(t)) return t;
   const out: Record<string, unknown> = {};
-  for (const key of ["meetingId", "activityId", "meetingUrl", "provider", "state"]) {
+  for (const key of ["meetingId", "incidentId", "meetingUrl", "provider", "state"]) {
     if (typeof t[key] === "string") out[key] = t[key];
   }
   for (const key of ["createdAt", "updatedAt", "itemCount"]) {

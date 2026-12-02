@@ -429,9 +429,9 @@ export const incidentsToolset: ToolsetDefinition = {
       operations: {
         list: {
           method: "GET",
-          path: "/gateway/ir/tp/api/v1/mc/activities/{activityId}/transcripts",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/transcripts",
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          pathParams: { incident_id: "activityId" },
+          pathParams: { incident_id: "incidentId" },
           queryParams: { page: "page", size: "pageSize" },
           responseExtractor: transcriptListExtract,
           skipCompact: true,
@@ -439,9 +439,9 @@ export const incidentsToolset: ToolsetDefinition = {
         },
         get: {
           method: "GET",
-          path: "/gateway/ir/tp/api/v1/mc/activities/{activityId}/transcripts/{meetingId}",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/transcripts/{meetingId}",
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          pathParams: { incident_id: "activityId", transcript_id: "meetingId" },
+          pathParams: { incident_id: "incidentId", transcript_id: "meetingId" },
           queryParams: { cursor: "cursor", size: "pageSize" },
           paramsSchema: transcriptGetParamsSchema,
           responseExtractor: transcriptGetExtract,
