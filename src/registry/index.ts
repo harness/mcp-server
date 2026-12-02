@@ -7,7 +7,7 @@ import type { ResourceDefinition, ToolsetDefinition, ToolsetName, OperationName,
 import type { AuditManager } from "../audit/manager.js";
 import type { AuditContext, AuditEvent, AuditOutcome } from "../audit/types.js";
 import { createLogger } from "../utils/logger.js";
-import { buildDeepLink, appendStoreType, appendAgentTypeQuery } from "../utils/deep-links.js";
+import { buildDeepLink, appendStoreType, appendAgentTypeQuery, LIST_ARRAY_KEYS } from "../utils/deep-links.js";
 import { applyHeaderPagination } from "./pagination.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { canonicalizeListFilterEnums } from "./enum-utils.js";
@@ -71,7 +71,6 @@ import { appsecToolset } from "./toolsets/appsec.js";
 const log = createLogger("registry");
 
 /** Keys under which different Harness APIs return list arrays. */
-const LIST_ARRAY_KEYS = ["items", "features", "content", "data", "objects"];
 const RESOURCE_SCOPES: readonly ResourceScope[] = ["account", "org", "project"];
 
 /**

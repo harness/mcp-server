@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { appendAgentTypeQuery, buildDeepLink } from "../../src/utils/deep-links.js";
+import { appendAgentTypeQuery, buildDeepLink, requireLinkParams } from "../../src/utils/deep-links.js";
 
 describe("buildDeepLink", () => {
   const baseUrl = "https://app.harness.io";
@@ -92,5 +92,22 @@ describe("appendAgentTypeQuery", () => {
   it("does not append type when role is missing or unknown", () => {
     expect(appendAgentTypeQuery(link, {})).toBe(link);
     expect(appendAgentTypeQuery(link, { role: "other" })).toBe(link);
+  });
+});
+
+describe("requireLinkParams", () => {
+  const resolve = requireLinkParams("registryIdentifier");
+
+  it("keeps the link when the placeholder resolved", async () => {
+    expect(await resolve({ result: { id: "r" }, linkParams: { registryIdentifier: "docker-prod" } })).toBeUndefined();
+  });
+
+  it("omits a single-item link when the placeholder is missing or empty", async () => {
+    expect(await resolve({ result: { id: "job-1", status: "PENDING" }, linkParams: {} })).toBeNull();
+    expect(await resolve({ result: { id: "job-1" }, linkParams: { registryIdentifier: "" } })).toBeNull();
+  });
+
+  it("leaves list results alone, since each item resolves its own link", async () => {
+    expect(await resolve({ result: { items: [{ identifier: "a" }] }, linkParams: {} })).toBeUndefined();
   });
 });

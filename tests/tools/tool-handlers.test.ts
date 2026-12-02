@@ -4657,6 +4657,8 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_repository.disable", "aicr_repository.enable", "aicr_review.request_review",
       "aicr_rule.create", "aicr_rule.delete", "aicr_rule.override", "aicr_rule.update",
       "aicr_setting.set",
+      "package.rebuild_index", "package_version.copy",
+      "registry.rebuild_index", "registry.rebuild_metadata",
     ]);
   });
 
@@ -4670,6 +4672,25 @@ describe("approval prompt notes (confirmNote)", () => {
       .toBe('Execute "run" on pipeline "my-pipe"?');
     expect(await promptFor(registry, "harness_delete", { resource_type: "pipeline", resource_id: "my-pipe" }))
       .toBe('Delete pipeline "my-pipe"?\n\nThis is destructive and cannot be undone.');
+  });
+
+  it("Artifact Registry maintenance actions name what they rebuild or copy", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "registries,+registries-v3" }));
+    expect(await promptFor(registry, "harness_execute", {
+      resource_type: "registry", action: "rebuild_index", params: { registry_uuid: "reg-uuid" },
+    })).toBe('Execute "rebuild_index" on registry?\nRebuilds the index of registry reg-uuid in the background.');
+    expect(await promptFor(registry, "harness_execute", {
+      resource_type: "registry", action: "rebuild_metadata", params: { registry_uuid: "reg-uuid" },
+    })).toBe('Execute "rebuild_metadata" on registry?\nRebuilds the metadata of every version in registry reg-uuid in the background.');
+    expect(await promptFor(registry, "harness_execute", {
+      resource_type: "package", action: "rebuild_index", resource_id: "pkg-uuid",
+    })).toBe('Execute "rebuild_index" on package "pkg-uuid"?\nRebuilds the index of package pkg-uuid in the background.');
+    expect(await promptFor(registry, "harness_execute", {
+      resource_type: "package_version", action: "copy", resource_id: "ver-uuid", params: { target_registry_uuid: "reg-target" },
+    })).toBe(
+      'Execute "copy" on package_version "ver-uuid"?\n' +
+      "Copies version ver-uuid into registry reg-target, under the same package name and version.",
+    );
   });
 
   it("AI Code Review writes say what changes and where, in one line under the title", async () => {
