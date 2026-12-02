@@ -355,6 +355,13 @@ describe("incident — harness_get", () => {
     expect(data).not.toHaveProperty("correlationId");
   });
 
+  it("keeps the Cosmos session that runs the incident", async () => {
+    mockRequest.mockResolvedValueOnce({ prettyId: "INC-42", cosmosSessionId: "sess-1" });
+    const result = await server.call("harness_get", { resource_type: "incident", resource_id: "INC-42" });
+    const data = parseResult(result) as Record<string, unknown>;
+    expect(data.cosmosSessionId).toBe("sess-1");
+  });
+
   it("projects related activities the same way as the list view", async () => {
     mockRequest.mockResolvedValueOnce({
       prettyId: "INC-42",
