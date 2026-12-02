@@ -24,6 +24,21 @@ export function buildDeepLink(
   return `${base}${url}`;
 }
 
+/** Result keys whose array value marks a list result; list items get their own links. */
+export const LIST_ARRAY_KEYS = ["items", "features", "content", "data", "objects"];
+
+/**
+ * deepLinkParamResolver that omits a single-item link unless every named placeholder resolved. Use on
+ * resources whose execute actions return job status rather than the entity, so nothing fills the link.
+ * List results are left alone, since each item resolves its own link.
+ */
+export function requireLinkParams(...keys: string[]) {
+  return async (ctx: { result: Record<string, unknown>; linkParams: Readonly<Record<string, string>> }): Promise<null | undefined> => {
+    if (LIST_ARRAY_KEYS.some((key) => Array.isArray(ctx.result[key]))) return undefined;
+    return keys.every((key) => typeof ctx.linkParams[key] === "string" && ctx.linkParams[key] !== "") ? undefined : null;
+  };
+}
+
 /**
  * Append storeType query param to a deep link if the record has one.
  * Harness UI requires ?storeType=INLINE or ?storeType=REMOTE to resolve correctly.

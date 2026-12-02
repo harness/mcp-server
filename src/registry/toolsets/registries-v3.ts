@@ -1,5 +1,11 @@
 import type { ToolsetDefinition } from "../types.js";
-import { harV3ListExtract, harV3DataArrayUnwrap, harV3DataObjectUnwrap } from "../extractors.js";
+import { harV3ListExtract, harV3DataArrayUnwrap, harV3DataObjectUnwrap, harV3Queued, passthrough } from "../extractors.js";
+import { buildIdListBody, requireIdParam } from "../../utils/body-normalizer.js";
+import {
+  V3_SCOPE_PARAMS, V3_STATS_MAX_IDS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC, statsBodySchema,
+} from "./har-common.js";
+
+export { V3_SCOPE_PARAMS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC };
 
 // Projects a raw v3 package list item down to the fields agents actually need.
 // The default `compactItems()` whitelist keeps `id`/`name`/timestamps but drops
@@ -70,42 +76,24 @@ const compactFileV3 = (item: Record<string, unknown>): Record<string, unknown> =
  * `x-internal: true` operations are excluded on purpose.
  */
 
-// Shared with `registries-firewall.ts`, which has no v1 equivalent to collide
-// with and so does not need this toolset's opt-in gating.
-export const V3_SCOPE_PARAMS = {
-  account: "account_identifier",
-  org: "org_identifier",
-  project: "project_identifier",
-} as const;
-
-// Known values from api.yaml PackageTypeV3. Extensible — the API may add more
-// (e.g. GITLFS) so treat this as guidance for agents, not a hard whitelist.
-export const V3_PACKAGE_TYPES = [
-  "DOCKER", "MAVEN", "PYTHON", "GENERIC", "HELM", "HELM_HTTP", "NUGET", "NPM",
-  "RPM", "CARGO", "COMPOSER", "GO", "HUGGINGFACE", "CONDA", "DART", "SWIFT",
-  "PUPPET", "RUBY", "RAW", "DEBIAN", "CONAN", "TERRAFORM", "CRAN", "WOLFI",
-  "ALPINE",
-];
 const V3_PACKAGE_KINDS = ["model", "dataset", "module", "provider"];
-export const V3_SORT_DESC = "Sort spec `sort_field:sort_order`, e.g. `name:asc` or `modifiedAt:desc`.";
-export const V3_PACKAGE_TYPES_DESC =
-  "Package type. Known values include DOCKER, MAVEN, PYTHON, NPM, HELM, HELM_HTTP, etc. The API is extensible; unknown values may appear.";
 
 export const registriesV3Toolset: ToolsetDefinition = {
   name: "registries-v3",
-  displayName: "Artifact Registries (v3)",
+  displayName: "Artifact Registry Packages",
   description:
-    "Harness Artifact Registry v3 — packages, versions, files, metadata, scans, firewall exceptions. Includes firewall exception create/update/delete and approve/reject (account-scoped writes).",
+    "Harness Artifact Registry packages, versions and files, with their metadata and metadata key/value discovery.",
   // Opt-in until a v3 registry list lands, so agents don't have to
   // disambiguate between v1 registries/artifacts and v3 packages/versions.
   optIn: true,
   resources: [
     {
       resourceType: "package",
-      displayName: "Package (v3)",
-      description: "Package in a registry. v3 term for what v1 calls an artifact.",
+      displayName: "Package",
+      description: "Package in a registry (the registries toolset calls it an artifact).",
       toolset: "registries-v3",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       scopeParams: V3_SCOPE_PARAMS,
       identifierFields: ["package_id"],
       compactItem: compactPackageV3,
@@ -149,16 +137,48 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List packages (v3)",
+          description: "List packages",
+        },
+      },
+      executeActions: {
+        stats: {
+          method: "POST",
+          path: "/har/api/v3/packages/stats",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: buildIdListBody({ singleKey: "package_id", listKey: "package_ids", bodyKey: "packageIds", max: V3_STATS_MAX_IDS }),
+          responseExtractor: harV3ListExtract,
+          actionDescription:
+            `Download count, size and version count for one package (resource_id) or up to ${V3_STATS_MAX_IDS} (params.package_ids, comma-separated UUIDs from list).`,
+          bodySchema: statsBodySchema("package_ids", "packageIds", true),
+        },
+        rebuild_index: {
+          method: "POST",
+          path: "/har/api/v3/packages/rebuild-index",
+          // RebuildPackageIndexV3 takes only account_identifier.
+          scope: "account",
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => ({ packageId: requireIdParam(input, "package_id", "the package UUID (resource_id)") }),
+          responseExtractor: harV3Queued("The package index rebuild"),
+          confirmNote: (input) => `Rebuilds the index of package ${String(input.package_id)} in the background.`,
+          actionDescription:
+            "Queue a rebuild of one package's index (resource_id = package UUID). Only RUBY packages keep one; others " +
+            "return 405. Returns no job id to poll.",
+          bodySchema: {
+            description: "Built from resource_id; you do not need to send a body.",
+            fields: [{ name: "packageId", type: "string", required: true, description: "Package UUID" }],
+          },
         },
       },
     },
     {
       resourceType: "package_version",
-      displayName: "Version (v3)",
+      displayName: "Package Version",
       description: "Version of a package.",
       toolset: "registries-v3",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       scopeParams: V3_SCOPE_PARAMS,
       identifierFields: ["version_id"],
       compactItem: compactVersionV3,
@@ -196,13 +216,75 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List versions (v3)",
+          description: "List versions",
+        },
+      },
+      executeActions: {
+        stats: {
+          method: "POST",
+          path: "/har/api/v3/versions/stats",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: buildIdListBody({ singleKey: "version_id", listKey: "version_ids", bodyKey: "versionIds", max: V3_STATS_MAX_IDS }),
+          responseExtractor: harV3ListExtract,
+          actionDescription:
+            `Download count, size and scan status for one version (resource_id) or up to ${V3_STATS_MAX_IDS} (params.version_ids, comma-separated UUIDs from list).`,
+          bodySchema: statsBodySchema("version_ids", "versionIds", true),
+        },
+        copy: {
+          method: "POST",
+          path: "/har/api/v3/copy",
+          // CopyResourcesV3 takes only account_identifier; source and target registries may be in any scope.
+          scope: "account",
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => ({
+            source: { versionId: requireIdParam(input, "version_id", "the version UUID to copy (resource_id)") },
+            target: {
+              registryId: requireIdParam(input, "target_registry_uuid", "the target registry `uuid` from registry list/get"),
+            },
+          }),
+          responseExtractor: passthrough,
+          confirmNote: (input) =>
+            `Copies version ${String(input.version_id)} into registry ${String(input.target_registry_uuid)}, under the ` +
+            "same package name and version.",
+          actionDescription:
+            "Copy a version (resource_id) into another registry (params.target_registry_uuid: the `uuid` from registry " +
+            "list/get) under the same package name and version. Needs download permission on the source registry and " +
+            "upload on the target. Fails with 409 if the target already has that version; nothing is overwritten.",
+          bodySchema: {
+            description: "Built from resource_id and params.target_registry_uuid; you do not need to send a body.",
+            fields: [
+              { name: "source", type: "object", required: true, description: "{ versionId }: the version UUID to copy" },
+              { name: "target", type: "object", required: true, description: "{ registryId }: the target registry UUID" },
+            ],
+          },
+        },
+        deployments: {
+          method: "GET",
+          path: "/har/api/v3/versions/{id}/deployments",
+          pathParams: { version_id: "id" },
+          // ListVersionDeploymentsV3 takes only account_identifier.
+          scope: "account",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            env_type: "env_type",
+            package_tag: "package_tag",
+            search_term: "search_term",
+            sort: "sort",
+            page: "page",
+            size: "size",
+          },
+          responseExtractor: harV3ListExtract,
+          actionDescription:
+            "Environments and services where this version (resource_id) is deployed, plus prodEnvCount/nonProdEnvCount. " +
+            "Docker/Helm return nothing unless params.package_tag is set. Optional: env_type (PRODUCTION|PRE_PRODUCTION), search_term, sort, page, size.",
         },
       },
     },
     {
       resourceType: "package_file",
-      displayName: "File (v3)",
+      displayName: "Package File",
       description:
         "Files stored in a registry, scoped by registry / package / version. Use get by file_id for checksums, size, contentType, and downloadUrl (file bytes are not returned).",
       toolset: "registries-v3",
@@ -233,7 +315,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List files (v3)",
+          description: "List files",
         },
         get: {
           method: "GET",
@@ -242,7 +324,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
           scope: "account",
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataObjectUnwrap,
-          description: "Get file details by UUID (v3): checksums, size, contentType, and downloadUrl / downloadCmd.",
+          description: "Get file details by UUID: checksums, size, contentType, and downloadUrl / downloadCmd.",
         },
       },
     },
@@ -252,7 +334,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
     // `{ items: [...] }` so the tool boundary matches every other v3 list.
     {
       resourceType: "registry_metadata",
-      displayName: "Registry Metadata (v3)",
+      displayName: "Registry Metadata",
       description: "Metadata key-value pairs attached to a registry.",
       toolset: "registries-v3",
       scope: "account",
@@ -265,13 +347,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
           pathParams: { registry_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a registry (v3)",
+          description: "Get metadata for a registry",
         },
       },
     },
     {
       resourceType: "package_metadata",
-      displayName: "Package Metadata (v3)",
+      displayName: "Package Metadata",
       description: "Metadata key-value pairs attached to a package.",
       toolset: "registries-v3",
       scope: "account",
@@ -284,13 +366,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
           pathParams: { package_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a package (v3)",
+          description: "Get metadata for a package",
         },
       },
     },
     {
       resourceType: "version_metadata",
-      displayName: "Version Metadata (v3)",
+      displayName: "Version Metadata",
       description: "Metadata key-value pairs attached to a version.",
       toolset: "registries-v3",
       scope: "account",
@@ -303,13 +385,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
           pathParams: { version_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a version (v3)",
+          description: "Get metadata for a version",
         },
       },
     },
     {
       resourceType: "file_metadata",
-      displayName: "File Metadata (v3)",
+      displayName: "File Metadata",
       description: "Metadata key-value pairs attached to a file.",
       toolset: "registries-v3",
       scope: "account",
@@ -322,13 +404,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
           pathParams: { file_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a file (v3)",
+          description: "Get metadata for a file",
         },
       },
     },
     {
       resourceType: "metadata_key",
-      displayName: "Metadata Key (v3)",
+      displayName: "Metadata Key",
       description: "Discover metadata keys defined in the account/org/project scope.",
       toolset: "registries-v3",
       scope: "project",
@@ -348,13 +430,13 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List metadata keys (v3)",
+          description: "List metadata keys",
         },
       },
     },
     {
       resourceType: "metadata_value",
-      displayName: "Metadata Value (v3)",
+      displayName: "Metadata Value",
       description: "Discover the values a metadata key has taken across the scope.",
       toolset: "registries-v3",
       scope: "project",
@@ -376,7 +458,7 @@ export const registriesV3Toolset: ToolsetDefinition = {
             size: "size",
           },
           responseExtractor: harV3ListExtract,
-          description: "List possible values for a metadata key (v3)",
+          description: "List possible values for a metadata key",
         },
       },
     },
