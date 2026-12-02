@@ -196,7 +196,7 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
   return out;
 }
 
-/** Transcript metadata without utterances: incident-get descriptors and transcript list/get headers. */
+/** Transcript metadata without sentences: incident-get descriptors and transcript list/get headers. */
 function projectTranscriptSummary(t: unknown): unknown {
   if (!isRecord(t)) return t;
   const out: Record<string, unknown> = {};
@@ -209,7 +209,7 @@ function projectTranscriptSummary(t: unknown): unknown {
   return out;
 }
 
-function projectUtterance(u: unknown): unknown {
+function projectSentence(u: unknown): unknown {
   if (!isRecord(u)) return u;
   const out: Record<string, unknown> = {};
   if (typeof u.speaker === "string") out.speaker = u.speaker;
@@ -230,7 +230,7 @@ export function transcriptGetExtract(raw: unknown, input?: Record<string, unknow
   if (!isRecord(raw)) return raw;
   return {
     transcript: projectTranscriptSummary(raw.transcript),
-    utterances: Array.isArray(raw.utterances) ? raw.utterances.map(projectUtterance) : [],
+    sentences: Array.isArray(raw.sentences) ? raw.sentences.map(projectSentence) : [],
     pagination: cursorPagination(raw, input),
   };
 }

@@ -994,10 +994,10 @@ describe("incident_transcript", () => {
     expect(data.items[0]).not.toHaveProperty("internal");
   });
 
-  it("gets a page of utterances using resource_id as the meeting id and forwards cursor/size", async () => {
+  it("gets a page of sentences using resource_id as the meeting id and forwards cursor/size", async () => {
     const mockRequest = vi.fn().mockResolvedValue({
       transcript: summary,
-      utterances: [{ speaker: "Alex", sentence: "Rollback done.", startTime: 842.4, endTime: 846.1, extra: 1 }],
+      sentences: [{ speaker: "Alex", sentence: "Rollback done.", startTime: 842.4, endTime: 846.1, extra: 1 }],
       nextPageCursor: "846.1",
       hasMoreResults: true,
     });
@@ -1016,17 +1016,17 @@ describe("incident_transcript", () => {
     expect(callArgs.params.pageSize).toBe(50);
     const data = parseResult(result) as {
       transcript: Record<string, unknown>;
-      utterances: Array<Record<string, unknown>>;
+      sentences: Array<Record<string, unknown>>;
       pagination: Record<string, unknown>;
     };
     expect(data.transcript.meetingId).toBe("m-1");
-    expect(data.utterances[0]).toEqual({ speaker: "Alex", sentence: "Rollback done.", startTime: 842.4, endTime: 846.1 });
+    expect(data.sentences[0]).toEqual({ speaker: "Alex", sentence: "Rollback done.", startTime: 842.4, endTime: 846.1 });
     expect(data.pagination).toMatchObject({ cursor: "100.5", next_cursor: "846.1", has_more: true });
   });
 
   it("omits next_cursor on the last page so a paging loop terminates", async () => {
     const mockRequest = vi.fn().mockResolvedValue({
-      transcript: summary, utterances: [], nextPageCursor: "9.0", hasMoreResults: false,
+      transcript: summary, sentences: [], nextPageCursor: "9.0", hasMoreResults: false,
     });
     const { registerGetTool } = await import("../../src/tools/harness-get.js");
     registerGetTool(server, registry, makeClient(mockRequest));
