@@ -938,3 +938,69 @@ describe("incident — harness_execute (root-cause theory status actions)", () =
     },
   );
 });
+
+describe("incident_type — harness_list", () => {
+  let server: ReturnType<typeof makeMcpServer>;
+  let mockRequest: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    server = makeMcpServer();
+    mockRequest = vi.fn().mockResolvedValue({
+      entities: [{ shortId: "default-incident", title: "Incident", description: "The default template" }],
+      totalCount: 1,
+    });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, new Registry(makeConfig()), makeClient(mockRequest));
+  });
+
+  it("hits the incident-types path with scope params and maps paging to page/pageSize", async () => {
+    await server.call("harness_list", { resource_type: "incident_type", page: 2, size: 5 });
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; params: Record<string, unknown> };
+    expect(callArgs.method).toBe("GET");
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incident-types");
+    expect(callArgs.params).toMatchObject({
+      accountId: "test-account",
+      orgId: "default",
+      projectId: "test-project",
+      page: 2,
+      pageSize: 5,
+    });
+  });
+
+  it("keeps each type's shortId, the create's templateShortId", async () => {
+    const data = parseResult(await server.call("harness_list", { resource_type: "incident_type" })) as {
+      items: Array<Record<string, unknown>>;
+      total: number;
+    };
+    expect(data.total).toBe(1);
+    expect(data.items[0]).toMatchObject({ shortId: "default-incident", title: "Incident" });
+  });
+});
+
+describe("incident_type — harness_get", () => {
+  it("substitutes the shortId into the path", async () => {
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({ shortId: "default-incident", fields: [] });
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, new Registry(makeConfig()), makeClient(mockRequest));
+
+    const result = await server.call("harness_get", { resource_type: "incident_type", resource_id: "default-incident" });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string };
+    expect(callArgs.method).toBe("GET");
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incident-types/default-incident");
+  });
+});
+
+describe("incident_type resource definition", () => {
+  it("is read-only and points incident creates at it", () => {
+    const registry = new Registry(makeConfig());
+    const def = registry.getResource("incident_type");
+    expect(Object.keys(def.operations).sort()).toEqual(["get", "list"]);
+    for (const op of Object.values(def.operations)) {
+      expect(op?.operationPolicy?.risk).toBe("read");
+    }
+    const incident = registry.getResource("incident");
+    expect(incident.relatedResources?.map((r) => r.resourceType)).toContain("incident_type");
+  });
+});
