@@ -952,20 +952,24 @@ describe("incident_transcript", () => {
     registry = new Registry(makeConfig());
   });
 
-  it("lists metadata only for an incident", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({ transcripts: [summary] });
+  it("lists a page of metadata only for an incident and forwards page/size", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ entities: [summary], totalCount: 7 });
     const { registerListTool } = await import("../../src/tools/harness-list.js");
     registerListTool(server, registry, makeClient(mockRequest));
 
     const result = await server.call("harness_list", {
       resource_type: "incident_transcript",
       filters: { incident_id: "INC-7" },
+      page: 1,
+      size: 5,
     });
     expect(result.isError).toBeUndefined();
-    const callArgs = mockRequest.mock.calls[0]![0] as { path: string };
+    const callArgs = mockRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown> };
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/activities/INC-7/transcripts");
+    expect(callArgs.params.page).toBe(1);
+    expect(callArgs.params.pageSize).toBe(5);
     const data = parseResult(result) as { items: Array<Record<string, unknown>>; total: number };
-    expect(data.total).toBe(1);
+    expect(data.total).toBe(7);
     expect(data.items[0]).toMatchObject({ meetingId: "m-1", activityId: "INC-7", provider: "ZOOM", itemCount: 120 });
     expect(data.items[0]).not.toHaveProperty("internal");
   });
@@ -1016,13 +1020,14 @@ describe("incident_transcript", () => {
   });
 
   it("includes projected transcript descriptors in the incident detail view", async () => {
-    const raw = { prettyId: "INC-7", title: "Outage", transcripts: [summary] };
+    const raw = { prettyId: "INC-7", title: "Outage", transcripts: [summary], transcriptCount: 101 };
     const mockRequest = vi.fn().mockResolvedValue(raw);
     const { registerGetTool } = await import("../../src/tools/harness-get.js");
     registerGetTool(server, registry, makeClient(mockRequest));
     const result = await server.call("harness_get", { resource_type: "incident", resource_id: "INC-7" });
-    const data = parseResult(result) as { transcripts: Array<Record<string, unknown>> };
+    const data = parseResult(result) as { transcripts: Array<Record<string, unknown>>; transcriptCount: number };
     expect(data.transcripts[0]).toMatchObject({ meetingId: "m-1", itemCount: 120 });
+    expect(data.transcriptCount).toBe(101);
     expect(data.transcripts[0]).not.toHaveProperty("internal");
   });
 
