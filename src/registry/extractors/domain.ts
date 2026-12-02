@@ -1,4 +1,4 @@
-import { aiEvalsListExtract, ngExtract, pageExtract } from "../extractors.js";
+import { aiEvalsListExtract, cursorPagination, ngExtract, pageExtract } from "../extractors.js";
 import { asRecord, isRecord } from "../../utils/type-guards.js";
 import { stripInternalMeta } from "../../utils/strip-meta.js";
 import { projectRelatedActivity } from "../toolsets/related-activities.js";
@@ -167,6 +167,11 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (verbose && typeof raw.rootCauseTheoriesSha === "string") {
     slim.rootCauseTheoriesSha = raw.rootCauseTheoriesSha;
   }
+  // `[]` means no meetings; the backend omits the field when it couldn't load them, so keep the two apart.
+  if (verbose && Array.isArray(raw.transcripts)) {
+    slim.transcripts = raw.transcripts.map(projectTranscriptSummary);
+    if (typeof raw.transcriptCount === "number") slim.transcriptCount = raw.transcriptCount;
+  }
   if (Array.isArray(raw.relatedActivities) && raw.relatedActivities.length > 0) {
     slim.relatedActivities = raw.relatedActivities.map(projectRelatedActivity);
   }
@@ -188,6 +193,44 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
     if (Array.isArray(issues) && issues.length > 0) out[key] = issues.map(projectRelatedActivityIssue);
   }
   return out;
+}
+
+/** Transcript metadata without sentences: incident-get descriptors and transcript list/get headers. */
+function projectTranscriptSummary(t: unknown): unknown {
+  if (!isRecord(t)) return t;
+  const out: Record<string, unknown> = {};
+  for (const key of ["meetingId", "incidentId", "meetingUrl", "provider", "state"]) {
+    if (typeof t[key] === "string") out[key] = t[key];
+  }
+  for (const key of ["createdAt", "updatedAt", "itemCount"]) {
+    if (typeof t[key] === "number") out[key] = t[key];
+  }
+  return out;
+}
+
+function projectSentence(u: unknown): unknown {
+  if (!isRecord(u)) return u;
+  const out: Record<string, unknown> = {};
+  if (typeof u.speaker === "string") out.speaker = u.speaker;
+  if (typeof u.sentence === "string") out.sentence = u.sentence;
+  if (typeof u.startTime === "number") out.startTime = u.startTime;
+  if (typeof u.endTime === "number") out.endTime = u.endTime;
+  return out;
+}
+
+export function transcriptListExtract(raw: unknown): unknown {
+  const entities = isRecord(raw) && Array.isArray(raw.entities) ? raw.entities : [];
+  const total = isRecord(raw) && typeof raw.totalCount === "number" ? raw.totalCount : 0;
+  return { items: entities.map(projectTranscriptSummary), total };
+}
+
+export function transcriptGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  if (!isRecord(raw)) return raw;
+  return {
+    transcript: projectTranscriptSummary(raw.transcript),
+    sentences: Array.isArray(raw.sentences) ? raw.sentences.map(projectSentence) : [],
+    pagination: cursorPagination(raw, input),
+  };
 }
 
 // ── Feature Flags, Infrastructure, IDP, STO, CCM, Autonomous Work ───────────
