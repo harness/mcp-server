@@ -13,7 +13,10 @@ describe("fmeUnprocessableEntityParser.match", () => {
   it("matches 422 on /fme/ paths", () => {
     expect(fmeUnprocessableEntityParser.match(fme422)).toBe(true);
   });
-  it.each([400, 401, 403, 404, 409, 429, 500, 503])("does not match status %i", (status) => {
+  it("matches 400 on /fme/ paths", () => {
+    expect(fmeUnprocessableEntityParser.match({ path: "/fme/api/v4/feature-flag-definitions/child", status: 400 })).toBe(true);
+  });
+  it.each([401, 403, 404, 409, 429, 500, 503])("does not match status %i", (status) => {
     expect(fmeUnprocessableEntityParser.match({ path: "/fme/api/v4/feature-flags", status })).toBe(false);
   });
   it.each(["/ng/api/connectors", "/pipeline/api/pipelines", "/gateway/fme", "fme/api"])(
@@ -93,6 +96,32 @@ describe("fmeUnprocessableEntityParser.parse", () => {
     expect(detail.length).toBe(2001);
     expect(detail.endsWith("…")).toBe(true);
   });
+
+  it("parses a prerequisite-validation 400 problem+json body with full detail and field-level errors", () => {
+    const parse400 = (body: Record<string, unknown>) =>
+      fmeUnprocessableEntityParser.parse(body, { path: "/fme/api/v4/feature-flag-definitions/child", status: 400 });
+
+    expect(
+      parse400({
+        type: "about:blank",
+        status: 400,
+        title: "Bad Request",
+        errorType: "validationError",
+        detail: "Prerequisite cycle detected: child -> parent_a -> child",
+        errors: [
+          {
+            errorType: "FIELD",
+            title: "prerequisites.featureFlags[0].flagName",
+            detail: "Unknown feature flag 'missing'",
+            field: "prerequisites.featureFlags[0].flagName",
+          },
+        ],
+      }),
+    ).toEqual({
+      message: "Prerequisite cycle detected: child -> parent_a -> child",
+      detail: "prerequisites.featureFlags[0].flagName: Unknown feature flag 'missing'",
+    });
+  });
 });
 
 describe("runErrorParsers", () => {
@@ -105,7 +134,11 @@ describe("runErrorParsers", () => {
 
   it("returns undefined when no parser matches", () => {
     expect(runErrorParsers(body, { path: "/ng/api/x", status: 422 })).toBeUndefined();
-    expect(runErrorParsers(body, { path: "/fme/api/x", status: 400 })).toBeUndefined();
+    expect(runErrorParsers(body, { path: "/fme/api/x", status: 409 })).toBeUndefined();
+  });
+
+  it("uses the FME parser for 400 on /fme/ paths", () => {
+    expect(runErrorParsers(body, { path: "/fme/api/x", status: 400 })).toEqual({ message: "d", detail: "P: D" });
   });
 
   it("returns undefined when the matching parser yields nothing", () => {
