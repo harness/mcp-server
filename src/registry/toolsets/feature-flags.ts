@@ -1,5 +1,5 @@
 import { encodePathSegment } from "../../utils/path.js";
-import type { ToolsetDefinition, BodySchema } from "../types.js";
+import type { ToolsetDefinition, BodySchema, BodyFieldSpec } from "../types.js";
 import { passthrough, fmeListExtract, fmeGetExtract, fmeV4PaginatedListExtract, fmeV4EntityExtract, fmeExperimentResultExtract, fmeActionExtract } from "../extractors.js";
 import { isFmeHarnessNativeSelected, logFmeDeprecation, requireFmeIdentifier, requireHarnessNativeSegmentScope, resolveFmeDualMode } from "../scope-utils.js";
 
@@ -171,6 +171,28 @@ function compactFmeExperiment(item: Record<string, unknown>): Record<string, unk
   return slim;
 }
 
+// fme_feature_flag_definition list items: the generic compactItems() whitelist drops prerequisites
+// and the flag/kill fields an agent needs to cross-read against the Harness-native v4 response.
+// Bulky treatments/rules/defaultRule stay projected out; harness_get returns the full definition.
+function compactFmeFeatureFlagDefinition(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of [
+    "id",
+    "featureFlag",
+    "environment",
+    "trafficType",
+    "isKilled",
+    "defaultTreatment",
+    "trafficAllocation",
+    "prerequisites",
+    "createdAt",
+    "openInHarness",
+  ]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
 function resolveFmeCreateSegmentType(body: Record<string, unknown> | undefined): FmeSegmentKind {
   const primary = body?.segmentType;
   if (primary === undefined || primary === null || primary === "") {
@@ -333,8 +355,18 @@ function resolveNativeOnlyTrafficTypeRoute(input: Record<string, unknown>, opera
   return { path, product: "harness" as const, scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS };
 }
 
+// Nested prerequisites shape shared by definition create and update.
+const fmePrerequisiteFeatureFlagsField: BodyFieldSpec = {
+  name: "featureFlags",
+  type: "array",
+  required: true,
+  itemType: "object",
+  description:
+    "Parent flags, each {flagName: string, acceptedTreatments: string[]}. flagName is an existing flag in the same project and traffic type with a definition in this environment; acceptedTreatments lists one or more of that parent's treatment names. [] means no prerequisites.",
+};
+
 const fmeFeatureFlagDefinitionCreateSchema: BodySchema = {
-  description: "Create a feature flag definition in a specific environment (initial treatments, rules, and default rule required)",
+  description: "Create a feature flag definition in a specific environment (initial treatments, rules, and default rule required; optional prerequisites in Harness-native mode)",
   fields: [
     { name: "treatments", type: "array", required: true, description: "Array of treatment objects with name (string) and optional configurations (JSON string). Required.", itemType: "object" },
     { name: "defaultTreatment", type: "string", required: true, description: "The treatment to serve when no rules match or the flag is killed. Must match a treatment name. Required." },
@@ -344,11 +376,19 @@ const fmeFeatureFlagDefinitionCreateSchema: BodySchema = {
     { name: "trafficAllocation", type: "number", required: false, description: "Percentage of traffic to include (0–100)" },
     { name: "comment", type: "string", required: false, description: "Comment describing the change" },
     { name: "title", type: "string", required: false, description: "Harness-native mode only. Optional definition title." },
+    {
+      name: "prerequisites",
+      type: "object",
+      required: false,
+      description:
+        "Harness-native mode only. Parent flags that must each serve one of their accepted treatments before this flag evaluates its rules; otherwise this flag serves its defaultTreatment. Not a targeting-rule dependency matcher. Shape: {featureFlags: [{flagName, acceptedTreatments}]}. Omit for none. The API rejects null, {}, unknown parents or treatments, self-references, cycles and over-limit count or depth. SDKs without prerequisite support ignore it.",
+      fields: [fmePrerequisiteFeatureFlagsField],
+    },
   ],
 };
 
 const fmeFeatureFlagDefinitionUpdateSchema: BodySchema = {
-  description: "Update a feature flag definition in a specific environment (treatments, rules, targeting, traffic allocation)",
+  description: "Update a feature flag definition in a specific environment (treatments, rules, targeting, traffic allocation, prerequisites)",
   fields: [
     { name: "treatments", type: "array", required: false, description: "Array of treatment objects with name (string) and optional configurations (JSON string)", itemType: "object" },
     { name: "defaultTreatment", type: "string", required: false, description: "The treatment to serve when no rules match or the flag is killed" },
@@ -358,6 +398,14 @@ const fmeFeatureFlagDefinitionUpdateSchema: BodySchema = {
     { name: "trafficAllocation", type: "number", required: false, description: "Percentage of traffic to include (0–100)" },
     { name: "comment", type: "string", required: false, description: "Comment describing the change" },
     { name: "title", type: "string", required: false, description: "Harness-native mode only. Optional definition title." },
+    {
+      name: "prerequisites",
+      type: "object",
+      required: false,
+      description:
+        "Harness-native mode only. Replaces the whole prerequisite list. Omit to keep the current prerequisites; send {featureFlags: []} to remove all; to remove one, send the remaining entries. null and {} are rejected (not a clear). Same shape and validation as create.",
+      fields: [fmePrerequisiteFeatureFlagsField],
+    },
   ],
 };
 
@@ -628,6 +676,19 @@ function resolveNativeOnlyDefinitionRoute(
     product: "harness" as const,
     scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
   };
+}
+
+// The legacy Split.io definition API (SplitExternal) is @JsonIgnoreProperties(ignoreUnknown = true),
+// so prerequisites sent in workspace_id mode would be silently dropped with a 200 instead of
+// rejected. Fail fast before any request is sent.
+function fmeFeatureFlagDefinitionBody(input: Record<string, unknown>, operation: "create" | "update"): unknown {
+  const prerequisites = (input.body as Record<string, unknown> | null | undefined)?.prerequisites;
+  if (prerequisites !== undefined && !isFmeHarnessNativeSelected(input, "fme_feature_flag_definition")) {
+    throw new Error(
+      `fme_feature_flag_definition.${operation}: prerequisites requires org_id+project_id (not supported with deprecated workspace_id).`,
+    );
+  }
+  return input.body;
 }
 
 export const featureFlagsToolset: ToolsetDefinition = {
@@ -1136,6 +1197,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
       scopeOptional: true,
       identifierFields: ["workspace_id", "environment_id", "feature_flag_name"],
       product: "fme",
+      compactItem: compactFmeFeatureFlagDefinition,
       listFilterFields: [
         { name: "feature_flag_name", description: "Feature flag name whose definitions to list. Required.", required: true },
         { name: "offset", description: "Pagination offset (default 0)", type: "number" },
@@ -1173,7 +1235,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           queryParams: { environment_id: "environment_id" },
           responseExtractor: passthrough,
           description:
-            "Get a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
+            "Get a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation). Harness-native responses include prerequisites ({featureFlags: []} when none). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
         },
         create: {
           method: "POST",
@@ -1194,11 +1256,11 @@ export const featureFlagsToolset: ToolsetDefinition = {
             environment_id: "environmentId",
           },
           queryParams: { environment_id: "environment_id" },
-          bodyBuilder: (input) => input.body,
+          bodyBuilder: (input) => fmeFeatureFlagDefinitionBody(input, "create"),
           responseExtractor: passthrough,
           bodySchema: fmeFeatureFlagDefinitionCreateSchema,
           description:
-            "Create a feature flag definition in a specific environment. Requires treatments (array of treatment objects), defaultTreatment (string matching a treatment name), and defaultRule (array of bucket objects). Optional: rules, baselineTreatment, trafficAllocation, comment, title (Harness-native only). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
+            "Create a feature flag definition in a specific environment. Requires treatments (array of treatment objects), defaultTreatment (string matching a treatment name), and defaultRule (array of bucket objects). Optional: rules, baselineTreatment, trafficAllocation, comment; title and prerequisites are Harness-native only. Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
         },
         update: {
           method: "PUT",
@@ -1225,11 +1287,11 @@ export const featureFlagsToolset: ToolsetDefinition = {
             environment_id: "environmentId",
           },
           queryParams: { environment_id: "environment_id" },
-          bodyBuilder: (input) => input.body,
+          bodyBuilder: (input) => fmeFeatureFlagDefinitionBody(input, "update"),
           responseExtractor: passthrough,
           bodySchema: fmeFeatureFlagDefinitionUpdateSchema,
           description:
-            "Update a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation, baseline treatment). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id. Native update is JSON Merge Patch: omit a field to leave it unchanged; treatments/rules/defaultRule are omit-to-keep but reject explicit null (not clearable). Legacy update is a full replace.",
+            "Update a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation, baseline treatment). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id. Native update is JSON Merge Patch: omit a field to leave it unchanged; treatments/rules/defaultRule are omit-to-keep but reject explicit null (not clearable). prerequisites: omit to keep, {featureFlags: []} to clear, full list to replace. Legacy update is a full replace.",
         },
         delete: {
           method: "DELETE",
