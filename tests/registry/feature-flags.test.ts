@@ -673,6 +673,225 @@ describe("fme_feature_flag_definition", () => {
   });
 });
 
+describe("fme_feature_flag_definition prerequisites", () => {
+  let registry: Registry;
+
+  const nativeIds = { org_id: "o1", project_id: "p1", feature_flag_name: "child", environment_id: "e1" };
+  const prerequisites = {
+    featureFlags: [
+      { flagName: "parent_a", acceptedTreatments: ["on", "treatment_b"] },
+      { flagName: "parent_b", acceptedTreatments: ["v2"] },
+    ],
+  };
+
+  beforeEach(() => {
+    registry = new Registry(makeConfig());
+  });
+
+  it("declares prerequisites metadata on create and update bodySchema", () => {
+    for (const op of ["create", "update"] as const) {
+      const spec = getOperation("fme_feature_flag_definition", op);
+      const field = spec.bodySchema?.fields.find((f) => f.name === "prerequisites");
+      expect(field).toBeDefined();
+      expect(field?.type).toBe("object");
+      expect(field?.required).toBe(false);
+      expect(field?.description).toContain("Harness-native mode only");
+      expect(field?.fields?.[0]).toMatchObject({ name: "featureFlags", type: "array", itemType: "object", required: true });
+    }
+
+    const updateField = getOperation("fme_feature_flag_definition", "update").bodySchema?.fields.find(
+      (f) => f.name === "prerequisites",
+    );
+    expect(updateField?.description).toContain("{featureFlags: []}");
+    expect(updateField?.description).toContain("Omit to keep");
+  });
+
+  it("native create forwards prerequisites byte-for-byte, including order and multiple treatments", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    const body = {
+      treatments: [{ name: "on" }, { name: "off" }],
+      defaultTreatment: "off",
+      defaultRule: [{ treatment: "off", size: 100 }],
+      prerequisites,
+    };
+
+    await registry.dispatch(client, "fme_feature_flag_definition", "create", { ...nativeIds, body });
+
+    const req = firstRequest(mockRequest);
+    expect(req.method).toBe("POST");
+    expect(req.path).toBe("/fme/api/v4/feature-flag-definitions/child");
+    expect(req.params).toMatchObject({
+      account_id: "test-account",
+      organization_identifier: "o1",
+      project_identifier: "p1",
+      environment_id: "e1",
+    });
+    expect(req.body).toEqual(body);
+    const sentBody = req.body as Record<string, unknown>;
+    expect(sentBody.prerequisites).toEqual(prerequisites);
+    expect((sentBody.prerequisites as typeof prerequisites).featureFlags[0]?.acceptedTreatments).toEqual([
+      "on",
+      "treatment_b",
+    ]);
+  });
+
+  it("native update replaces/removes-one by forwarding the remaining entries", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    const body = { prerequisites: { featureFlags: [{ flagName: "parent_a", acceptedTreatments: ["on"] }] } };
+
+    await registry.dispatch(client, "fme_feature_flag_definition", "update", { ...nativeIds, body });
+
+    const req = firstRequest(mockRequest);
+    expect(req.method).toBe("PATCH");
+    expect(req.headers).toMatchObject({ "Content-Type": "application/merge-patch+json" });
+    expect(req.body).toEqual(body);
+  });
+
+  it("native update without prerequisites omits the key entirely (omit-preserves)", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    const body = { trafficAllocation: 50 };
+
+    await registry.dispatch(client, "fme_feature_flag_definition", "update", { ...nativeIds, body });
+
+    const req = firstRequest(mockRequest);
+    expect(req.body).not.toHaveProperty("prerequisites");
+    expect(req.body).toEqual(body);
+  });
+
+  it.each(["create", "update"] as const)("%s forwards the canonical empty wrapper {featureFlags: []} to clear", async (op) => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    const body =
+      op === "create"
+        ? {
+            treatments: [{ name: "on" }, { name: "off" }],
+            defaultTreatment: "off",
+            defaultRule: [{ treatment: "off", size: 100 }],
+            prerequisites: { featureFlags: [] },
+          }
+        : { prerequisites: { featureFlags: [] } };
+
+    await registry.dispatch(client, "fme_feature_flag_definition", op, { ...nativeIds, body });
+
+    const req = firstRequest(mockRequest);
+    expect(req.body).toEqual(body);
+  });
+
+  it.each([
+    null,
+    {},
+    { featureFlags: null },
+    { featureFlags: [null] },
+    { featureFlags: [{ flagName: "p" }] },
+    { featureFlags: [{ flagName: "p", acceptedTreatments: [] }] },
+  ])("invalid shape %j passes through unmodified — MCP neither strips nor normalizes it", async (value) => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    await registry.dispatch(client, "fme_feature_flag_definition", "update", {
+      ...nativeIds,
+      body: { prerequisites: value },
+    });
+
+    const req = firstRequest(mockRequest);
+    expect(req.body).toEqual({ prerequisites: value });
+  });
+
+  it("native get returns prerequisites unchanged, including the empty-wrapper case", async () => {
+    const withPrereqs = { id: "d1", treatments: [{ name: "on" }], prerequisites };
+    const client1 = makeClient(vi.fn().mockResolvedValue(withPrereqs));
+    const result1 = await registry.dispatch(client1, "fme_feature_flag_definition", "get", nativeIds);
+    expect(result1).toMatchObject({ prerequisites });
+
+    const withoutPrereqs = { id: "d1", treatments: [{ name: "on" }], prerequisites: { featureFlags: [] } };
+    const client2 = makeClient(vi.fn().mockResolvedValue(withoutPrereqs));
+    const result2 = await registry.dispatch(client2, "fme_feature_flag_definition", "get", nativeIds);
+    expect(result2).toMatchObject({ prerequisites: { featureFlags: [] } });
+  });
+
+  it("list compactItem keeps prerequisites and flag/kill fields that the generic whitelist would drop", () => {
+    const resource = findResource("fme_feature_flag_definition");
+    const item = {
+      id: "d1",
+      featureFlag: "child",
+      environment: "prod",
+      trafficType: "user",
+      isKilled: false,
+      defaultTreatment: "off",
+      trafficAllocation: 100,
+      prerequisites,
+      createdAt: "2026-01-01T00:00:00Z",
+      openInHarness: "https://app.harness.io/x",
+      treatments: [{ name: "on" }, { name: "off" }],
+      rules: [{ condition: {} }],
+      defaultRule: [{ treatment: "off", size: 100 }],
+    };
+
+    const [compacted] = compactItems([item], resource.compactItem) as Record<string, unknown>[];
+
+    expect(compacted).toEqual({
+      id: "d1",
+      featureFlag: "child",
+      environment: "prod",
+      trafficType: "user",
+      isKilled: false,
+      defaultTreatment: "off",
+      trafficAllocation: 100,
+      prerequisites,
+      createdAt: "2026-01-01T00:00:00Z",
+      openInHarness: "https://app.harness.io/x",
+    });
+    expect(compacted).not.toHaveProperty("treatments");
+    expect(compacted).not.toHaveProperty("rules");
+    expect(compacted).not.toHaveProperty("defaultRule");
+  });
+
+  it.each(["create", "update"] as const)(
+    "legacy mode (%s) rejects any prerequisites value before sending a request",
+    async (op) => {
+      for (const value of [prerequisites, { featureFlags: [] }, null, {}]) {
+        const mockRequest = vi.fn().mockResolvedValue({});
+        const client = makeClient(mockRequest);
+
+        await expect(
+          registry.dispatch(client, "fme_feature_flag_definition", op, {
+            workspace_id: "ws1",
+            feature_flag_name: "child",
+            environment_id: "e1",
+            body: { trafficAllocation: 50, prerequisites: value },
+          }),
+        ).rejects.toThrow(
+          `fme_feature_flag_definition.${op}: prerequisites requires org_id+project_id (not supported with deprecated workspace_id).`,
+        );
+        expect(mockRequest).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("legacy update without prerequisites still sends a plain PUT (unaffected by the guard)", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    await registry.dispatch(client, "fme_feature_flag_definition", "update", {
+      workspace_id: "ws1",
+      feature_flag_name: "child",
+      environment_id: "e1",
+      body: { trafficAllocation: 50 },
+    });
+
+    const req = firstRequest(mockRequest);
+    expect(req.method).toBe("PUT");
+    expect(req.body).toEqual({ trafficAllocation: 50 });
+  });
+});
+
 describe("fme_identity create", () => {
   let registry: Registry;
 
