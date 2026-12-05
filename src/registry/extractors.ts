@@ -2109,18 +2109,27 @@ const FILE_CONTENT_LIST_MAX_SIZE = 100;
 
 function fileContentListWindow(input?: Record<string, unknown>): { page: number; size: number } {
   const requestedSize = input?.size;
-  let size = FILE_CONTENT_LIST_DEFAULT_SIZE;
-  if (typeof requestedSize === "number" && Number.isFinite(requestedSize)) {
-    size = Math.trunc(requestedSize);
-    if (size < 1) size = 1;
-    else if (size > FILE_CONTENT_LIST_MAX_SIZE) size = FILE_CONTENT_LIST_MAX_SIZE;
+  if (
+    requestedSize !== undefined &&
+    (typeof requestedSize !== "number" || !Number.isInteger(requestedSize) || requestedSize < 1 || requestedSize > FILE_CONTENT_LIST_MAX_SIZE)
+  ) {
+    throw new Error(
+      `file_content list size must be an integer from 1 to ${FILE_CONTENT_LIST_MAX_SIZE}. Received ${JSON.stringify(requestedSize)}.`,
+    );
   }
   const requestedPage = input?.page;
-  const page =
-    typeof requestedPage === "number" && Number.isFinite(requestedPage)
-      ? Math.max(0, Math.trunc(requestedPage))
-      : 0;
-  return { page, size };
+  if (
+    requestedPage !== undefined &&
+    (typeof requestedPage !== "number" || !Number.isInteger(requestedPage) || requestedPage < 0)
+  ) {
+    throw new Error(
+      `file_content list page must be an integer >= 0. Received ${JSON.stringify(requestedPage)}.`,
+    );
+  }
+  return {
+    page: requestedPage === undefined ? 0 : requestedPage,
+    size: requestedSize === undefined ? FILE_CONTENT_LIST_DEFAULT_SIZE : requestedSize,
+  };
 }
 
 /** Directory prefix: `src` matches `src` and `src/index.ts`, not `src-old`. */
@@ -2153,10 +2162,16 @@ function fileContentListNextHint(
   }
   const search = typeof input?.search_term === "string" ? input.search_term.trim() : "";
   const searchArg = search ? ` search_term=${JSON.stringify(search)}` : "";
+  const scopeArg = (name: string, value: unknown) =>
+    typeof value === "string" && value ? ` ${name}=${JSON.stringify(value)}` : "";
+  const scopeArgs =
+    scopeArg("resource_scope", input?.resource_scope) +
+    scopeArg("org_id", input?.org_id) +
+    scopeArg("project_id", input?.project_id);
   return (
-    `More paths remain. Next page: harness_list resource_type="file_content" page=${page + 1} size=${size}` +
+    `More paths remain. Next page: harness_list resource_type="file_content"${scopeArgs} page=${page + 1} size=${size}` +
     `${searchArg} params=${JSON.stringify(params)} filters=${JSON.stringify(filters)}. ` +
-    "Keep size, search_term, and filters unchanged."
+    "Keep size, search_term, filters, resource_scope, org_id, and project_id unchanged."
   );
 }
 
