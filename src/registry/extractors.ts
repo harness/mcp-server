@@ -2098,9 +2098,74 @@ export const fileContentGetExtract = (raw: unknown): unknown => {
 };
 
 /**
+ * Code's `GET /repos/{repo}/paths` has no page or limit — it returns the whole
+ * tree. harness_list still advertises `size` 1–100 (default 20). Slice here so
+ * that bound is the response the agent sees. `total` stays the filtered count
+ * so a later page can be requested. The raw `files` / `directories` arrays are
+ * not copied onto the result; they duplicate `items` and would ignore `size`.
+ */
+const FILE_CONTENT_LIST_DEFAULT_SIZE = 20;
+const FILE_CONTENT_LIST_MAX_SIZE = 100;
+
+function fileContentListWindow(input?: Record<string, unknown>): { page: number; size: number } {
+  const requestedSize = input?.size;
+  let size = FILE_CONTENT_LIST_DEFAULT_SIZE;
+  if (typeof requestedSize === "number" && Number.isFinite(requestedSize)) {
+    size = Math.trunc(requestedSize);
+    if (size < 1) size = 1;
+    else if (size > FILE_CONTENT_LIST_MAX_SIZE) size = FILE_CONTENT_LIST_MAX_SIZE;
+  }
+  const requestedPage = input?.page;
+  const page =
+    typeof requestedPage === "number" && Number.isFinite(requestedPage)
+      ? Math.max(0, Math.trunc(requestedPage))
+      : 0;
+  return { page, size };
+}
+
+/** Directory prefix: `src` matches `src` and `src/index.ts`, not `src-old`. */
+function fileContentPathPrefix(input?: Record<string, unknown>): string {
+  const raw = input?.path;
+  if (typeof raw !== "string") return "";
+  const normalized = raw.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return normalized === "." ? "" : normalized;
+}
+
+function fileContentPathMatches(path: string, prefix: string, term: string): boolean {
+  if (prefix && path !== prefix && !path.startsWith(`${prefix}/`)) return false;
+  if (term && !path.toLowerCase().includes(term)) return false;
+  return true;
+}
+
+function fileContentListNextHint(
+  input: Record<string, unknown> | undefined,
+  page: number,
+  size: number,
+): string {
+  const params: Record<string, unknown> = {};
+  if (typeof input?.repo_id === "string" && input.repo_id) params.repo_id = input.repo_id;
+  const filters: Record<string, unknown> = {};
+  if (typeof input?.git_ref === "string" && input.git_ref) filters.git_ref = input.git_ref;
+  const prefix = fileContentPathPrefix(input);
+  if (prefix) filters.path = prefix;
+  if (input?.include_directories === true || input?.include_directories === "true") {
+    filters.include_directories = true;
+  }
+  const search = typeof input?.search_term === "string" ? input.search_term.trim() : "";
+  const searchArg = search ? ` search_term=${JSON.stringify(search)}` : "";
+  return (
+    `More paths remain. Next page: harness_list resource_type="file_content" page=${page + 1} size=${size}` +
+    `${searchArg} params=${JSON.stringify(params)} filters=${JSON.stringify(filters)}. ` +
+    "Keep size, search_term, and filters unchanged."
+  );
+}
+
+/**
  * File-path listings return `{ files, directories }`. Normalize to
- * `{ items: [{ path, filePath, type, git_ref? }], total }` so harness_list
- * compact/search work and deep-link `{filePath}` / `{git_ref}` placeholders resolve.
+ * `{ items: [{ path, filePath, type, git_ref? }], total, page, size }` so
+ * harness_list compact/search work and deep-link `{filePath}` / `{git_ref}`
+ * placeholders resolve. `page` and `size` are applied after `path` and
+ * `search_term`.
  */
 export function fileContentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
@@ -2111,6 +2176,8 @@ export function fileContentListExtract(raw: unknown, input?: Record<string, unkn
     ? raw.directories.filter((value): value is string => typeof value === "string")
     : [];
   const gitRef = typeof input?.git_ref === "string" && input.git_ref ? input.git_ref : undefined;
+  const prefix = fileContentPathPrefix(input);
+  const term = typeof input?.search_term === "string" ? input.search_term.trim().toLowerCase() : "";
   const toItem = (path: string, type: "file" | "directory") => ({
     path,
     filePath: path,
@@ -2120,8 +2187,18 @@ export function fileContentListExtract(raw: unknown, input?: Record<string, unkn
   const items = [
     ...files.map((path) => toItem(path, "file")),
     ...directories.map((path) => toItem(path, "directory")),
-  ];
-  return { items, total: items.length, files, directories };
+  ].filter((item) => fileContentPathMatches(item.path, prefix, term));
+  const { page, size } = fileContentListWindow(input);
+  const start = page * size;
+  const pageItems = items.slice(start, start + size);
+  const hasMore = start + pageItems.length < items.length;
+  return {
+    items: pageItems,
+    total: items.length,
+    page,
+    size,
+    ...(hasMore ? { _truncated: true, _nextPageHint: fileContentListNextHint(input, page, size) } : {}),
+  };
 }
 
 // ── Release Management (RMG) ──────────────────────────────────────────────
