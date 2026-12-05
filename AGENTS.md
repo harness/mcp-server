@@ -36,7 +36,7 @@ src/
 │   └── toolsets/       # 50 declarative toolset definition files (pure data — add new resources here)
 ├── tools/              # 11 consolidated tool handlers
 ├── apps/               # MCP Apps UI views (pipeline execution card, KG dashboard)
-├── prompts/            # 35 prompt templates (one per workflow)
+├── prompts/            # 36 prompt templates (one per workflow)
 ├── resources/          # MCP resources (pipeline YAML, execution summary)
 ├── client/
 │   └── harness-client.ts  # HTTP client — auth, retry, pagination
