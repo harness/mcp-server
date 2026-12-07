@@ -46,6 +46,7 @@ import { buildHttpHealthResponse } from "./utils/http-health.js";
 import { beginSessionRequest, endSessionRequest, isSessionExpired, type HttpSessionActivity } from "./utils/http-sessions.js";
 import { createHarnessHttpExpressApp } from "./utils/http-app.js";
 import { MCP_APPS_EXTENSION_ID, mcpAppsEnabled } from "./apps/mcp-apps.js";
+import { attachHarnessSkills } from "./skills/index.js";
 
 
 const log = createLogger("main");
@@ -183,6 +184,7 @@ export function createHarnessServer(
   registerAllTools(server, registry, client, config, undefined, searchManager);
   registerAllResources(server, registry, client, config);
   registerAllPrompts(server);
+  attachHarnessSkills(server, registry, config);
 
   return { server, auditManager, searchManager };
 }
