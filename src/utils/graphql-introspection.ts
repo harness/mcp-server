@@ -7,8 +7,8 @@
  */
 
 /**
- * Trimmed introspection query: names, descriptions, types and defaults only. TypeRef depth 4 covers `[X!]!`.
- * Fields counted toward the backend complexity limit stay far below it (~120).
+ * Trimmed introspection query: names, descriptions, types, defaults and union/interface members only. TypeRef depth 4
+ * covers `[X!]!`. Fields counted toward the backend complexity limit stay far below it (~125).
  */
 export const INTROSPECTION_QUERY = `query CcmSchemaIntrospection {
   __schema {
@@ -26,6 +26,7 @@ export const INTROSPECTION_QUERY = `query CcmSchemaIntrospection {
       }
       inputFields { name description defaultValue type { ...TypeRef } }
       enumValues(includeDeprecated: true) { name description }
+      possibleTypes { name }
     }
   }
 }
@@ -53,6 +54,10 @@ export interface SchemaField {
   type: string;
   args: SchemaArg[];
   deprecated?: boolean;
+  /** Input fields only: a non-null type without a default must be supplied. */
+  required?: boolean;
+  /** Input fields only: the schema default, which is why a `T!` field can still be omitted. */
+  defaultValue?: string;
 }
 
 export interface SchemaEnumValue {
@@ -68,6 +73,8 @@ export interface SchemaType {
   description?: string;
   fields: SchemaField[];
   enumValues: SchemaEnumValue[];
+  /** Concrete members of a union or implementers of an interface. */
+  possibleTypes: string[];
 }
 
 export interface SchemaModel {
@@ -103,6 +110,7 @@ interface RawType {
   fields?: RawField[] | null;
   inputFields?: RawInputValue[] | null;
   enumValues?: Array<{ name: string; description?: string | null }> | null;
+  possibleTypes?: Array<{ name?: string | null }> | null;
 }
 
 export class IntrospectionError extends Error {
@@ -134,7 +142,9 @@ function toArg(v: RawInputValue): SchemaArg {
 /** Normalise a raw introspection response (`{ data: { __schema } }` or the bare `__schema`). */
 export function parseIntrospection(raw: unknown): SchemaModel {
   const root = raw as { data?: { __schema?: unknown }; errors?: Array<{ message?: string }>; __schema?: unknown };
-  if (root?.errors?.length && !root.data) {
+  // Any error fails the load, even with `data` present: a partial result (e.g. one failed `fields` selection) would
+  // otherwise be cached as a complete schema with silently empty types.
+  if (root?.errors?.length) {
     throw new IntrospectionError(`GraphQL introspection failed: ${root.errors.map((e) => e.message).join("; ")}`);
   }
   const schema = (root?.data?.__schema ?? root?.__schema) as
@@ -163,7 +173,9 @@ export function parseIntrospection(raw: unknown): SchemaModel {
         name: a.name,
         type: a.type,
         args: [],
+        required: a.required,
         ...(a.description ? { description: a.description } : {}),
+        ...(a.defaultValue !== undefined ? { defaultValue: a.defaultValue } : {}),
       });
     }
     types.set(t.name, {
@@ -174,6 +186,7 @@ export function parseIntrospection(raw: unknown): SchemaModel {
         name: e.name,
         ...(e.description ? { description: e.description } : {}),
       })),
+      possibleTypes: (t.possibleTypes ?? []).flatMap((p) => (p?.name ? [p.name] : [])),
       ...(t.description ? { description: t.description } : {}),
     });
   }
@@ -223,10 +236,27 @@ function redirectFor(name: string): { resource: string; note: string } | undefin
   return hit ? { resource: hit.resource, note: hit.note } : undefined;
 }
 
+/**
+ * Cap on names echoed back for entries cut by {@link MAX_VIEW_ITEMS}. Names are cheap; every one still resolves on its
+ * own (`path=<query>` or `path=<Type>.<member>`), so nothing the cap hides is unreachable.
+ */
+export const MAX_OMITTED_NAMES = 300;
+
+function omitted(names: string[]): { names: string[]; unlisted?: number } {
+  return {
+    names: names.slice(0, MAX_OMITTED_NAMES),
+    ...(names.length > MAX_OMITTED_NAMES ? { unlisted: names.length - MAX_OMITTED_NAMES } : {}),
+  };
+}
+
 export interface ListView {
   total: number;
   queries: Array<{ name: string; description?: string; args: string[]; returns: string }>;
   truncated?: boolean;
+  /** Names of the queries cut by the cap; each resolves with `path=<name>`. */
+  more_queries?: string[];
+  /** Queries beyond `more_queries`, only when the schema is far larger than expected. */
+  more_queries_unlisted?: number;
   /** Topics that are not in CCM GraphQL, with the resource that serves them. */
   not_in_graphql: Array<{ resource: string; note: string }>;
   hint: string;
@@ -247,36 +277,84 @@ export function listQueries(model: SchemaModel): ListView {
     not_in_graphql: REDIRECTS.map((r) => ({ resource: r.resource, note: r.note })),
     hint: 'Pass path=<query name> for typed arguments and return fields, then path=<type name> to expand an argument or return type. Args marked ! are required. Queries whose description starts with "WRITE:" change data.',
   };
-  if (all.length > shown.length) view.truncated = true;
+  if (all.length > shown.length) {
+    const rest = omitted(all.slice(shown.length).map((f) => f.name));
+    view.truncated = true;
+    view.more_queries = rest.names;
+    if (rest.unlisted) view.more_queries_unlisted = rest.unlisted;
+    view.hint += " more_queries names the queries not shown; pass path=<name> for any of them.";
+  }
   return view;
 }
 
+export interface ArgView {
+  name: string;
+  type: string;
+  required: boolean;
+  defaultValue?: string;
+}
+
+export interface FieldView {
+  name: string;
+  type: string;
+  description?: string;
+  /** Input fields only: must be supplied (non-null with no default). */
+  required?: boolean;
+  defaultValue?: string;
+  /** Output fields only: arguments the field takes. A required one must be passed when selecting the field. */
+  args?: ArgView[];
+  deprecated?: boolean;
+}
+
 export interface TypeView {
-  kind: "query" | "type";
+  kind: "query" | "type" | "field";
   name: string;
   typeKind?: SchemaTypeKind;
   description?: string;
   returns?: string;
   args?: SchemaArg[];
-  fields?: Array<{ name: string; type: string; description?: string; required?: boolean; deprecated?: boolean }>;
+  fields?: FieldView[];
   values?: SchemaEnumValue[];
+  /** Union members or interface implementers; select them with inline fragments (`... on Member { }`). */
+  possibleTypes?: string[];
   truncated?: boolean;
+  /** Names cut by the cap; each resolves with `path=<Type>.<name>`. */
+  omitted_fields?: string[];
+  omitted_values?: string[];
+  /** Entries beyond the omitted lists, only for very large types. */
+  omitted_unlisted?: number;
+  deprecated?: boolean;
+  required?: boolean;
+  defaultValue?: string;
   next: string[];
 }
 
-function fieldView(f: SchemaField, isInput: boolean): NonNullable<TypeView["fields"]>[number] {
+function argView(a: SchemaArg): ArgView {
+  return {
+    name: a.name,
+    type: a.type,
+    required: a.required,
+    ...(a.defaultValue !== undefined ? { defaultValue: a.defaultValue } : {}),
+  };
+}
+
+function fieldView(f: SchemaField, isInput: boolean): FieldView {
   return {
     name: f.name,
     type: f.type,
     ...(clip(f.description) ? { description: clip(f.description) } : {}),
-    ...(isInput && f.type.endsWith("!") ? { required: true } : {}),
+    ...(isInput && f.required ? { required: true } : {}),
+    ...(f.defaultValue !== undefined ? { defaultValue: f.defaultValue } : {}),
+    ...(f.args.length ? { args: f.args.map(argView) } : {}),
     ...(f.deprecated ? { deprecated: true } : {}),
   };
 }
 
-function customTypeNames(model: SchemaModel, typeTexts: string[]): string[] {
+/** Type names worth expanding next: those of the given fields, their arguments, and any extra type texts. */
+function nextTypes(model: SchemaModel, fields: SchemaField[], extra: string[] = []): string[] {
   const out = new Set<string>();
-  for (const t of typeTexts) {
+  const texts = [...extra, ...fields.flatMap((f) => [f.type, ...f.args.map((a) => a.type)])];
+  for (const t of texts) {
     const n = namedType(t);
     const def = model.types.get(n);
     if (def && def.kind !== "SCALAR") out.add(n);
@@ -284,8 +362,57 @@ function customTypeNames(model: SchemaModel, typeTexts: string[]): string[] {
   return [...out];
 }
 
+function fieldList(
+  fields: SchemaField[],
+  isInput: boolean,
+): { shown: SchemaField[]; view: Pick<TypeView, "fields" | "truncated" | "omitted_fields" | "omitted_unlisted"> } {
+  const shown = fields.slice(0, MAX_VIEW_ITEMS);
+  const view: Pick<TypeView, "fields" | "truncated" | "omitted_fields" | "omitted_unlisted"> = {};
+  if (shown.length) view.fields = shown.map((f) => fieldView(f, isInput));
+  if (fields.length > shown.length) {
+    const rest = omitted(fields.slice(shown.length).map((f) => f.name));
+    view.truncated = true;
+    view.omitted_fields = rest.names;
+    if (rest.unlisted) view.omitted_unlisted = rest.unlisted;
+  }
+  return { shown, view };
+}
+
+/** One member of a type: `Type.field` (output or input field) or `Enum.VALUE`. */
+function getMember(model: SchemaModel, type: SchemaType, member: string): TypeView | undefined {
+  const field = type.fields.find((f) => f.name === member);
+  if (field) {
+    const isInput = type.kind === "INPUT_OBJECT";
+    return {
+      kind: "field",
+      name: `${type.name}.${field.name}`,
+      typeKind: type.kind,
+      returns: field.type,
+      ...(clip(field.description) ? { description: clip(field.description) } : {}),
+      ...(field.args.length
+        ? { args: field.args.map((a) => ({ ...a, ...(clip(a.description) ? { description: clip(a.description) } : {}) })) }
+        : {}),
+      ...(isInput && field.required ? { required: true } : {}),
+      ...(field.defaultValue !== undefined ? { defaultValue: field.defaultValue } : {}),
+      ...(field.deprecated ? { deprecated: true } : {}),
+      next: nextTypes(model, [field]),
+    };
+  }
+  const value = type.enumValues.find((v) => v.name === member);
+  if (value) {
+    return {
+      kind: "field",
+      name: `${type.name}.${value.name}`,
+      typeKind: type.kind,
+      ...(clip(value.description) ? { description: clip(value.description) } : {}),
+      next: [],
+    };
+  }
+  return undefined;
+}
+
 /**
- * Resolve a lookup name to a root query (preferred) or a named type, returning a bounded view.
+ * Resolve a lookup name to a root query (preferred), a named type, or a `Type.member`, returning a bounded view.
  * Returns an object with `error` and a redirect/hint when nothing matches.
  */
 export function getSchemaItem(model: SchemaModel, name: string): TypeView | { error: string; hint: string } {
@@ -293,25 +420,32 @@ export function getSchemaItem(model: SchemaModel, name: string): TypeView | { er
   const query = root?.fields.find((f) => f.name === name);
   if (query) {
     const returnType = model.types.get(namedType(query.type));
-    const returnFields = (returnType?.fields ?? []).slice(0, MAX_VIEW_ITEMS);
+    const { shown, view: list } = fieldList(returnType?.fields ?? [], false);
+    const possible = returnType?.possibleTypes ?? [];
     const view: TypeView = {
       kind: "query",
       name: query.name,
       returns: query.type,
       args: query.args.map((a) => ({ ...a, ...(clip(a.description) ? { description: clip(a.description) } : {}) })),
-      fields: returnFields.map((f) => fieldView(f, false)),
+      ...list,
+      ...(possible.length ? { possibleTypes: possible } : {}),
       ...(clip(query.description) ? { description: clip(query.description) } : {}),
-      next: customTypeNames(model, [...query.args.map((a) => a.type), ...returnFields.map((f) => f.type)]),
+      next: [
+        ...new Set([
+          ...nextTypes(model, shown, query.args.map((a) => a.type)),
+          ...possible.filter((p) => model.types.has(p)),
+        ]),
+      ],
     };
-    if ((returnType?.fields.length ?? 0) > returnFields.length) view.truncated = true;
     return view;
   }
 
   const type = model.types.get(name);
   if (type) {
     const isInput = type.kind === "INPUT_OBJECT";
-    const fields = type.fields.slice(0, MAX_VIEW_ITEMS);
-    const values = type.enumValues.slice(0, MAX_VIEW_ITEMS).map((v) => ({
+    const { shown, view: list } = fieldList(type.fields, isInput);
+    const allValues = type.enumValues;
+    const values = allValues.slice(0, MAX_VIEW_ITEMS).map((v) => ({
       name: v.name,
       ...(clip(v.description) ? { description: clip(v.description) } : {}),
     }));
@@ -320,12 +454,33 @@ export function getSchemaItem(model: SchemaModel, name: string): TypeView | { er
       name: type.name,
       typeKind: type.kind,
       ...(clip(type.description) ? { description: clip(type.description) } : {}),
-      ...(fields.length ? { fields: fields.map((f) => fieldView(f, isInput)) } : {}),
+      ...list,
       ...(values.length ? { values } : {}),
-      next: customTypeNames(model, fields.map((f) => f.type)),
+      ...(type.possibleTypes.length ? { possibleTypes: type.possibleTypes } : {}),
+      next: [
+        ...new Set([...nextTypes(model, shown), ...type.possibleTypes.filter((p) => model.types.has(p))]),
+      ],
     };
-    if (type.fields.length > fields.length || type.enumValues.length > values.length) view.truncated = true;
+    if (allValues.length > values.length) {
+      const rest = omitted(allValues.slice(values.length).map((v) => v.name));
+      view.truncated = true;
+      view.omitted_values = rest.names;
+      if (rest.unlisted) view.omitted_unlisted = (view.omitted_unlisted ?? 0) + rest.unlisted;
+    }
     return view;
+  }
+
+  const dot = name.indexOf(".");
+  if (dot > 0) {
+    const owner = model.types.get(name.slice(0, dot));
+    if (owner) {
+      const member = getMember(model, owner, name.slice(dot + 1));
+      if (member) return member;
+      return {
+        error: `Type "${owner.name}" has no field or value "${name.slice(dot + 1)}".`,
+        hint: `Pass path=${owner.name} to list its members.`,
+      };
+    }
   }
 
   const redirect = redirectFor(name);

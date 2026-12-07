@@ -366,7 +366,7 @@ export function registerSchemaTool(
 ): void {
   if (additionalSchemas) {
     for (const key of Object.keys(additionalSchemas)) {
-      if (key in SCHEMAS) {
+      if (key in SCHEMAS || key === GRAPHQL_SCHEMA_RESOURCE_TYPE) {
         throw new Error(`additionalSchemas key '${key}' conflicts with a built-in schema name`);
       }
     }
@@ -398,7 +398,7 @@ export function registerSchemaTool(
         "secret, and infrastructure schemas are fetched live from NG /yaml-schema (pass scope, org_id, project_id). " +
         "release_process and release_activity schemas are fetched live from /gateway/rmg/api/yamlSchema. " +
         (graphqlFetcher
-          ? `${GRAPHQL_SCHEMA_RESOURCE_TYPE} is the CCM GraphQL schema: no path lists queries, path=<query or type name> expands one. `
+          ? `${GRAPHQL_SCHEMA_RESOURCE_TYPE} is the CCM GraphQL schema: no path lists queries, path=<query, type or Type.field> expands one. `
           : "") +
         "Use without path for a summary of fields and available sections. " +
         "Use with path to drill into a specific section. " +

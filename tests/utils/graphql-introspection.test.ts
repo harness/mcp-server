@@ -3,6 +3,7 @@ import {
   INTROSPECTION_QUERY,
   IntrospectionError,
   MAX_DESCRIPTION_CHARS,
+  MAX_OMITTED_NAMES,
   MAX_VIEW_ITEMS,
   getSchemaItem,
   listQueries,
@@ -111,6 +112,40 @@ describe("parseIntrospection", () => {
     expect(grid.type).toBe("PerspectiveData!");
   });
 
+  it("rejects a partial response: errors alongside data are not a complete schema", () => {
+    const partial = { ...fixture(), errors: [{ message: "Cannot resolve fields on QLCEView" }] };
+    expect(() => parseIntrospection(partial)).toThrow(IntrospectionError);
+    expect(() => parseIntrospection(partial)).toThrow(/Cannot resolve fields/);
+  });
+
+  it("keeps input-field defaults and only marks non-null fields without one as required", () => {
+    const m = parseIntrospection(
+      fixture([
+        {
+          kind: "INPUT_OBJECT",
+          name: "PageInput",
+          inputFields: [
+            { name: "limit", defaultValue: "25", type: nonNull(scalar("Int")) },
+            { name: "cursor", type: nonNull(scalar("String")) },
+            { name: "tag", type: scalar("String") },
+          ],
+        },
+      ]),
+    );
+    const byName = Object.fromEntries(m.types.get("PageInput")!.fields.map((f) => [f.name, f]));
+    expect(byName.limit).toMatchObject({ required: false, defaultValue: "25" });
+    expect(byName.cursor).toMatchObject({ required: true });
+    expect(byName.tag).toMatchObject({ required: false });
+  });
+
+  it("records the members of unions and interfaces", () => {
+    const m = parseIntrospection(
+      fixture([{ kind: "UNION", name: "Result", possibleTypes: [{ name: "GridRow" }, { name: "PerspectiveData" }] }]),
+    );
+    expect(m.types.get("Result")!.possibleTypes).toEqual(["GridRow", "PerspectiveData"]);
+    expect(m.types.get("GridRow")!.possibleTypes).toEqual([]);
+  });
+
   it("accepts the bare __schema object", () => {
     const model = parseIntrospection({ __schema: fixture().data.__schema });
     expect(model.types.has("Query")).toBe(true);
@@ -206,5 +241,177 @@ describe("getSchemaItem", () => {
     const plain = getSchemaItem(model, "nope") as { error: string; hint: string };
     expect(plain.hint).toContain("harness_schema");
     expect(plain.hint).toContain("cost_graphql");
+  });
+});
+
+describe("introspection query", () => {
+  it("asks for union and interface members", () => {
+    expect(INTROSPECTION_QUERY).toContain("possibleTypes { name }");
+  });
+});
+
+describe("input fields with defaults", () => {
+  const m = parseIntrospection(
+    fixture([
+      {
+        kind: "INPUT_OBJECT",
+        name: "PageInput",
+        inputFields: [
+          { name: "limit", defaultValue: "25", type: nonNull(scalar("Int")) },
+          { name: "cursor", type: nonNull(scalar("String")) },
+        ],
+      },
+    ]),
+  );
+
+  it("does not tell agents to supply a defaulted non-null field, and shows the default", () => {
+    const view = getSchemaItem(m, "PageInput") as TypeView;
+    const byName = Object.fromEntries(view.fields!.map((f) => [f.name, f]));
+    expect(byName.limit).toEqual({ name: "limit", type: "Int!", defaultValue: "25" });
+    expect(byName.cursor).toEqual({ name: "cursor", type: "String!", required: true });
+  });
+});
+
+describe("arguments on nested fields", () => {
+  const rowTypes = [
+    {
+      kind: "OBJECT",
+      name: "Row",
+      fields: [
+        {
+          name: "cost",
+          args: [
+            { name: "currency", type: nonNull(scalar("String")) },
+            { name: "precision", defaultValue: "2", type: nonNull(scalar("Int")) },
+            { name: "filter", type: input("RowFilter") },
+          ],
+          type: scalar("Float"),
+        },
+        { name: "id", args: [], type: scalar("String") },
+      ],
+    },
+    { kind: "INPUT_OBJECT", name: "RowFilter", inputFields: [{ name: "q", type: scalar("String") }] },
+  ];
+  const m = parseIntrospection(fixture(rowTypes, [{ name: "rows", args: [], type: list(named("Row")) }]));
+
+  it("keeps them on a type's fields, with required flags and defaults", () => {
+    const view = getSchemaItem(m, "Row") as TypeView;
+    const cost = view.fields!.find((f) => f.name === "cost")!;
+    expect(cost.args).toEqual([
+      { name: "currency", type: "String!", required: true },
+      { name: "precision", type: "Int!", required: false, defaultValue: "2" },
+      { name: "filter", type: "RowFilter", required: false },
+    ]);
+    expect(view.fields!.find((f) => f.name === "id")!.args).toBeUndefined();
+    expect(view.next).toEqual(["RowFilter"]);
+  });
+
+  it("keeps them on the return fields of a query, and offers their input types next", () => {
+    const view = getSchemaItem(m, "rows") as TypeView;
+    expect(view.fields!.find((f) => f.name === "cost")!.args!.map((a) => a.name)).toEqual([
+      "currency",
+      "precision",
+      "filter",
+    ]);
+    expect(view.next).toContain("RowFilter");
+  });
+});
+
+describe("unions and interfaces", () => {
+  const m = parseIntrospection(
+    fixture(
+      [
+        { kind: "UNION", name: "Result", possibleTypes: [{ name: "GridRow" }, { name: "PerspectiveData" }] },
+        { kind: "INTERFACE", name: "Node", fields: [{ name: "id", args: [], type: scalar("ID") }], possibleTypes: [{ name: "GridRow" }] },
+      ],
+      [{ name: "search", args: [], type: list({ kind: "UNION", name: "Result" }) }],
+    ),
+  );
+
+  it("lists the members of a union so inline fragments can be built", () => {
+    const view = getSchemaItem(m, "Result") as TypeView;
+    expect(view.typeKind).toBe("UNION");
+    expect(view.possibleTypes).toEqual(["GridRow", "PerspectiveData"]);
+    expect(view.next).toEqual(["GridRow", "PerspectiveData"]);
+  });
+
+  it("shows the implementers of an interface next to its fields", () => {
+    const view = getSchemaItem(m, "Node") as TypeView;
+    expect(view.fields!.map((f) => f.name)).toEqual(["id"]);
+    expect(view.possibleTypes).toEqual(["GridRow"]);
+  });
+
+  it("shows the members when a query returns a union", () => {
+    const view = getSchemaItem(m, "search") as TypeView;
+    expect(view.possibleTypes).toEqual(["GridRow", "PerspectiveData"]);
+    expect(view.next).toEqual(expect.arrayContaining(["GridRow", "PerspectiveData"]));
+  });
+});
+
+describe("capped entries stay reachable", () => {
+  const names = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+
+  it("names the queries cut by the cap, and each resolves by name", () => {
+    const many = names(MAX_VIEW_ITEMS + 5, "q").map((name) => ({ name, args: [], type: scalar("Int") }));
+    const m = parseIntrospection(fixture([], many));
+    const view = listQueries(m);
+    expect(view.more_queries).toEqual(names(MAX_VIEW_ITEMS + 5, "q").slice(MAX_VIEW_ITEMS));
+    expect(view.hint).toContain("more_queries");
+    expect(getSchemaItem(m, view.more_queries![0]!)).toMatchObject({ kind: "query", name: `q${MAX_VIEW_ITEMS}` });
+  });
+
+  it("does not add more_queries when nothing was cut", () => {
+    expect(listQueries(parseIntrospection(fixture())).more_queries).toBeUndefined();
+  });
+
+  it("names the fields cut from a type, and Type.field resolves each", () => {
+    const fields = names(MAX_VIEW_ITEMS + 3, "f").map((name) => ({
+      name,
+      args: [{ name: "n", type: nonNull(scalar("Int")) }],
+      type: scalar("Int"),
+    }));
+    const m = parseIntrospection(fixture([{ kind: "OBJECT", name: "Wide", fields }]));
+    const view = getSchemaItem(m, "Wide") as TypeView;
+    expect(view.omitted_fields).toEqual([`f${MAX_VIEW_ITEMS}`, `f${MAX_VIEW_ITEMS + 1}`, `f${MAX_VIEW_ITEMS + 2}`]);
+
+    const one = getSchemaItem(m, `Wide.f${MAX_VIEW_ITEMS + 2}`) as TypeView;
+    expect(one).toMatchObject({ kind: "field", name: `Wide.f${MAX_VIEW_ITEMS + 2}`, returns: "Int" });
+    expect(one.args!.map((a) => [a.name, a.required])).toEqual([["n", true]]);
+  });
+
+  it("names the enum values cut from an enum, and Enum.VALUE resolves each", () => {
+    const enumValues = names(MAX_VIEW_ITEMS + 2, "V").map((name) => ({ name, description: `d ${name}` }));
+    const m = parseIntrospection(fixture([{ kind: "ENUM", name: "Big", enumValues }]));
+    const view = getSchemaItem(m, "Big") as TypeView;
+    expect(view.values).toHaveLength(MAX_VIEW_ITEMS);
+    expect(view.omitted_values).toEqual([`V${MAX_VIEW_ITEMS}`, `V${MAX_VIEW_ITEMS + 1}`]);
+    expect(getSchemaItem(m, `Big.V${MAX_VIEW_ITEMS + 1}`)).toMatchObject({
+      kind: "field",
+      description: `d V${MAX_VIEW_ITEMS + 1}`,
+    });
+  });
+
+  it("names the fields cut from a query's return type", () => {
+    const fields = names(MAX_VIEW_ITEMS + 1, "c").map((name) => ({ name, args: [], type: scalar("Int") }));
+    const m = parseIntrospection(
+      fixture([{ kind: "OBJECT", name: "Huge", fields }], [{ name: "huge", args: [], type: named("Huge") }]),
+    );
+    const view = getSchemaItem(m, "huge") as TypeView;
+    expect(view.truncated).toBe(true);
+    expect(view.omitted_fields).toEqual([`c${MAX_VIEW_ITEMS}`]);
+  });
+
+  it("bounds the echoed names and says how many are left", () => {
+    const total = MAX_VIEW_ITEMS + MAX_OMITTED_NAMES + 7;
+    const many = names(total, "q").map((name) => ({ name, args: [], type: scalar("Int") }));
+    const view = listQueries(parseIntrospection(fixture([], many)));
+    expect(view.more_queries).toHaveLength(MAX_OMITTED_NAMES);
+    expect(view.more_queries_unlisted).toBe(7);
+  });
+
+  it("reports an unknown member of a known type with a pointer to the type", () => {
+    const miss = getSchemaItem(parseIntrospection(fixture()), "GridRow.nope") as { error: string; hint: string };
+    expect(miss.error).toContain('"GridRow"');
+    expect(miss.hint).toContain("path=GridRow");
   });
 });

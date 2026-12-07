@@ -40,6 +40,8 @@ export function createGraphqlSchemaFetcher(client: HarnessClient, now: () => num
         method: "POST",
         path: GRAPHQL_PATH,
         body: { query: INTROSPECTION_QUERY, operationName: "CcmSchemaIntrospection" },
+        // Introspection is a read-only query sent as POST, so retrying a transient failure is safe.
+        retryPolicy: "safe",
       })
       .then((raw) => {
         const model = parseIntrospection(raw);

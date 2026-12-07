@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import * as z from "zod/v4";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import { Registry } from "../../src/registry/index.js";
@@ -88,6 +89,13 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
   } as Config;
 }
 
+/** Run a value through the input schema the server advertised, as `tools/call` does before the handler runs. */
+function validatesResourceType(server: ReturnType<typeof makeMcpServer>, resourceType: string): boolean {
+  const call = server.registerTool.mock.calls.find((c: unknown[]) => c[0] === "harness_schema");
+  const shape = (call![1] as { inputSchema: z.ZodRawShape }).inputSchema;
+  return z.object(shape).safeParse({ resource_type: resourceType }).success;
+}
+
 function registeredDescription(server: ReturnType<typeof makeMcpServer>): string {
   const call = server.registerTool.mock.calls.find((c: unknown[]) => c[0] === "harness_schema");
   return (call![1] as { description: string }).description;
@@ -125,6 +133,7 @@ describe("harness_schema cost_graphql", () => {
         method: "POST",
         path: "/ccm/api/graphql",
         body: { query: INTROSPECTION_QUERY, operationName: "CcmSchemaIntrospection" },
+        retryPolicy: "safe",
       }),
     );
   });
@@ -172,6 +181,54 @@ describe("harness_schema cost_graphql", () => {
     const result = await fresh.call("harness_schema", { resource_type: "cost_graphql" });
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toContain("introspection disabled");
+  });
+
+  it("does not serve or cache a partial introspection response", async () => {
+    const partial = { ...INTROSPECTION_RESPONSE, errors: [{ message: "Cannot resolve fields on Query" }] };
+    const req = vi.fn().mockResolvedValueOnce(partial).mockResolvedValue(INTROSPECTION_RESPONSE);
+    const fresh = makeMcpServer();
+    registerSchemaTool(fresh, undefined, makeClient(req), undefined);
+
+    const first = await fresh.call("harness_schema", { resource_type: "cost_graphql" });
+    expect(first.isError).toBe(true);
+    expect(first.content[0]!.text).toContain("Cannot resolve fields");
+
+    const second = await fresh.call("harness_schema", { resource_type: "cost_graphql" });
+    expect(second.isError).toBeFalsy();
+    expect(req).toHaveBeenCalledTimes(2);
+  });
+
+  it("resolves Type.field paths", async () => {
+    const out = parse(await server.call("harness_schema", { resource_type: "cost_graphql", path: "GroupByInput.fieldId" }));
+    expect(out).toMatchObject({ kind: "field", name: "GroupByInput.fieldId", returns: "String!", required: true });
+  });
+});
+
+describe("harness_schema cost_graphql through the advertised input schema", () => {
+  it("accepts resource_type=cost_graphql when the ccm toolset is enabled", () => {
+    const server = makeMcpServer();
+    registerSchemaTool(server, new Registry(makeConfig({ HARNESS_TOOLSETS: "ccm" })), makeClient(vi.fn()), undefined);
+    expect(validatesResourceType(server, "cost_graphql")).toBe(true);
+  });
+
+  it("rejects resource_type=cost_graphql when the ccm toolset is disabled", () => {
+    const server = makeMcpServer();
+    registerSchemaTool(server, new Registry(makeConfig({ HARNESS_TOOLSETS: "pipelines" })), makeClient(vi.fn()), undefined);
+    expect(validatesResourceType(server, "cost_graphql")).toBe(false);
+  });
+
+  it("rejects resource_type=cost_graphql without a client", () => {
+    const server = makeMcpServer();
+    registerSchemaTool(server, undefined, undefined, undefined);
+    expect(validatesResourceType(server, "cost_graphql")).toBe(false);
+  });
+
+  it("refuses an additionalSchemas entry that would be shadowed by cost_graphql", () => {
+    expect(() =>
+      registerSchemaTool(makeMcpServer(), undefined, makeClient(vi.fn()), undefined, {
+        cost_graphql: { schema: {} } as never,
+      }),
+    ).toThrow(/conflicts with a built-in schema name/);
   });
 });
 
