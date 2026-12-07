@@ -206,6 +206,8 @@ const RawConfigSchema = z.object({
   HARNESS_SCHEMA_MODE: z.preprocess(emptyStringAsUndefined, z.enum(["full", "compact"]).default("compact")),
   // MCP Apps (interactive views rendered in the chat). off (default): text-only results. auto: advertise ui://harness/app and attach view data only for hosts that declare io.modelcontextprotocol/ui.
   HARNESS_MCP_APPS: z.preprocess(emptyStringAsUndefined, z.enum(["auto", "off"]).default("off")),
+  // MCP Skills (SEP-2640 io.modelcontextprotocol/skills). auto (default): advertise skills/list, skills/get, and skill:// resource reads filtered by active toolsets and read-only mode. Set "off" to disable.
+  HARNESS_MCP_SKILLS: z.preprocess(emptyStringAsUndefined, z.enum(["auto", "off"]).default("auto")),
   HARNESS_SKIP_ELICITATION: booleanFromEnv.default(false),
   HARNESS_AUTO_APPROVE_RISK: z.preprocess(
     emptyStringAsUndefined,

@@ -45,4 +45,13 @@ describe("Coding standards — documentation consistency", () => {
   it("docs/coding-standards.md forbids new harness-*.ts handler files", () => {
     expect(content).toMatch(/Do NOT add new `harness-\*\.ts` handler files/);
   });
+
+  it("establishes Skills/Tasks/Elicitation core invariants (INV-01..INV-10) in docs/coding-standards.md", () => {
+    for (let i = 1; i <= 10; i++) {
+      const id = `INV-${String(i).padStart(2, "0")}`;
+      expect(content, `missing ${id} in docs/coding-standards.md`).toContain(id);
+    }
+    expect(content).toContain("io.modelcontextprotocol/skills");
+    expect(content).toContain("io.modelcontextprotocol/tasks");
+  });
 });
