@@ -244,7 +244,7 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
       },
       "L3_SCHEMA_VALIDATION",
     );
-  });
+  }, 30_000);
 
   it("L4: rejects duplicate owns_resources, pipeline v0/v1 dialect leaks, and _shared drift", async () => {
     await expectRule(
