@@ -92,8 +92,8 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
 /** Run a value through the input schema the server advertised, as `tools/call` does before the handler runs. */
 function validatesResourceType(server: ReturnType<typeof makeMcpServer>, resourceType: string): boolean {
   const call = server.registerTool.mock.calls.find((c: unknown[]) => c[0] === "harness_schema");
-  const shape = (call![1] as { inputSchema: z.ZodRawShape }).inputSchema;
-  return z.object(shape).safeParse({ resource_type: resourceType }).success;
+  const inputSchema = (call![1] as { inputSchema: z.ZodType }).inputSchema;
+  return inputSchema.safeParse({ resource_type: resourceType }).success;
 }
 
 function registeredDescription(server: ReturnType<typeof makeMcpServer>): string {
