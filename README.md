@@ -2,7 +2,7 @@
 
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fharness%2Fmcp-server.svg)](https://mcptoplist.com/server/glama%2Fharness%2Fmcp-server)
 
-An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 274 resource types.
+An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 276 resource types.
 
 ## Why Use This MCP Server
 
@@ -10,8 +10,8 @@ Most MCP servers map one tool per API endpoint. For a platform as broad as Harne
 
 This server is built differently:
 
-- **11 tools, 274 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
-- **Full platform coverage.** 44 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
+- **11 tools, 276 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
+- **Full platform coverage.** 45 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
 - **35 prompt templates.** Pre-built prompts for common workflows: build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
 - **Works everywhere.** Stdio transport for local clients (Claude Desktop, Cursor, Devin Desktop), HTTP transport for remote/shared deployments, Docker and Kubernetes ready.
@@ -132,7 +132,10 @@ When running in HTTP mode, the server exposes:
 | `/oauth/token` | `POST` | Return or refresh upstream tokens for the MCP client; never returns HarnessID tokens |
 
 
-The HTTP transport runs in **session-based mode**. A new MCP session is created on `initialize`, the server returns an `mcp-session-id` header, and subsequent requests for that session must include the same header.
+The HTTP transport serves two protocol eras on `POST /mcp`.
+
+- **2025-11-25 and earlier.** Session-based. A new MCP session is created on `initialize`, the server returns an `mcp-session-id` header, and subsequent requests for that session must include the same header. `GET /mcp` streams SSE notifications and `DELETE /mcp` ends the session.
+- **2026-07-28.** Stateless. Each request carries the protocol envelope and `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers. There is no session id. `server/discover` replaces the initialize handshake, and write confirmations use multi-round-trip `input_required` results. Set `HARNESS_MCP_REQUEST_STATE_KEY` (at least 32 bytes, identical on every replica) so a confirmation started on one process can be finished on another.
 
 Operational constraints in HTTP mode:
 
@@ -140,7 +143,7 @@ Operational constraints in HTTP mode:
 - OAuth mode accepts HarnessID access tokens instead of `HARNESS_MCP_AUTH_TOKEN` and can bind to a non-loopback address without the unauthenticated opt-out.
 - OAuth proxy mode accepts an upstream identity-provider token, exchanges it internally for a per-user HarnessID token, and requires the upstream token on every request.
 - Non-loopback single-user and multi-user binds require `HARNESS_MCP_AUTH_TOKEN` by default. To run unauthenticated on a non-loopback interface anyway, set `HARNESS_MCP_ALLOW_UNAUTHENTICATED_HTTP=true` explicitly.
-- `POST /mcp` without `mcp-session-id` must be an `initialize` request.
+- A 2025 `POST /mcp` without `mcp-session-id` must be an `initialize` request. A 2026-07-28 request is recognized by its protocol envelope and does not use a session.
 - `POST /mcp`, `GET /mcp`, and `DELETE /mcp` for existing sessions require the `mcp-session-id` header.
 - `GET /mcp` is used for SSE notifications (progress updates and elicitation prompts).
 - Idle sessions are reaped after `MCP_SESSION_TTL_MS` milliseconds once no request or SSE stream is active (default `1800000`, or 30 minutes).
@@ -642,8 +645,10 @@ The server automatically loads environment variables from a `.env` file in the p
 | `HARNESS_READ_ONLY`         | No       | `false`                     | Block all mutating operations (create, update, delete, execute). Only list and get are allowed. Useful for shared/demo environments                                                                                                                   |
 | `HARNESS_SCHEMA_MODE`       | No       | `compact`                   | `compact` (default) or `full`. Compact replaces the per-tool resource-type enum with a plain string and shortens field copy, cutting the tool list sent to the model by about half (see `docs/schema-budget.md`). Types are discovered via `harness_describe`. Set `full` to inline every resource type. |
 | `HARNESS_MCP_APPS`          | No       | `off`                       | [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) views. `off` (default) keeps text-only results. `auto` serves the `ui://harness/app` resource and adds view data to `harness_get`, `harness_execute`, and `harness_status` results only for hosts that declare the `io.modelcontextprotocol/ui` extension; other clients still get unchanged text results |
+| `HARNESS_MCP_SKILLS`        | No       | `auto`                      | Skills over MCP (`io.modelcontextprotocol/skills`, SEP-2640). `auto` (default) advertises session-filtered domain-router skills on `skills/list`, `skills/get`, `resources/read`, and `resources/directory/read`; `off` disables the extension completely |
 | `HARNESS_AUTO_APPROVE_RISK` | No       | `none`                      | Risk-based auto-approve threshold for autonomous workflows. Operations at or below this risk proceed without confirmation. Values: `none`, `low_write`, `medium_write`, `high_write`, `all`. See [Elicitation](#elicitation)                          |
 | `HARNESS_SKIP_ELICITATION`  | No       | `false`                     | **Deprecated** — use `HARNESS_AUTO_APPROVE_RISK=all` instead. Kept for backward compatibility                                                                                                                                                         |
+| `HARNESS_MCP_REQUEST_STATE_KEY` | No   | random per process          | HMAC key (at least 32 bytes) for 2026-07-28 write-confirmation state. Set the same value on every replica so a confirmation can finish on a different process                                                                                       |
 | `HARNESS_ALLOW_HTTP`        | No       | `false`                     | Allow non-HTTPS `HARNESS_BASE_URL`. By default, the server enforces HTTPS for security. Set to `true` only for local development against a non-TLS Harness instance                                                                                   |
 | `HARNESS_PIPELINE_VERSION`  | No       | `0`                         | **(Alpha)** Pipeline YAML version. `0` loads the `pipeline` resource type and excludes `pipeline_v1`; `1` loads `pipeline_v1` and excludes `pipeline`. HTTP sessions can override this at initialize time with `x-harness-pipeline-version: 0` or `1` |
 | `HARNESS_MCP_ALLOWED_HOSTS` | No       | --                          | Comma-separated hostnames allowed by HTTP transport Host-header validation. `mcp.harness.io` is allowed by default for localhost binds; add proxy/custom domains here                                                                                 |
@@ -1312,7 +1317,7 @@ Harness pipelines can be stored in three ways:
 
 ## Resource Types
 
-274 resource types organized across 44 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
+276 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
 
 ### Platform
 
@@ -1608,17 +1613,17 @@ Use `harness_execute(resource_type="pr_comment", action="resolve", ...)` to reso
 
 The opt-in `aicr` toolset (`HARNESS_TOOLSETS=+aicr`) reads results from the AI Code Review service for Harness Code pull requests. It needs the service to be reachable on your Harness environment. Pass `org_id` and `project_id` to work in a project, or neither for the account. Name a repository with `repo_id` (plus `org_id`/`project_id`) or with `repo_path` (`<account>/<org>/<project>/<repo>`).
 
-Start with `harness_list resource_type=aicr_review` to see the pull requests that have been reviewed, newest first. Pass an item's `repo_path` and its `number` (as `pr_number`) to `harness_get resource_type=aicr_review` for the review, then use `aicr_finding` for its findings and `aicr_run` for past runs. `aicr_repository` lists the repositories where review is enabled; `aicr_gate`, `aicr_rule`, `aicr_convention` and `aicr_setting` hold the merge gates, team rules, coding conventions and settings.
+Start with `harness_list resource_type=aicr_review` to see the pull requests that have been reviewed, newest first. Pass an item's `repo_path` and its `number` (as `pr_number`) to `harness_get resource_type=aicr_review` for the review, then use `aicr_finding` for its findings and `aicr_run` for past runs. `aicr_repository` lists the repositories that have an AI Code Review config (a disabled one is still listed; the list does not show whether review is on); `aicr_gate`, `aicr_rule`, `aicr_convention` and `aicr_setting` hold the merge gates, team rules, coding conventions and settings.
 
 Actions go through `harness_execute`:
 
 - `aicr_review`: `request_review` starts a review of a pull request, and `review_status` checks how it is going.
 - `aicr_finding`: `dismiss` and `undo_dismiss`.
-- `aicr_repository`: `enable` and `disable`.
+- `aicr_repository`: `enable` and `disable`. `disable` turns off the repository's AI review setting like the Harness UI: it removes the PR triggers and keeps the config, gates, rules, overrides, conventions and past reviews.
 - `aicr_gate` and `aicr_setting`: `set`.
 - `aicr_rule`: `override` turns an inherited rule that is marked overridable off or on for one repository. Rules and conventions are created and updated with `harness_create` and `harness_update`; `harness_delete` archives them instead of erasing them.
 
-Every write asks for approval first, and the prompt says what will change and where. Enabling review, setting gates or settings, and starting a review are high risk; disabling review is destructive. The service ignores some settings for now, and the review's grade, score and per-issue gate results are not exposed yet; the `set` fields and resource descriptions say which.
+Every write asks for approval first, and the prompt says what will change and where. Enabling or disabling review, setting gates or settings, and starting a review are high risk. The service ignores some settings for now. A review's `verdict` and each `aicr_review` list item have its grade, but the score and per-issue gate results are not exposed yet; the `set` fields and resource descriptions say which.
 
 ### Release Management
 
@@ -1741,7 +1746,7 @@ Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id=
 | `fme_rollout_status`                | x    |     |        |        |        |                                           |
 | `fme_rule_based_segment`            | x    | x   | x      |        | x      |                                           |
 | `fme_rule_based_segment_definition` | x    |     |        | x      |        | `enable`, `disable`, `change_request`     |
-| `fme_traffic_type`                  | x    |     |        |        |        |                                           |
+| `fme_traffic_type`                  | x    |     | x      |        | x      |                                           |
 | `fme_identity`                      |      |     | x      | x      |        |                                           |
 | `fme_standard_segment`              | x    | x   |        |        |        |                                           |
 | `fme_segment_keys`                  | x    |     |        | x      |        |                                           |
@@ -1752,7 +1757,7 @@ Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id=
 | `fme_experiment`                    | x    | x   | x      | x      | x      |                                           |
 | `fme_experiment_settings`           |      | x   |        | x      | x      |                                           |
 | `fme_experiment_alerting`           |      | x   |        | x      |        |                                           |
-| `fme_experiment_result`             | x    |     |        |        |        |                                           |
+| `fme_experiment_result`             | x    |     |        |        |        | `summary`                                 |
 
 
 **FME (Split.io) resources** — `fme_`* resources support **dual-mode scoping**: legacy calls pass `workspace_id` and hit the Split.io API (`api.split.io`); newer calls pass `org_id`+`project_id` together and hit Harness-native endpoints (standard `HARNESS_API_KEY`/`HARNESS_BASE_URL`, same auth as every other `harness_*` resource) instead. Passing both `workspace_id` and `org_id`/`project_id` on the same call, or mixing `org_id` with `project_id` alone, is an error — pick one mode per call. Every operation below is available in legacy mode, unchanged, unless the resource is marked Harness-native only. Harness-native mode coverage is currently narrower:
@@ -1765,7 +1770,7 @@ Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id=
 
 - **`fme_rule_based_segment`** — (Deprecated — see `fme_segment`.) Harness-native mode is rejected on every operation (`list`/`get`/`create`/`delete`) — use `fme_segment` instead; this resource supports only the legacy `workspace_id` contract.
 - **`fme_rule_based_segment_definition`** — (Deprecated — see `fme_segment_definition`.) Harness-native mode is rejected on every operation/action (`list`/`update`/`enable`/`disable`/`change_request`) — use `fme_segment_definition` instead (no `enable`/`disable`/`change_request` equivalent there); this resource supports only the legacy `workspace_id`/`environment_id` contract.
-- **`fme_traffic_type`** — dual-mode `list`. Pass `org_id`+`project_id` (preferred) or the deprecated `workspace_id`. Native pagination uses `offset`/`limit` (max 100; `harness_list` `size` maps to `limit`); results are promoted to `items`/`total`. Each item has `id` and `name` (no `displayAttributeId`).
+- **`fme_traffic_type`** — dual-mode `list`. Pass `org_id`+`project_id` (preferred) or the deprecated `workspace_id`. Native pagination uses `offset`/`limit` (max 100; `harness_list` `size` maps to `limit`); results are promoted to `items`/`total`. Each item has `id` and `name` (no `displayAttributeId`). `create`/`delete` require `org_id`+`project_id` (`/fme/api/v4/traffic-types`): create takes `name` (max 50, `^[a-z][a-z0-9\-_]*$`) and returns 400 for invalid/reserved names or a full project (10 by default), 402 when the account plan enforces the limit, 409 for a duplicate; delete returns 404 for unknown IDs and 409 `hasDependents` while flags, segments, large segments, rule-based segments, or metrics use it.
 - **`fme_identity`** — `create`/`update` are not yet implemented if `org_id`+`project_id` are passed together; otherwise proceeds as a normal legacy call.
 - **`fme_standard_segment`** — deprecated. Legacy `workspace_id` still hits Split v2. Harness-native is rejected — use `fme_segment`.
 - **`fme_segment_keys`** — `list`/`update` remain legacy (`workspace_id` / `environment_id`+`segment_name`). Harness-native (`org_id`+`project_id`) is rejected — use `fme_segment_definition` execute `list_keys`/`add_keys`/`remove_keys`.
@@ -1776,7 +1781,7 @@ Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id=
 - **`fme_experiment`** — Harness-native only (no legacy `workspace_id` support). CRUD wired to `/fme/api/v4/experiments`. `list` requires `parent_type` (`FEATURE_FLAG`, `AI_CONFIG`; `CONFIG` returns 404) and defaults to `ACTIVE` experiments unless `status` is passed. `create` requires `environment_id` (query param) plus `parent`/`name`/`startAt`/`endAt`/`baselineTreatment`/`comparisonTreatments` in the body; the parent must exist in that environment. `update` is JSON Merge Patch; `parent` and `environment` cannot be changed. `delete` is a permanent hard delete — classified `destructive`. Optional `owners` on create/update: each entry is `{type: "USER", id or email}` or `{type: "GROUP", identifier}`. Optional `rule` (targeting-rule label results are scoped to; create defaults to `"default"` when omitted, update `null` clears it) and `tags` (`[{name}]`; update replaces the list, `null`/`[]` clears) on create/update. `list` accepts a `tags` array filter (experiments with any of the tag names); items include `tags` and `rule`.
 - **`fme_experiment_settings`** — Statistical & monitoring settings for a single experiment (test type, significance threshold, multiple comparison correction, minimum sample size, review period, variance reduction). `get`/`update`/`delete` only — 1:1 with the experiment, no `list`. `get` always returns applied settings (own override or organization defaults) and never 404s except when the experiment itself doesn't exist. `update` is JSON Merge Patch and implicitly creates the experiment-level override. `delete` reverts to organization defaults (idempotent) — classified `destructive` even though it's non-permanent.
 - **`fme_experiment_alerting`** — Whether a single experiment is subscribed to significance-regression alerting. `get`/`update` only. `get` returns `{id, isEnabled}` and reports `isEnabled: false` when no alert policy exists; it only 404s when the experiment itself doesn't exist. `update` is JSON Merge Patch with a required `isEnabled` boolean.
-- **`fme_experiment_result`** — Evaluated per-metric results for an experiment's latest calculation run. `list` only (no `get` — results have no identifier of their own). One row per (metric, comparison treatment) pair across all metric categories. Optional filters: `metric_ids`, `comparisons`. Reflects only the latest run — no historical access.
+- **`fme_experiment_result`** — Evaluated per-metric results for an experiment's latest calculation run. `list` only (no `get` — results have no identifier of their own). One row per (metric, comparison treatment) pair across all metric categories. Optional filters: `metric_ids`, `comparisons`. Reflects only the latest run — no historical access. Execute `summary` (`experiment_id`) returns the overall summary: `sampleCounts` (per-treatment `count` and `srmState`; `srmState` is `null` for the baseline) and `calculatedAt`; a never-calculated experiment returns zero counts with `INSUFFICIENT_DATA`. Use it to check sample-ratio mismatch.
 
 In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARNESS_FME_API_KEY`, falling back to a non-placeholder `HARNESS_API_KEY`. `HARNESS_FME_API_KEY` may be a legacy Split admin key or an FME-entitled Harness PAT/SAT, but it is rejected in `multi-user` mode so shared deployments cannot override each session user's credential. Hosted OAuth/service-routing credentials for Harness platform APIs do not authenticate direct Split.io requests. `fme_feature_flag` supports full lifecycle management in legacy mode: create (requires `traffic_type_id`), list, get, update metadata, delete, and kill/restore/reallocate/archive/unarchive execute actions. Use `fme_traffic_type` to discover traffic type IDs, `fme_identity` to create/update identity attributes, and `fme_standard_segment` / `fme_segment_keys` to inspect standard segments and add member keys. `fme_rule_based_segment` provides CRUD for targeting segments, while `fme_rule_based_segment_definition` manages environment-specific segment rules with enable/disable and change request approval flows.
 
@@ -2068,7 +2073,7 @@ Security exemption execute workflow:
 
 ## Toolset Filtering
 
-By default, 44 of 51 toolsets are enabled. Seven toolsets are opt-in and excluded from the defaults:
+By default, 45 of 52 toolsets are enabled. Seven toolsets are opt-in and excluded from the defaults:
 
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
 - **`ansible`** — Harness Ansible (inventories, playbooks, hosts, activity). Opt-in because it is project-scoped and adds concepts many users do not need.
@@ -2131,6 +2136,7 @@ Available toolset names:
 | `repositories`          | repository, branch, commit, file_content, tag, repo_rule, space_rule                                                                                                                                                                                                                            |
 | `registries`            | registry, artifact, artifact_version, artifact_file, quarantine                                                                                                                                                                                                                                 |
 | `registries-firewall`   | artifact_scan, bulk_scan_evaluation, firewall_exception, firewall_exception_version                                                                                                                                                                                                             |
+| `registries-lifecycle`  | lifecycle_rule, lifecycle_execution                                                                                                                                                                                                                                                             |
 | `file_store`            | file_store                                                                                                                                                                                                                                                                                      |
 | `templates`             | template, template_v1                                                                                                                                                                                                                                                                           |
 | `dashboards`            | dashboard, dashboard_data                                                                                                                                                                                                                                                                       |
@@ -2185,8 +2191,8 @@ Available toolset names:
                           |
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
-                | 51 Toolsets (44 default) |
-                |  274 Resource Types|
+                | 52 Toolsets (45 default) |
+                |  276 Resource Types|
                  +--------+---------+
                           |
                  +--------v---------+
@@ -2367,12 +2373,12 @@ tests/
 
 ## Elicitation
 
-The write tools (`harness_create`, `harness_update`, `harness_delete`, `harness_execute`) use [MCP elicitation](https://modelcontextprotocol.io/specification/2025-03-26/server/utilities/elicitation) to prompt the user for confirmation when the action's risk requires it — `medium_write`, `high_write`, and `destructive` operations only. Low-risk creates / updates / reads (e.g. `pipeline.create`, `pipeline.update`, `hql_query.run`) proceed silently with no prompt. When a prompt is surfaced, the user sees what's about to happen and accepts or declines, giving real human-in-the-loop approval for the operations that actually mutate or run things.
+The write tools (`harness_create`, `harness_update`, `harness_delete`, `harness_execute`) confirm with the user when the action's risk requires it — `medium_write`, `high_write`, and `destructive` operations only. Low-risk creates / updates / reads (e.g. `pipeline.create`, `pipeline.update`, `hql_query.run`) proceed silently with no prompt. On the 2026-07-28 protocol the tool returns an `input_required` result and the client retries with the answer. On 2025-era clients the SDK delivers the same decision as an [elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation) prompt. When a prompt is surfaced, the user sees what's about to happen and accepts or declines.
 
 **How it works:**
 
 1. The LLM calls a write tool with `medium_write`+ risk (e.g. `harness_delete`, `harness_execute pipeline.run`). Low-risk creates / updates / reads do not surface a prompt.
-2. The server sends an elicitation request to the client with a summary of the operation and a `confirm` checkbox (default checked).
+2. The server asks the client to confirm, with a summary of the operation and a `confirm` checkbox (default checked). 2026-07-28 clients receive that ask as `input_required`; 2025 clients receive `elicitation/create`.
 3. The user sees the details and clicks **Accept** (with `confirm` checked) or **Decline / Cancel**.
 4. If accepted with `confirm: true`, the operation proceeds. If accepted with `confirm` unchecked, declined, or cancelled, it's blocked and the LLM is told (an explicit decline is **authoritative** and not bypassed by `confirm: true` on the tool call).
 

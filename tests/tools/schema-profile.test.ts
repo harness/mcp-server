@@ -8,7 +8,7 @@ import { registerAllTools } from "../../src/tools/index.js";
 
 // Pinned hash of the full-mode tool schemas (descriptions, input and output schemas as advertised by tools/list). Full mode must stay byte-identical when compact-mode
 // copy changes; update this only for an intentional full-mode contract change.
-const FULL_MODE_SCHEMA_SHA256 = "PLACEHOLDER";
+const FULL_MODE_SCHEMA_SHA256 = "41b77659eb2ba7f37160d8107d29f31993efb2e940200282633e74ed583aa0d4";
 
 // Measured: tool descriptions + input and output schemas in compact mode. Measured 21961 B total, 3585 B largest tool (harness_schema 2984 B; +138 B for the `cost_graphql` copy, was 21823 B / 2846 B); headroom is deliberately small (~2.5%).
 const COMPACT_TOTAL_BUDGET_BYTES = 22500;
@@ -28,6 +28,13 @@ function makeConfig(mode: "full" | "compact"): Config {
   } as Config;
 }
 
+function jsonInputSchema(schema: z.ZodRawShape | z.ZodType): z.ZodType {
+  if (schema && typeof schema === "object" && "~standard" in schema) {
+    return schema as z.ZodType;
+  }
+  return z.object(schema as z.ZodRawShape);
+}
+
 function collectTools(mode: "full" | "compact") {
   const config = makeConfig(mode);
   const tools = new Map<string, { description?: string; schema: unknown; output?: unknown }>();
@@ -35,7 +42,7 @@ function collectTools(mode: "full" | "compact") {
     registerTool: vi.fn((name: string, def: { description?: string; inputSchema: z.ZodRawShape; outputSchema?: z.ZodType }) => {
       tools.set(name, {
         description: def.description,
-        schema: z.toJSONSchema(z.object(def.inputSchema)),
+        schema: z.toJSONSchema(jsonInputSchema(def.inputSchema)),
         output: def.outputSchema ? z.toJSONSchema(def.outputSchema) : undefined,
       });
     }),
