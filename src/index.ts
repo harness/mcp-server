@@ -24,7 +24,7 @@ import { registerAllPrompts } from "./prompts/index.js";
 import { parseArgs, resolvePort, getVersion } from "./utils/cli.js";
 import { configureElicitation, confirmationRequestStateVerifier } from "./utils/elicitation.js";
 import { resolveCorsAllowOrigin, resolveHttpHostValidationOptions } from "./utils/http-hosts.js";
-import { createMcpHttpAuthMiddleware, validateHttpAuthForBindHost } from "./utils/http-auth.js";
+import { createMcpHttpAuthMiddleware, isLoopbackBindHost, validateHttpAuthForBindHost } from "./utils/http-auth.js";
 import {
   refreshOAuthSessionCredential,
   registerOAuthProtectedResourceRoutes,
@@ -414,6 +414,20 @@ async function startHttp(config: Config, port: number): Promise<void> {
   const maxBodySize = config.HARNESS_MAX_BODY_SIZE_MB * 1024 * 1024;
   app.use(json({ limit: maxBodySize }));
 
+  if (
+    !isLoopbackBindHost(host) &&
+    (config.HARNESS_MCP_MODE === "multi-user" ||
+      config.HARNESS_MCP_MODE === "oauth" ||
+      config.HARNESS_MCP_MODE === "oauth-proxy") &&
+    (!config.HARNESS_MCP_REQUEST_STATE_KEY ||
+      Buffer.byteLength(config.HARNESS_MCP_REQUEST_STATE_KEY, "utf8") < 32)
+  ) {
+    log.warn(
+      "HARNESS_MCP_REQUEST_STATE_KEY is unset or shorter than 32 bytes in hosted HTTP mode; set a shared >=32-byte key across all replicas so 2026-07-28 confirmations verify across pods",
+      { mode: config.HARNESS_MCP_MODE },
+    );
+  }
+
   // ---- Session store ----
   const sessions = new Map<string, Session>();
   const sharedAuditManager = createAuditManager(config);
@@ -444,6 +458,7 @@ async function startHttp(config: Config, port: number): Promise<void> {
       accountId: oauth?.accountId ?? sessionConfig.HARNESS_ACCOUNT_ID,
       accessToken: oauth?.accessToken,
       appsecApiKey: sessionConfig.HARNESS_APPSEC_SESSION_API_KEY,
+      identitySubject: oauth?.identitySubject,
     };
   }
 
@@ -452,6 +467,7 @@ async function startHttp(config: Config, port: number): Promise<void> {
       ...session.credentials,
       accountId: session.oauthCredential?.accountId ?? session.credentials.accountId,
       accessToken: session.oauthCredential?.accessToken,
+      identitySubject: session.oauthCredential?.identitySubject ?? session.credentials.identitySubject,
     };
   }
   // In HTTP mode: initialize + index static content using a baseline registry (no account needed)
