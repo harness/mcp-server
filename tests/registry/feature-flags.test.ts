@@ -9,6 +9,7 @@ import { compactItems } from "../../src/utils/compact.js";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import { registerCreateTool } from "../../src/tools/harness-create.js";
 import { registerUpdateTool } from "../../src/tools/harness-update.js";
+import { registerListTool } from "../../src/tools/harness-list.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
@@ -699,6 +700,89 @@ describe("fme_feature_flag_definition", () => {
     ).rejects.toThrow(
       "fme_feature_flag_definition: pass either workspace_id (deprecated) OR org_id+project_id, not both.",
     );
+  });
+});
+
+// §17.9 regression: pins responseExtractor: fmeV4PaginatedListExtract on the list operation.
+// If anyone ever reverts it back to `passthrough`, both tests below fail — the raw `data`
+// envelope (and full, uncompacted definitions, including treatments/rules/defaultRule) would
+// leak through instead of the compacted `{ items, total }` shape.
+describe("fme_feature_flag_definition list response shape", () => {
+  let registry: Registry;
+
+  const fullDefinitionWithPrereqsAndRules = {
+    id: "d1",
+    featureFlag: "child",
+    environment: "prod",
+    trafficType: "user",
+    isKilled: false,
+    defaultTreatment: "off",
+    trafficAllocation: 100,
+    prerequisites: {
+      featureFlags: [{ flagName: "parent_a", acceptedTreatments: ["on"] }],
+    },
+    createdAt: "2026-01-01T00:00:00Z",
+    openInHarness: "https://app.harness.io/x",
+    treatments: [{ name: "on" }, { name: "off" }],
+    rules: [{ condition: {} }],
+    defaultRule: [{ treatment: "off", size: 100 }],
+  };
+
+  beforeEach(() => {
+    registry = new Registry(makeConfig());
+  });
+
+  it("registry.dispatch returns {items, total} with no raw `data` envelope", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: [fullDefinitionWithPrereqsAndRules],
+      limit: 100,
+      offset: 0,
+      totalCount: 1,
+    });
+    const client = makeClient(mockRequest);
+
+    const result = await registry.dispatch(client, "fme_feature_flag_definition", "list", {
+      org_id: "o1",
+      project_id: "p1",
+      feature_flag_name: "child",
+    });
+
+    expect(result).toEqual({ items: [fullDefinitionWithPrereqsAndRules], total: 1 });
+    expect(result).not.toHaveProperty("data");
+  });
+
+  it("harness_list compacts items and strips the raw `data` envelope end-to-end", async () => {
+    const server = makeMcpServer("accept");
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: [fullDefinitionWithPrereqsAndRules],
+      limit: 100,
+      offset: 0,
+      totalCount: 1,
+    });
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_list", {
+      resource_type: "fme_feature_flag_definition",
+      org_id: "o1",
+      project_id: "p1",
+      filters: { feature_flag_name: "child" },
+    });
+
+    expect(result.isError).toBeUndefined();
+    const payload = JSON.parse(resultText(result)) as Record<string, unknown>;
+    expect(payload).not.toHaveProperty("data");
+
+    const items = payload.items as Record<string, unknown>[];
+    expect(items[0]).toMatchObject({
+      prerequisites: fullDefinitionWithPrereqsAndRules.prerequisites,
+      featureFlag: "child",
+      environment: "prod",
+      isKilled: false,
+      openInHarness: "https://app.harness.io/x",
+    });
+    expect(items[0]).not.toHaveProperty("treatments");
+    expect(items[0]).not.toHaveProperty("rules");
+    expect(items[0]).not.toHaveProperty("defaultRule");
   });
 });
 
