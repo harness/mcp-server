@@ -122,6 +122,20 @@ describe("fmeUnprocessableEntityParser.parse", () => {
       detail: "prerequisites.featureFlags[0].flagName: Unknown feature flag 'missing'",
     });
   });
+
+  it("prefixes a generic title with errors[].field when the field isn't already in the text", () => {
+    expect(parse({ detail: "d", errors: [{ field: "defaultRule", title: "Required field missing" }] })?.detail)
+      .toBe("defaultRule: Required field missing");
+  });
+
+  it("falls back to the bare field when there is no title, detail or message", () => {
+    expect(parse({ detail: "d", errors: [{ field: "defaultRule" }] })?.detail).toBe("defaultRule");
+  });
+
+  it("does not double-prefix when the field already starts the title/detail text", () => {
+    expect(parse({ detail: "d", errors: [{ field: "defaultRule", title: "defaultRule is required" }] })?.detail)
+      .toBe("defaultRule is required");
+  });
 });
 
 describe("runErrorParsers", () => {

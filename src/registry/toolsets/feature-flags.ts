@@ -1210,7 +1210,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           routeResolver: (input) => resolveNativeOnlyDefinitionRoute(input, "list", { collection: true }),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           queryParams: { feature_flag_name: "feature_flag_name", offset: "offset", limit: "limit" },
-          responseExtractor: passthrough,
+          responseExtractor: fmeV4PaginatedListExtract,
           description:
             "List feature flag definitions for a flag across environments (org_id+project_id only). Requires feature_flag_name. Pagination uses offset and limit (default 100, max 100). Do not pass environment_id.",
         },

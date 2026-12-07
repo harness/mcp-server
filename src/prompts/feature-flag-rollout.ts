@@ -43,7 +43,7 @@ Steps:
    - Phase 2: Restore in staging, verify treatments
    - Phase 3: Restore in production
    - Phase 4: Full production rollout
-   - If the flag has prerequisites, make sure each parent serves an accepted treatment in that environment before this phase; otherwise this flag serves its default treatment
+   - If the flag has prerequisites, make sure each parent serves an accepted treatment in that environment before this phase; on supported SDKs this flag otherwise serves its default treatment (older SDKs without prerequisite support evaluate targeting directly)
 6. **Safety gates**: Identify metrics or health checks between each phase
 7. **Rollback plan**: Use kill action to immediately turn off the flag if issues arise
 

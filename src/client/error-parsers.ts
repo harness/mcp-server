@@ -68,7 +68,12 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
       } else if (isRecord(entry)) {
         const title = nonEmptyString(entry.title);
         const text = nonEmptyString(entry.detail) ?? nonEmptyString(entry.message);
-        const line = title && text && title !== text ? `${title}: ${text}` : title ?? text;
+        const desc = title && text && title !== text ? `${title}: ${text}` : title ?? text;
+        const field = nonEmptyString(entry.field);
+        const line =
+          field && desc && !desc.toLowerCase().startsWith(field.toLowerCase())
+            ? `${field}: ${desc}`
+            : desc ?? field;
         if (line) lines.push(line);
       }
     }
