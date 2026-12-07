@@ -133,6 +133,8 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (typeof raw.title === "string") slim.title = raw.title;
   if (typeof raw.status === "string") slim.status = raw.status;
   if (raw.severity !== undefined) slim.severity = raw.severity;
+  // template is { shortId, name }; shortId is what create takes as templateShortId
+  if (raw.template !== undefined) slim.template = raw.template;
   if (typeof raw.summary === "string") {
     slim.summary =
       verbose || raw.summary.length <= INCIDENT_LIST_SUMMARY_MAX
