@@ -54,6 +54,8 @@ function projectIncident(raw: Record<string, unknown>, verbose: boolean): Record
   if (typeof raw.projectId === "string") slim.projectId = raw.projectId;
   if (typeof raw.title === "string") slim.title = raw.title;
   if (typeof raw.status === "string") slim.status = raw.status;
+  // template is { shortId, name }; shortId is what create takes as templateShortId
+  if (raw.template !== undefined) slim.template = raw.template;
   // severity is an object { id, label } in the response (not a bare string)
   if (raw.severity !== undefined) slim.severity = raw.severity;
   if (typeof raw.summary === "string") {
