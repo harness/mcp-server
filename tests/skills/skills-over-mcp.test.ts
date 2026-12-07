@@ -1,0 +1,308 @@
+/**
+ * MCP `2026-07-28` conformance tests (`G-wire`) for Skills over MCP
+ * (`io.modelcontextprotocol/skills`, SEP-2640).
+ */
+
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
+  PROTOCOL_VERSION_META_KEY,
+  createMcpHandler,
+} from "@modelcontextprotocol/server";
+import { SKILLS_EXTENSION_ID } from "@modelcontextprotocol/server/ext/skills";
+import { createHarnessServer } from "../../src/index.js";
+import type { Config } from "../../src/config.js";
+import { attachHarnessSkills } from "../../src/skills/index.js";
+import { buildLoadedSkillCatalog } from "../../src/skills/loader.js";
+import { Registry } from "../../src/registry/index.js";
+import { McpServer } from "@modelcontextprotocol/server";
+import { makeConfig } from "../tools/diagnose/helpers.js";
+
+const VERSION = "2026-07-28";
+
+function envelope() {
+  return {
+    [PROTOCOL_VERSION_META_KEY]: VERSION,
+    [CLIENT_INFO_META_KEY]: { name: "skills-conformance", version: "1.0.0" },
+    [CLIENT_CAPABILITIES_META_KEY]: {
+      extensions: { [SKILLS_EXTENSION_ID]: {} },
+    },
+  };
+}
+
+function rpc(id: number, method: string, params: Record<string, unknown> = {}) {
+  return {
+    jsonrpc: "2.0",
+    id,
+    method,
+    params: { ...params, _meta: envelope() },
+  };
+}
+
+function protocolHeaders(method: string, name?: string): Record<string, string> {
+  return {
+    "MCP-Protocol-Version": VERSION,
+    "Mcp-Method": method,
+    ...(name ? { "Mcp-Name": name } : {}),
+  };
+}
+
+function buildHandler(overrides: Partial<Config> = {}) {
+  const config = makeConfig({
+    HARNESS_MCP_REQUEST_STATE_KEY: "conformance-request-state-key-32b",
+    ...overrides,
+  });
+  return createMcpHandler(() => createHarnessServer(config).server, { legacy: "reject" });
+}
+
+async function post(
+  mcp: ReturnType<typeof buildHandler>,
+  body: unknown,
+  headers: Record<string, string>,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await mcp.fetch(
+    new Request("http://127.0.0.1/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    }),
+  );
+  const text = await response.text();
+  const jsonText = text.startsWith("data:")
+    ? text.split("\n").filter((line) => line.startsWith("data:")).at(-1)?.slice(5).trim() ?? "{}"
+    : text;
+  return { status: response.status, body: JSON.parse(jsonText) as Record<string, unknown> };
+}
+
+describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire conformance", () => {
+  it("advertises io.modelcontextprotocol/skills on server/discover and round-trips skills/list -> skills/get -> resources/read with verified SHA-256 digests", async () => {
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines" });
+
+    const discovered = await post(mcp, rpc(1, "server/discover"), protocolHeaders("server/discover"));
+    expect(discovered.status).toBe(200);
+    const discoverResult = discovered.body.result as {
+      capabilities?: { resources?: unknown; extensions?: Record<string, unknown> };
+    };
+    expect(discoverResult.capabilities?.resources).toBeDefined();
+    expect(discoverResult.capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toEqual({
+      directoryRead: true,
+    });
+
+    const listed = await post(mcp, rpc(2, "skills/list"), protocolHeaders("skills/list"));
+    expect(listed.status).toBe(200);
+    const listResult = listed.body.result as {
+      resultType?: string;
+      cacheScope?: string;
+      ttlMs?: number;
+      skills?: Array<{
+        uri: string;
+        frontmatter: { name: string; description: string };
+        resources: Array<{ uri: string; digest: string; size: number }>;
+      }>;
+    };
+    expect(listResult.resultType).toBe("complete");
+    expect(listResult.cacheScope).toBe("private");
+    expect(listResult.ttlMs).toBe(60_000);
+    expect(Array.isArray(listResult.skills)).toBe(true);
+
+    const conventions = listResult.skills?.find((s) => s.frontmatter.name === "harness-platform-conventions");
+    expect(conventions).toBeDefined();
+    expect(conventions!.uri).toBe("skill://harness-platform-conventions/SKILL.md");
+    expect(conventions!.resources.length).toBeGreaterThanOrEqual(3);
+
+    const got = await post(
+      mcp,
+      rpc(3, "skills/get", { uri: conventions!.uri }),
+      protocolHeaders("skills/get"),
+    );
+    expect(got.status).toBe(200);
+    const gotResult = got.body.result as { resultType?: string; skill?: typeof conventions };
+    expect(gotResult.resultType).toBe("complete");
+    expect(gotResult.skill).toEqual(conventions);
+
+    // Verify every file in the manifest via resources/read (exact SHA-256 and byte length)
+    for (const [idx, manifestFile] of conventions!.resources.entries()) {
+      const readRes = await post(
+        mcp,
+        rpc(10 + idx, "resources/read", { uri: manifestFile.uri }),
+        protocolHeaders("resources/read", manifestFile.uri),
+      );
+      expect(readRes.status).toBe(200);
+      const contents = (
+        readRes.body.result as { contents?: Array<{ uri: string; mimeType?: string; text?: string }> }
+      ).contents;
+      expect(contents).toHaveLength(1);
+      const text = contents![0]!.text ?? "";
+      const bytes = Buffer.from(text, "utf8");
+      const sha = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+      expect(bytes.byteLength).toBe(manifestFile.size);
+      expect(sha).toBe(manifestFile.digest);
+    }
+
+    // Skill files must NOT clutter general @ resources/list
+    const resList = await post(mcp, rpc(99, "resources/list"), protocolHeaders("resources/list"));
+    const listedResources = (resList.body.result as { resources?: Array<{ uri: string }> }).resources ?? [];
+    expect(listedResources.some((r) => r.uri.startsWith("skill://"))).toBe(false);
+
+    // resources/directory/read lists skill root and nested references/ directory
+    const rootDir = await post(
+      mcp,
+      rpc(100, "resources/directory/read", { uri: "skill://harness-platform-conventions" }),
+      protocolHeaders("resources/directory/read", "skill://harness-platform-conventions"),
+    );
+    expect(rootDir.status).toBe(200);
+    const rootChildren = (
+      rootDir.body.result as { resources?: Array<{ uri: string; name: string; mimeType?: string }> }
+    ).resources ?? [];
+    expect(rootChildren).toContainEqual(
+      expect.objectContaining({ uri: "skill://harness-platform-conventions/SKILL.md", name: "SKILL.md" }),
+    );
+    expect(rootChildren).toContainEqual({
+      uri: "skill://harness-platform-conventions/references",
+      name: "references",
+      mimeType: "inode/directory",
+    });
+
+    const refsDir = await post(
+      mcp,
+      rpc(101, "resources/directory/read", { uri: "skill://harness-platform-conventions/references" }),
+      protocolHeaders("resources/directory/read", "skill://harness-platform-conventions/references"),
+    );
+    expect(refsDir.status).toBe(200);
+    const refUris = (
+      (refsDir.body.result as { resources?: Array<{ uri: string }> }).resources ?? []
+    ).map((r) => r.uri);
+    expect(refUris).toContain("skill://harness-platform-conventions/references/scope-resolution.md");
+
+    const fileAsDir = await post(
+      mcp,
+      rpc(102, "resources/directory/read", { uri: "skill://harness-platform-conventions/SKILL.md" }),
+      protocolHeaders("resources/directory/read", "skill://harness-platform-conventions/SKILL.md"),
+    );
+    expect((fileAsDir.body.error as { code?: number } | undefined)?.code).toBe(-32602);
+  });
+
+  it("filters skills by active HARNESS_TOOLSETS and rejects skills/get with -32602 when toolset is inactive", async () => {
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "sei" });
+
+    const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
+    const skills = (listed.body.result as { skills?: Array<{ uri: string }> }).skills ?? [];
+    expect(skills.some((s) => s.uri.includes("harness-platform-conventions"))).toBe(false);
+
+    const got = await post(
+      mcp,
+      rpc(2, "skills/get", { uri: "skill://harness-platform-conventions/SKILL.md" }),
+      protocolHeaders("skills/get"),
+    );
+    expect((got.body.error as { code?: number } | undefined)?.code).toBe(-32602);
+  });
+
+  it("omits requires_write skills when HARNESS_READ_ONLY=true", async () => {
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines", HARNESS_READ_ONLY: true });
+
+    const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
+    const skills = (listed.body.result as { skills?: Array<{ uri: string }> }).skills ?? [];
+    expect(skills.some((s) => s.uri.includes("harness-platform-conventions"))).toBe(false);
+  });
+
+  it("disables io.modelcontextprotocol/skills completely when HARNESS_MCP_SKILLS=off", async () => {
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines", HARNESS_MCP_SKILLS: "off" });
+
+    const discovered = await post(mcp, rpc(1, "server/discover"), protocolHeaders("server/discover"));
+    const discoverResult = discovered.body.result as {
+      capabilities?: { extensions?: Record<string, unknown> };
+    };
+    expect(discoverResult.capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toBeUndefined();
+  });
+
+  it("rejects malformed pagination cursors on skills/list and resources/directory/read with -32602", async () => {
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines" });
+
+    const badList = await post(
+      mcp,
+      rpc(1, "skills/list", { cursor: "not-a-valid-cursor" }),
+      protocolHeaders("skills/list"),
+    );
+    expect((badList.body.error as { code?: number } | undefined)?.code).toBe(-32602);
+
+    const badDir = await post(
+      mcp,
+      rpc(2, "resources/directory/read", {
+        uri: "skill://harness-platform-conventions",
+        cursor: "not-a-valid-cursor",
+      }),
+      protocolHeaders("resources/directory/read", "skill://harness-platform-conventions"),
+    );
+    expect((badDir.body.error as { code?: number } | undefined)?.code).toBe(-32602);
+  });
+
+  it("loads, lists, and reads supporting skill files with percent-encoded path segments", async () => {
+    const catalogPromise = buildLoadedSkillCatalog({
+      "space-demo/SKILL.md": [
+        "---",
+        "name: space-demo",
+        "description: Demo skill verifying percent-encoded supporting file paths.",
+        "license: Apache-2.0",
+        "compatibility: MCP 2026-07-28+",
+        "metadata:",
+        '  author: "Harness"',
+        '  version: "1.0.0"',
+        '  mcp-server: "harness-mcp-server"',
+        '  summary: "Demo percent-encoded path verification"',
+        '  toolsets: "pipelines"',
+        '  requires-write: "false"',
+        "---",
+        "See `references/Sub Dir/My Guide.md`.",
+        "",
+      ].join("\n"),
+      "space-demo/references/Sub Dir/My Guide.md": "# Guide\nPercent-encoded segment content.\n",
+    });
+
+    const config = makeConfig({ HARNESS_TOOLSETS: "pipelines" });
+    const mcp = createMcpHandler(() => {
+      const server = new McpServer({ name: "harness-test", version: "1.0.0" });
+      const registry = new Registry(config);
+      attachHarnessSkills(server, registry, config, () => catalogPromise);
+      return server;
+    }, { legacy: "reject" });
+
+    const subDir = await post(
+      mcp,
+      rpc(1, "resources/directory/read", { uri: "skill://space-demo/references" }),
+      protocolHeaders("resources/directory/read", "skill://space-demo/references"),
+    );
+    expect((subDir.body.result as { resources?: unknown[] }).resources).toEqual([
+      {
+        uri: "skill://space-demo/references/Sub%20Dir",
+        name: "Sub Dir",
+        mimeType: "inode/directory",
+      },
+    ]);
+
+    const leafDir = await post(
+      mcp,
+      rpc(2, "resources/directory/read", { uri: "skill://space-demo/references/Sub%20Dir" }),
+      protocolHeaders("resources/directory/read", "skill://space-demo/references/Sub%20Dir"),
+    );
+    expect((leafDir.body.result as { resources?: unknown[] }).resources).toEqual([
+      expect.objectContaining({
+        uri: "skill://space-demo/references/Sub%20Dir/My%20Guide.md",
+        name: "My Guide.md",
+      }),
+    ]);
+
+    const readRes = await post(
+      mcp,
+      rpc(3, "resources/read", { uri: "skill://space-demo/references/Sub%20Dir/My%20Guide.md" }),
+      protocolHeaders("resources/read", "skill://space-demo/references/Sub%20Dir/My%20Guide.md"),
+    );
+    const contents = (readRes.body.result as { contents?: Array<{ text?: string }> }).contents;
+    expect(contents?.[0]?.text).toBe("# Guide\nPercent-encoded segment content.\n");
+  });
+});
