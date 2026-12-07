@@ -10,6 +10,8 @@ export interface HarnessRequestCredentials {
   accountId?: string;
   accessToken?: string;
   appsecApiKey?: string;
+  /** Verified OAuth / OAuth-proxy principal subject when authenticated via OAuth. */
+  identitySubject?: string;
 }
 
 const requestCredentials = new AsyncLocalStorage<HarnessRequestCredentials>();

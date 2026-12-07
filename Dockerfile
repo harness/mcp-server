@@ -22,7 +22,7 @@ RUN pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src/ src/
 COPY apps/ apps/
-COPY scripts/preload-hf-model.mjs scripts/
+COPY scripts/build-skills.mjs scripts/preload-hf-model.mjs scripts/
 RUN pnpm build
 
 # Bake the local-search embedding model into the image (~23MB)
@@ -45,7 +45,7 @@ WORKDIR /app
 
 # The GHA build cache replays this layer until a referenced ARG changes, so a
 # Debian security update never lands. Bump the date when a new apt CVE appears.
-ARG DEBIAN_SECURITY_REFRESH=2026-12-05
+ARG DEBIAN_SECURITY_REFRESH=2026-12-07
 RUN echo "debian-security-refresh=${DEBIAN_SECURITY_REFRESH}" \
   && apt-get update \
   && apt-get upgrade -y --no-install-recommends \
@@ -55,6 +55,9 @@ RUN echo "debian-security-refresh=${DEBIAN_SECURITY_REFRESH}" \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3)" ge 3.0.22-1~deb12u2 \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssl)" ge 3.0.22-1~deb12u2 \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam0g)" ge 1.5.2-6+deb12u3 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam-modules)" ge 1.5.2-6+deb12u3 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam-modules-bin)" ge 1.5.2-6+deb12u3 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam-runtime)" ge 1.5.2-6+deb12u3 \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge 1.5.4+dfsg2-5+deb12u1 \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge 1:1.2.13.dfsg-1+deb12u1 \
   && rm -rf /var/lib/apt/lists/* \
