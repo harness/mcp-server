@@ -6,6 +6,10 @@ import { Registry } from "../../src/registry/index.js";
 import { featureFlagsToolset } from "../../src/registry/toolsets/feature-flags.js";
 import type { EndpointSpec, ResourceDefinition } from "../../src/registry/types.js";
 import { compactItems } from "../../src/utils/compact.js";
+import type { ToolResult } from "../../src/utils/response-formatter.js";
+import { registerCreateTool } from "../../src/tools/harness-create.js";
+import { registerUpdateTool } from "../../src/tools/harness-update.js";
+import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -63,6 +67,31 @@ function getOperation(resourceType: string, operation: string): EndpointSpec {
 
 function firstRequest(mockRequest: ReturnType<typeof vi.fn>): RequestOptions {
   return mockRequest.mock.calls[0][0] as RequestOptions;
+}
+
+/** Minimal McpServer stub for exercising the public harness_create/harness_update handlers directly. */
+function makeMcpServer(elicitAction: "accept" | "decline" = "accept") {
+  const tools = new Map<string, { schema: unknown; handler: (...args: unknown[]) => Promise<ToolResult> }>();
+  return {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn().mockResolvedValue({ action: elicitAction }),
+    },
+    registerTool: vi.fn((name: string, schema: unknown, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { schema, handler });
+    }),
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      const confirmation = elicitAction === "accept" ? ACCEPTED_CONFIRMATION : { action: elicitAction };
+      return tool.handler(args, toolHandlerContext(new AbortController().signal, confirmation));
+    },
+  } as any;
+}
+
+function resultText(result: ToolResult): string {
+  const item = result.content[0]!;
+  return item.type === "text" ? item.text : "";
 }
 
 describe("FME registry metadata", () => {
@@ -890,6 +919,101 @@ describe("fme_feature_flag_definition prerequisites", () => {
     expect(req.method).toBe("PUT");
     expect(req.body).toEqual({ trafficAllocation: 50 });
   });
+
+  // §17.9: cover the real public tool entry points (harness_create/harness_update), not just
+  // registry.dispatch, for the changed body builder above.
+  it("harness_create: native mode forwards prerequisites and scope params to the mock request", async () => {
+    const server = makeMcpServer("accept");
+    const mockRequest = vi.fn().mockResolvedValue({});
+    registerCreateTool(server, registry, makeClient(mockRequest), makeConfig());
+
+    const body = {
+      treatments: [{ name: "on" }, { name: "off" }],
+      defaultTreatment: "off",
+      defaultRule: [{ treatment: "off", size: 100 }],
+      prerequisites,
+    };
+
+    const result = await server.call("harness_create", {
+      resource_type: "fme_feature_flag_definition",
+      ...nativeIds,
+      body,
+    });
+
+    expect(result.isError).toBeUndefined();
+    const request = firstRequest(mockRequest);
+    expect(request.method).toBe("POST");
+    expect(request.path).toBe("/fme/api/v4/feature-flag-definitions/child");
+    expect(request.params).toMatchObject({
+      account_id: "test-account",
+      organization_identifier: "o1",
+      project_identifier: "p1",
+      environment_id: "e1",
+    });
+    expect(request.body).toEqual(body);
+  });
+
+  it("harness_update: native mode sends a merge-patch with prerequisites and scope params", async () => {
+    const server = makeMcpServer("accept");
+    const mockRequest = vi.fn().mockResolvedValue({});
+    registerUpdateTool(server, registry, makeClient(mockRequest), makeConfig());
+
+    const body = { prerequisites: { featureFlags: [{ flagName: "parent_a", acceptedTreatments: ["on"] }] } };
+
+    const result = await server.call("harness_update", {
+      resource_type: "fme_feature_flag_definition",
+      resource_id: "child",
+      org_id: "o1",
+      project_id: "p1",
+      environment_id: "e1",
+      body,
+    });
+
+    expect(result.isError).toBeUndefined();
+    const request = firstRequest(mockRequest);
+    expect(request.method).toBe("PATCH");
+    expect(request.path).toBe("/fme/api/v4/feature-flag-definitions/child");
+    expect(request.headers).toMatchObject({ "Content-Type": "application/merge-patch+json" });
+    expect(request.body).toEqual(body);
+  });
+
+  it.each(["harness_create", "harness_update"] as const)(
+    "%s: legacy workspace_id mode with prerequisites returns a user-facing error, never sends a request",
+    async (toolName) => {
+      const server = makeMcpServer("accept");
+      const mockRequest = vi.fn().mockResolvedValue({});
+      if (toolName === "harness_create") {
+        registerCreateTool(server, registry, makeClient(mockRequest), makeConfig());
+      } else {
+        registerUpdateTool(server, registry, makeClient(mockRequest), makeConfig());
+      }
+
+      const body =
+        toolName === "harness_create"
+          ? {
+              treatments: [{ name: "on" }, { name: "off" }],
+              defaultTreatment: "off",
+              defaultRule: [{ treatment: "off", size: 100 }],
+              prerequisites,
+            }
+          : { prerequisites };
+
+      const args: Record<string, unknown> = {
+        resource_type: "fme_feature_flag_definition",
+        workspace_id: "ws1",
+        feature_flag_name: "child",
+        environment_id: "e1",
+        body,
+      };
+      if (toolName === "harness_update") args.resource_id = "child";
+
+      const result = await server.call(toolName, args);
+
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toMatch(/prerequisites requires org_id\+project_id/);
+      expect(mockRequest).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("fme_identity create", () => {
