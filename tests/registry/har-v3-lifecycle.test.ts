@@ -144,11 +144,18 @@ describe("lifecycle_rule dry_run", () => {
     expect(client.request).not.toHaveBeenCalled();
   });
 
-  it("does not expose rule create/update/delete", () => {
+  it("exposes rule writes as PATCH-based update, not the full-replace PUT", () => {
     const registry = new Registry(makeConfig());
     const def = registry.getResource("lifecycle_rule");
+    expect(Object.keys(def.operations).sort()).toEqual(["create", "delete", "get", "list", "update"]);
+    expect(def.operations.update?.method).toBe("PATCH");
+    expect(Object.keys(def.executeActions ?? {}).sort()).toEqual(["disable", "dry_run", "enable", "stats"]);
+  });
+
+  it("does not expose execution revert", () => {
+    const def = new Registry(makeConfig()).getResource("lifecycle_execution");
     expect(Object.keys(def.operations).sort()).toEqual(["get", "list"]);
-    expect(Object.keys(def.executeActions ?? {})).toEqual(["dry_run", "stats"]);
+    expect(Object.keys(def.executeActions ?? {})).toEqual(["items"]);
   });
 });
 

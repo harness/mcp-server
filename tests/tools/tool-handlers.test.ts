@@ -4641,7 +4641,7 @@ describe("approval prompt notes (confirmNote)", () => {
     return confirmationMessage(result);
   }
 
-  it("only the AI Code Review, metadata and Terraform rollback writes set a note, across every toolset", async () => {
+  it("only the AI Code Review, metadata, lifecycle rule and Terraform rollback writes set a note, across every toolset", async () => {
     const { ALL_TOOLSET_NAMES } = await import("../../src/registry/index.js");
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: ALL_TOOLSET_NAMES.join(",") }));
     const withNote: string[] = [];
@@ -4658,6 +4658,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_rule.create", "aicr_rule.delete", "aicr_rule.override", "aicr_rule.update",
       "aicr_setting.set",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
+      "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
       "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
       "package_version.terraform_rollback",
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
