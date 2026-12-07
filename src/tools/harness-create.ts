@@ -5,6 +5,7 @@ import type { HarnessClient } from "../client/harness-client.js";
 import type { Config } from "../config.js";
 import { jsonResult, errorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.js";
+import { ReadOnlyModeError, readOnlyMessage, readOnlyResult } from "../utils/read-only.js";
 import { confirmationArgsHash, confirmViaElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../utils/elicitation.js";
 import { resolveConfirmNoteAsync, withConfirmNoteFirst } from "../utils/confirm-note.js";
 import { applyUrlDefaults } from "../utils/url-parser.js";
@@ -64,14 +65,15 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
         }
 
         const risk = def.operations.create!.operationPolicy.risk;
-        // Fail fast on HARNESS_READ_ONLY before elicitation. The registry
-        // re-checks at dispatch time and is the source of truth, but we
-        // mirror the gate here so users aren't asked to approve a write
-        // that can never run, AND so the rejection is captured as a
-        // pre-dispatch "blocked" audit row. `create` is never in
-        // READ_OPERATIONS, so any read-only deployment blocks.
-        if (config.HARNESS_READ_ONLY) {
-          const reason = `Read-only mode is enabled (HARNESS_READ_ONLY=true). "create" operations are not allowed.`;
+        // Fail fast when read-only (HARNESS_READ_ONLY or the per-call
+        // readOnlyResolver) before elicitation. The registry re-checks at
+        // dispatch time and is the source of truth, but we mirror the gate
+        // here so users aren't asked to approve a write that can never run,
+        // AND so the rejection is captured as a pre-dispatch "blocked" audit
+        // row. `create` is never in READ_OPERATIONS, so any read-only call
+        // blocks.
+        if (registry.isReadOnly()) {
+          const reason = readOnlyMessage("create");
           registry.auditBlockedAttempt(
             args.resource_type,
             "create",
@@ -79,7 +81,7 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
             { tool: "harness_create", confirmation: "blocked" },
             reason,
           );
-          return errorResult(reason);
+          return readOnlyResult(reason);
         }
         const bodyPreview = formatBodyPreview(args.body);
         const elicit = await confirmViaElicitation({
@@ -107,6 +109,7 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
         const result = await registry.dispatch(client, args.resource_type, "create", input, { tool: "harness_create", confirmation: elicit.method });
         return jsonResult(result);
       } catch (err) {
+        if (err instanceof ReadOnlyModeError) return readOnlyResult(err.message);
         if (isUserError(err)) return errorResult(err.message);
         if (isUserFixableApiError(err)) return errorResult(err.message);
         throw toMcpError(err);

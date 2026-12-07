@@ -152,7 +152,7 @@ See `.env.example` for the full list. Non-obvious ones:
 |-----|---------|
 | `HARNESS_MCP_MODE` | `single-user` (default), `multi-user`, or HTTP-only `oauth` / `oauth-proxy` |
 | `HARNESS_TOOLSETS` | Comma-separated toolset names to restrict exposed tools |
-| `HARNESS_READ_ONLY` | Block all write operations (`true`/`false`) |
+| `HARNESS_READ_ONLY` | Block all write operations (`true`/`false`). Process-wide floor; embedders can add per-call restriction via `RegistryOptions.readOnlyResolver` (see below) |
 | `HARNESS_AUTO_APPROVE_RISK` | Auto-approve operations at or below this risk level (`none` \| `read` \| `low_write` \| `medium_write` \| `high_write` \| `destructive` \| `all`; default `none`) |
 | `HARNESS_FME_API_KEY` | Feature Management Engine (Split.io) key; falls back to `HARNESS_API_KEY` if unset |
 | `HARNESS_MCP_ALLOW_UNAUTHENTICATED_HTTP` | Set `true` for local HTTP dev without auth token |
@@ -164,6 +164,13 @@ See `.env.example` for the full list. Non-obvious ones:
 Deprecated aliases (still work, emit deprecation warning to stderr):
 - `HARNESS_DEFAULT_ORG_ID` → use `HARNESS_ORG`
 - `HARNESS_DEFAULT_PROJECT_ID` → use `HARNESS_PROJECT`
+
+### Per-call read-only (`readOnlyResolver`)
+
+`Registry` accepts `readOnlyResolver?: () => boolean`, evaluated on every gate check, like `accountIdResolver`. An embedder that serves many requests from one registry (for example from request-scoped state) uses it to make individual calls read-only without changing `tools/list`.
+
+- Always gate on `registry.isReadOnly()`, never on `config.HARNESS_READ_ONLY` directly. `HARNESS_READ_ONLY=true` is a floor the resolver cannot lift; a throwing resolver fails closed.
+- Rejections come from `src/utils/read-only.ts` (`ReadOnlyModeError`, `readOnlyMessage`, `readOnlyResult`) and are tool-level errors (`isError: true`) whose JSON body carries `code: "READ_ONLY_MODE"`. Write handlers map a registry-thrown `ReadOnlyModeError` with `readOnlyResult` so the code survives; `errorResult` is unchanged and carries no code.
 
 ---
 
