@@ -14,9 +14,9 @@ const FME_HARNESS_NATIVE_SCOPE_PARAMS = {
   project: "project_identifier",
 };
 
-// Harness-native v4 create bodies (CreateFeatureFlagRequest/CreateSegmentRequest,
-// confirmed against Harness_Split/Main) accept tags as [{name: string}]; callers
-// commonly pass bare strings instead, so normalize the same way update already does.
+// Harness-native v4 create bodies accept tags (and fme_metric categories) as
+// [{name: string}]; callers commonly pass bare strings instead, so normalize the same
+// way update already does.
 function normalizeFmeTags(tags: unknown): unknown {
   return Array.isArray(tags) ? tags.map((t) => (typeof t === "string" ? { name: t } : t)) : tags;
 }
@@ -313,6 +313,26 @@ function resolveNativeOnlyEnvironmentRoute(
   };
 }
 
+const fmeTrafficTypeCreateSchema: BodySchema = {
+  description: "Create an FME traffic type in a project (org_id+project_id). name is the only field.",
+  fields: [
+    { name: "name", type: "string", required: true, description: "Traffic type name, unique in the project. Max 50 characters; must match ^[a-z][a-z0-9\\-_]*$ (starts with a lowercase letter; lowercase letters, digits, hyphens, underscores). Reserved names are rejected." },
+  ],
+};
+
+function resolveNativeOnlyTrafficTypeRoute(input: Record<string, unknown>, operation: string, opts: { collection?: boolean } = {}) {
+  const mode = resolveFmeDualMode(input, "fme_traffic_type");
+  if (mode.mode === "legacy") {
+    throw new Error(
+      `fme_traffic_type.${operation}: requires org_id and project_id.`,
+    );
+  }
+  const path = opts.collection
+    ? "/fme/api/v4/traffic-types"
+    : `/fme/api/v4/traffic-types/${encodePathSegment(requireFmeIdentifier(input, "traffic_type_id", "fme_traffic_type"))}`;
+  return { path, product: "harness" as const, scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS };
+}
+
 const fmeFeatureFlagDefinitionCreateSchema: BodySchema = {
   description: "Create a feature flag definition in a specific environment (initial treatments, rules, and default rule required)",
   fields: [
@@ -446,6 +466,7 @@ const fmeMetricCreateSchema: BodySchema = {
     { name: "filterEventType", type: "object", required: false, description: "Optional filter event that scopes which units are counted: {eventTypeId, filterAggregation?, propertyFilters?} — propertyFilters defaults to [] when omitted. Dual purpose: (1) 'has done' filtering for COUNT/TOTAL/AVERAGE/RATE metrics, or (2) the denominator event of a ratio metric — set aggregation: 'COUNT', baseEventTypes to the numerator event, and filterEventType to {eventTypeId: <denominator>, filterAggregation: 'COUNT'} to build the webconsole's 'Ratio of two events per <traffic type>' type." },
     { name: "triggerEventType", type: "object", required: false, description: "Optional trigger event (HAS_DONE_BEFORE): the unit must have done this event before the base event to be counted. Shape: {eventTypeId}." },
     { name: "tags", type: "array", required: false, description: "Initial tags. Each entry is {name: string}; bare strings are accepted and auto-wrapped", itemType: "object" },
+    { name: "categories", type: "array", required: false, description: "Category names as {name} or bare strings, case-insensitive. Valid: \"Guardrail metrics\" or a category that exists in the project.", itemType: "object" },
     { name: "owners", type: "array", required: false, description: "Each entry is {type: \"USER\", id or email} or {type: \"GROUP\", identifier}. For now the backend rejects an empty or missing list with 400 \"Owners cannot be empty\" (owners is being deprecated behind a feature flag not yet enabled in prod) — pass at least one until it ships.", itemType: "object" },
     { name: "cap", type: "object", required: false, description: "Optional outlier/cap configuration: baseEventCountCap/baseEventSumCap/baseEventValueCap/filterEventCountCap/filterEventSumCap/filterEventValueCap/metricValueCap (all default 0 = no cap), plus granularity (MINUTES|HOURS|DAYS|WEEKS, default DAYS)" },
   ],
@@ -453,7 +474,7 @@ const fmeMetricCreateSchema: BodySchema = {
 
 const fmeMetricUpdateSchema: BodySchema = {
   description:
-    "Partially update a metric via JSON Merge Patch (RFC 7396). Omit a field to leave it unchanged. name and trafficType are immutable and not accepted here. format/aggregation/isPositive/spread cannot be cleared with null (rejected with 400). baseEventTypes/filterEventType/triggerEventType/tags/owners/cap are full replacements when provided; null (or [] for arrays) clears filterEventType/triggerEventType/tags/owners/cap.",
+    "Partially update a metric via JSON Merge Patch (RFC 7396). Omit a field to leave it unchanged. name and trafficType are immutable and not accepted here. format/aggregation/isPositive/spread cannot be cleared with null (rejected with 400). baseEventTypes/filterEventType/triggerEventType/tags/categories/owners/cap are full replacements when provided; null (or [] for arrays) clears filterEventType/triggerEventType/tags/categories/owners/cap.",
   fields: [
     { name: "description", type: "string", required: false, description: "Updated description; null clears it" },
     { name: "format", type: "string", required: false, description: "Updated format (NUMBER, DOLLAR, PERCENTAGE, SECONDS, MILLISECONDS, BYTES); cannot be cleared with null" },
@@ -464,6 +485,7 @@ const fmeMetricUpdateSchema: BodySchema = {
     { name: "filterEventType", type: "object", required: false, description: "Replacement filter event, or null to clear it. propertyFilters defaults to [] when omitted." },
     { name: "triggerEventType", type: "object", required: false, description: "Replacement trigger event (HAS_DONE_BEFORE), or null to clear it. Shape: {eventTypeId}." },
     { name: "tags", type: "array", required: false, description: "Replacement tag list; null or [] clears all tags", itemType: "object" },
+    { name: "categories", type: "array", required: false, description: "Full replacement; null or [] clears. Same entries and valid names as create.", itemType: "object" },
     { name: "owners", type: "array", required: false, description: "Replacement owner list; null or [] clears all owners", itemType: "object" },
     { name: "cap", type: "object", required: false, description: "Replacement cap configuration, or null to clear it" },
   ],
@@ -1538,11 +1560,11 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_traffic_type",
       displayName: "FME Traffic Type",
       description:
-        "Traffic type (e.g. 'user', 'account'). Dual-mode: pass org_id+project_id (preferred) or the deprecated workspace_id. Use harness_list to discover traffic_type_id / name values for flag and segment create. Pagination uses offset/limit (max 100; harness_list size maps to limit).",
+        "Traffic type (e.g. 'user', 'account'). Dual-mode: pass org_id+project_id (preferred) or the deprecated workspace_id. create/delete require org_id+project_id. Use harness_list to discover traffic_type_id / name values for flag and segment create. Pagination uses offset/limit (max 100; harness_list size maps to limit).",
       toolset: "feature-flags",
       scope: "account",
       scopeOptional: true,
-      identifierFields: ["workspace_id"],
+      identifierFields: ["workspace_id", "traffic_type_id"],
       product: "fme",
       listFilterFields: [
         { name: "workspace_id", description: "FME workspace ID (get from fme_workspace). Deprecated — omit and pass org_id+project_id instead for Harness-native scoping." },
@@ -1565,6 +1587,33 @@ export const featureFlagsToolset: ToolsetDefinition = {
           responseExtractor: fmeV4PaginatedListExtract,
           description:
             "List traffic types. Pass org_id+project_id (preferred) or deprecated workspace_id. Optional offset/limit (harness_list size maps to limit).",
+        },
+        create: {
+          method: "POST",
+          path: "",
+          routeResolver: (input) => resolveNativeOnlyTrafficTypeRoute(input, "create", { collection: true }),
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => {
+            const body = input.body as Record<string, unknown> | undefined;
+            return { name: body?.name };
+          },
+          responseExtractor: fmeV4EntityExtract,
+          bodySchema: fmeTrafficTypeCreateSchema,
+          description:
+            "Create a traffic type in a project (org_id+project_id). Body requires name (max 50, ^[a-z][a-z0-9\\-_]*$). Returns {id, name, governance}. " +
+            "400 for an invalid or reserved name, or when the project already has its limit of traffic types (10 by default); " +
+            "402 when the limit is enforced by the account plan; 409 when the name already exists in the project.",
+        },
+        delete: {
+          method: "DELETE",
+          path: "",
+          routeResolver: (input) => resolveNativeOnlyTrafficTypeRoute(input, "delete"),
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          responseExtractor: fmeV4EntityExtract,
+          description:
+            "Delete a traffic type by traffic_type_id (org_id+project_id). 404 when it does not exist in the project or was already deleted; " +
+            "409 hasDependents while feature flags, segments, large segments, rule-based segments, or metrics still use it.",
         },
       },
     },
@@ -2004,6 +2053,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
         { name: "event_type_ids", description: "Filter by base event type IDs" },
         { name: "tags", description: "Filter by tag names" },
         { name: "ids", description: "Filter to specific metric IDs" },
+        { name: "categories", description: "Category names, case-insensitive; matches metrics in any of them." },
         { name: "sort_order", description: "Sort direction by name", enum: ["ASCENDING", "DESCENDING"] },
         { name: "offset", description: "Pagination offset", type: "number" },
         { name: "limit", description: "Page size (max 100, default 100)", type: "number" },
@@ -2023,6 +2073,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
             event_type_ids: "event_type_ids",
             tags: "tags",
             ids: "ids",
+            categories: "categories",
             sort_order: "sort_order",
             offset: "offset",
             size: "limit",
@@ -2068,6 +2119,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
               ...(body?.filterEventType !== undefined ? { filterEventType: normalizeFmeFilterEventType(body.filterEventType) } : {}),
               ...(body?.triggerEventType !== undefined ? { triggerEventType: body.triggerEventType } : {}),
               ...(body?.tags !== undefined ? { tags: normalizeFmeTags(body.tags) } : {}),
+              ...(body?.categories !== undefined ? { categories: normalizeFmeTags(body.categories) } : {}),
               ...(body?.cap !== undefined ? { cap: body.cap } : {}),
             };
           },
@@ -2100,12 +2152,14 @@ export const featureFlagsToolset: ToolsetDefinition = {
                 "filterEventType",
                 "triggerEventType",
                 "tags",
+                "categories",
                 "owners",
                 "cap",
               ],
               (field, value) => {
                 switch (field) {
                   case "tags":
+                  case "categories":
                     return normalizeFmeTags(value);
                   case "baseEventTypes":
                     return value === null ? null : normalizeFmeBaseEventTypes(value);
@@ -2120,7 +2174,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           bodySchema: fmeMetricUpdateSchema,
           description:
-            "Partially update a metric via JSON Merge Patch (RFC 7396). Omit a field to leave it unchanged; format/aggregation/isPositive/spread cannot be cleared with null. baseEventTypes/filterEventType/triggerEventType/tags/owners/cap are full replacements when provided. name and trafficType are immutable and not accepted here.",
+            "Partially update a metric via JSON Merge Patch (RFC 7396). Omit a field to leave it unchanged; format/aggregation/isPositive/spread cannot be cleared with null. baseEventTypes/filterEventType/triggerEventType/tags/categories/owners/cap are full replacements when provided. name and trafficType are immutable and not accepted here.",
         },
         delete: {
           method: "DELETE",
