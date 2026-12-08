@@ -1,0 +1,249 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Config } from "../../src/config.js";
+import type { HarnessClient } from "../../src/client/harness-client.js";
+import type { RequestOptions } from "../../src/client/types.js";
+import { Registry } from "../../src/registry/index.js";
+import { featureFlagsToolset } from "../../src/registry/toolsets/feature-flags.js";
+import type { ToolResult } from "../../src/utils/response-formatter.js";
+import { registerCreateTool } from "../../src/tools/harness-create.js";
+import { registerDeleteTool } from "../../src/tools/harness-delete.js";
+import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
+
+function makeConfig(overrides: Partial<Config> = {}): Config {
+  return {
+    HARNESS_MCP_MODE: "single-user",
+    HARNESS_API_KEY: "test-api-key",
+    HARNESS_ACCOUNT_ID: "test-account",
+    HARNESS_BASE_URL: "https://app.harness.io",
+    HARNESS_ORG: "default",
+    HARNESS_PROJECT: "test-project",
+    HARNESS_API_TIMEOUT_MS: 30000,
+    HARNESS_MAX_RETRIES: 3,
+    LOG_LEVEL: "info",
+    HARNESS_TOOLSETS: "feature-flags",
+    HARNESS_MAX_BODY_SIZE_MB: 10,
+    HARNESS_RATE_LIMIT_RPS: 10,
+    HARNESS_READ_ONLY: false,
+    HARNESS_SKIP_ELICITATION: false,
+    HARNESS_AUTO_APPROVE_RISK: "none",
+    HARNESS_ALLOW_HTTP: false,
+    HARNESS_MCP_ALLOWED_HOSTS: undefined,
+    HARNESS_MCP_AUTH_TOKEN: undefined,
+    HARNESS_MCP_ALLOW_UNAUTHENTICATED_HTTP: false,
+    HARNESS_FME_API_KEY: undefined,
+    HARNESS_FME_BASE_URL: "https://api.split.io",
+    HARNESS_LOG_UNSAFE_BODIES: false,
+    HARNESS_PIPELINE_VERSION: undefined,
+    HARNESS_AUDIT_FILE: undefined,
+    HARNESS_AUDIT_WEBHOOK_URL: undefined,
+    HARNESS_AUDIT_WEBHOOK_TOKEN: undefined,
+    HARNESS_AUDIT_WEBHOOK_BATCH_SIZE: 10,
+    HARNESS_AUDIT_WEBHOOK_FLUSH_MS: 5000,
+    ...overrides,
+  };
+}
+
+function makeClient(requestFn?: (options: RequestOptions) => Promise<unknown>): HarnessClient {
+  return {
+    request: requestFn ?? vi.fn().mockResolvedValue({}),
+    account: "test-account",
+  } as unknown as HarnessClient;
+}
+
+function firstRequest(mockRequest: ReturnType<typeof vi.fn>): RequestOptions {
+  return mockRequest.mock.calls[0][0] as RequestOptions;
+}
+
+const nativeScope = { org_id: "o1", project_id: "p1" };
+const environmentId = "env-1";
+
+function findResource() {
+  const resource = featureFlagsToolset.resources.find((r) => r.resourceType === "fme_sdk_api_key");
+  if (!resource) throw new Error("fme_sdk_api_key is not registered");
+  return resource;
+}
+
+describe("fme_sdk_api_key", () => {
+  let registry: Registry;
+
+  beforeEach(() => {
+    registry = new Registry(makeConfig());
+  });
+
+  it("lists both key types with native scope and optional environment filter", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], totalCount: 0 });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatch(client, "fme_sdk_api_key", "list", { ...nativeScope, environment_id: environmentId });
+
+    const request = firstRequest(mockRequest);
+    expect(request.method).toBe("GET");
+    expect(request.path).toBe("/fme/api/v4/sdk-api-keys");
+    expect(request.params).toMatchObject({
+      account_id: "test-account",
+      organization_identifier: "o1",
+      project_identifier: "p1",
+      environment_id: environmentId,
+    });
+  });
+
+  it("creates with the required environment and returns the credential only from create", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      entity: {
+        name: "checkout",
+        type: "client_side",
+        environmentId,
+        createdAt: "2026-01-01T00:00:00Z",
+        key: "created-key-value",
+      },
+      governance: { status: "NONE", details: [] },
+    });
+    const client = makeClient(mockRequest);
+
+    const result = await registry.dispatch(client, "fme_sdk_api_key", "create", {
+      ...nativeScope,
+      environment_id: environmentId,
+      body: { name: "checkout", type: "client_side", title: "Provision", comment: "Automation", extra: "ignored" },
+    });
+
+    const request = firstRequest(mockRequest);
+    expect(request.method).toBe("POST");
+    expect(request.path).toBe("/fme/api/v4/sdk-api-keys");
+    expect(request.params).toMatchObject({ environment_id: environmentId });
+    expect(request.body).toEqual({ name: "checkout", type: "client_side", title: "Provision", comment: "Automation" });
+    expect(result).toMatchObject({ name: "checkout", type: "client_side", key: "created-key-value" });
+  });
+
+  it("create requires environment_id", async () => {
+    await expect(registry.dispatch(makeClient(), "fme_sdk_api_key", "create", {
+      ...nativeScope,
+      body: { name: "checkout", type: "server_side" },
+    })).rejects.toThrow(/environment_id/);
+  });
+
+  it("delete uses the exact encoded name, environment, and governance body", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ governance: { status: "NONE", details: [] } });
+    const client = makeClient(mockRequest);
+
+    const result = await registry.dispatch(client, "fme_sdk_api_key", "delete", {
+      ...nativeScope,
+      environment_id: environmentId,
+      sdk_api_key_name: "legacy/name",
+      body: { title: "Retire", comment: "Cleanup", extra: "ignored" },
+    });
+
+    const request = firstRequest(mockRequest);
+    expect(request.method).toBe("DELETE");
+    expect(request.path).toBe("/fme/api/v4/sdk-api-keys/legacy%2Fname");
+    expect(request.params).toMatchObject({ environment_id: environmentId });
+    expect(request.body).toEqual({ title: "Retire", comment: "Cleanup" });
+    expect(result).toEqual({ governance: { status: "NONE", details: [] } });
+  });
+
+  it("delete requires environment_id and a key name", async () => {
+    await expect(registry.dispatch(makeClient(), "fme_sdk_api_key", "delete", {
+      ...nativeScope,
+      sdk_api_key_name: "checkout",
+    })).rejects.toThrow(/environment_id/);
+    await expect(registry.dispatch(makeClient(), "fme_sdk_api_key", "delete", {
+      ...nativeScope,
+      environment_id: environmentId,
+    })).rejects.toThrow(/sdk_api_key_name/);
+  });
+
+  it.each(["list", "create", "delete"] as const)("%s rejects legacy workspace scope", async (operation) => {
+    await expect(registry.dispatch(makeClient(), "fme_sdk_api_key", operation, {
+      workspace_id: "ws1",
+      environment_id: environmentId,
+      sdk_api_key_name: "checkout",
+      body: { name: "checkout", type: "server_side" },
+    })).rejects.toThrow(/requires org_id and project_id/);
+  });
+
+  it("uses non-retrying write policies and compacts list items without credentials", () => {
+    const resource = findResource();
+    expect(resource.operations.create?.operationPolicy).toEqual({ risk: "low_write", retryPolicy: "do_not_retry" });
+    expect(resource.operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+    expect(resource.compactItem?.({ name: "checkout", type: "server_side", environmentId, key: "must-not-leak" }))
+      .toEqual({ name: "checkout", type: "server_side", environmentId });
+  });
+});
+
+function makeMcpServer(elicitAction: "accept" | "decline" = "accept") {
+  const tools = new Map<string, { schema: { inputSchema: { safeParse: (v: unknown) => { success: boolean } } }; handler: (...args: unknown[]) => Promise<ToolResult> }>();
+  return {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn().mockResolvedValue({ action: elicitAction }),
+    },
+    registerTool: vi.fn((name: string, schema: never, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { schema, handler });
+    }),
+    tool(name: string) {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      return tool;
+    },
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const confirmation = elicitAction === "accept" ? ACCEPTED_CONFIRMATION : { action: elicitAction };
+      return this.tool(name).handler(args, toolHandlerContext(new AbortController().signal, confirmation));
+    },
+  } as any;
+}
+
+function resultText(result: ToolResult): string {
+  const item = result.content[0]!;
+  return item.type === "text" ? item.text : "";
+}
+
+describe("fme_sdk_api_key consolidated tools", () => {
+  it("harness_create rejects a missing type without sending a request", async () => {
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({});
+    registerCreateTool(server, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
+
+    const result = await server.call("harness_create", {
+      resource_type: "fme_sdk_api_key",
+      ...nativeScope,
+      environment_id: environmentId,
+      body: { name: "checkout" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toMatch(/Missing required fields for fme_sdk_api_key: type/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("harness_delete maps resource_id to the key name after confirmation", async () => {
+    const server = makeMcpServer("accept");
+    const mockRequest = vi.fn().mockResolvedValue({ governance: { status: "NONE", details: [] } });
+    registerDeleteTool(server, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
+
+    const result = await server.call("harness_delete", {
+      resource_type: "fme_sdk_api_key",
+      resource_id: "checkout",
+      ...nativeScope,
+      environment_id: environmentId,
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(firstRequest(mockRequest).path).toBe("/fme/api/v4/sdk-api-keys/checkout");
+  });
+
+  it("harness_delete sends no request when confirmation is declined", async () => {
+    const server = makeMcpServer("decline");
+    const mockRequest = vi.fn().mockResolvedValue({});
+    registerDeleteTool(server, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
+
+    const result = await server.call("harness_delete", {
+      resource_type: "fme_sdk_api_key",
+      resource_id: "checkout",
+      ...nativeScope,
+      environment_id: environmentId,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toMatch(/declined/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+});

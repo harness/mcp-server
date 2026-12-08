@@ -320,6 +320,50 @@ const fmeTrafficTypeCreateSchema: BodySchema = {
   ],
 };
 
+const fmeSdkApiKeyCreateSchema: BodySchema = {
+  description: "Create a server-side or client-side SDK API key in one environment. environment_id is required outside the body. The generated key is returned only by this create operation.",
+  fields: [
+    { name: "name", type: "string", required: true, description: "Non-blank key name. Path-unsafe names are rejected." },
+    { name: "type", type: "string", required: true, description: "Required. server_side or client_side." },
+    { name: "title", type: "string", required: false, description: "Optional short title for the change" },
+    { name: "comment", type: "string", required: false, description: "Optional comment explaining the change" },
+  ],
+};
+
+const fmeSdkApiKeyDeleteSchema: BodySchema = {
+  description: "Optional title and comment for the delete. environment_id is required outside the body.",
+  fields: [
+    { name: "title", type: "string", required: false, description: "Optional short title for the change" },
+    { name: "comment", type: "string", required: false, description: "Optional comment explaining the change" },
+  ],
+};
+
+function compactFmeSdkApiKey(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of ["name", "type", "environmentId", "createdAt"]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
+function resolveNativeOnlySdkApiKeyRoute(
+  input: Record<string, unknown>,
+  operation: string,
+  opts: { collection?: boolean; environmentRequired?: boolean } = {},
+) {
+  const mode = resolveFmeDualMode(input, "fme_sdk_api_key");
+  if (mode.mode === "legacy") {
+    throw new Error(`fme_sdk_api_key.${operation}: requires org_id and project_id.`);
+  }
+  if (opts.environmentRequired !== false) {
+    requireFmeIdentifier(input, "environment_id", "fme_sdk_api_key");
+  }
+  const path = opts.collection
+    ? "/fme/api/v4/sdk-api-keys"
+    : `/fme/api/v4/sdk-api-keys/${encodePathSegment(requireFmeIdentifier(input, "sdk_api_key_name", "fme_sdk_api_key"))}`;
+  return { path, product: "harness" as const, scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS };
+}
+
 function resolveNativeOnlyTrafficTypeRoute(input: Record<string, unknown>, operation: string, opts: { collection?: boolean } = {}) {
   const mode = resolveFmeDualMode(input, "fme_traffic_type");
   if (mode.mode === "legacy") {
@@ -1552,6 +1596,73 @@ export const featureFlagsToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           bodySchema: fmeRbsChangeRequestSchema,
           actionDescription: "Submit a change request for a rule-based segment definition. Requires title, operationType, and ruleBasedSegment. Supports approvers for approval flow. Subject to governance rules (OPA policies).",
+        },
+      },
+    },
+    // ── FME SDK API Keys ──────────────────────────────────────────────────
+    {
+      resourceType: "fme_sdk_api_key",
+      displayName: "FME SDK API Key",
+      description:
+        "Server-side or client-side SDK credential in one environment. Supports list, create, and delete through Harness-native org_id+project_id only. List and delete never expose the credential; create returns it once. Create and delete require environment_id.",
+      toolset: "feature-flags",
+      scope: "account",
+      scopeOptional: true,
+      identifierFields: ["environment_id", "sdk_api_key_name"],
+      compactItem: compactFmeSdkApiKey,
+      product: "fme",
+      listFilterFields: [
+        { name: "environment_id", description: "Filter to one environment. Required for create and delete." },
+        { name: "offset", description: "Pagination offset (default 0)", type: "number" },
+        { name: "limit", description: "Page size (default 100, max 100)", type: "number" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "list", { collection: true, environmentRequired: false }),
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: { environment_id: "environment_id", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
+          description: "List server-side and client-side SDK API keys with non-sensitive metadata. Optional environment_id, offset, and limit.",
+        },
+        create: {
+          method: "POST",
+          path: "",
+          routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "create", { collection: true }),
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          queryParams: { environment_id: "environment_id" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => {
+            const body = input.body as Record<string, unknown> | undefined;
+            return {
+              name: body?.name,
+              type: body?.type,
+              ...(body?.title !== undefined ? { title: body.title } : {}),
+              ...(body?.comment !== undefined ? { comment: body.comment } : {}),
+            };
+          },
+          responseExtractor: fmeV4EntityExtract,
+          bodySchema: fmeSdkApiKeyCreateSchema,
+          description: "Create an SDK API key in environment_id. Body requires name and type (server_side or client_side). Returns the generated credential only once.",
+        },
+        delete: {
+          method: "DELETE",
+          path: "",
+          routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "delete"),
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          queryParams: { environment_id: "environment_id" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => {
+            const body = input.body as Record<string, unknown> | undefined;
+            return {
+              ...(body?.title !== undefined ? { title: body.title } : {}),
+              ...(body?.comment !== undefined ? { comment: body.comment } : {}),
+            };
+          },
+          responseExtractor: passthrough,
+          bodySchema: fmeSdkApiKeyDeleteSchema,
+          description: "Delete an SDK API key by sdk_api_key_name in environment_id. Ambiguous duplicate names in that environment return 400 without mutation.",
         },
       },
     },
