@@ -188,6 +188,20 @@ describe("incident — harness_list", () => {
     expect(item.summary).toBe("short");
   });
 
+  it("keeps the incident template in list view, including when the name is unresolved", async () => {
+    mockRequest.mockResolvedValueOnce({
+      entities: [
+        { prettyId: "INC-1", template: { shortId: "INC", name: "Incident" } },
+        { prettyId: "INC-2", template: { shortId: "OLD" } },
+      ],
+      totalCount: 2,
+    });
+    const result = await server.call("harness_list", { resource_type: "incident" });
+    const data = parseResult(result) as { items: Array<Record<string, unknown>> };
+    expect(data.items[0]!.template).toEqual({ shortId: "INC", name: "Incident" });
+    expect(data.items[1]!.template).toEqual({ shortId: "OLD" });
+  });
+
   // Incident summaries are multi-paragraph narratives (~1KB), which dominate the
   // payload once multiplied by the page size.
   it("truncates a long summary in list view and points at harness_get", async () => {
@@ -413,6 +427,16 @@ describe("incident — harness_get", () => {
       aiGenerated: true,
       relatedActivities: [{ type: "DEPLOY", displayId: "DEP-7", url: "https://example.com/dep-7" }],
     }]);
+  });
+
+  it("keeps the incident template so an assistant can see which type was used", async () => {
+    mockRequest.mockResolvedValueOnce({
+      prettyId: "INC-42",
+      template: { shortId: "INC", name: "Incident" },
+    });
+    const result = await server.call("harness_get", { resource_type: "incident", resource_id: "INC-42" });
+    const data = parseResult(result) as Record<string, unknown>;
+    expect(data.template).toEqual({ shortId: "INC", name: "Incident" });
   });
 
   it("keeps the full summary in the detail view", async () => {
