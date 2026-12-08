@@ -1,6 +1,6 @@
 import { encodePathSegment } from "../../utils/path.js";
 import type { ToolsetDefinition, BodySchema } from "../types.js";
-import { passthrough, fmeListExtract, fmeGetExtract, fmeV4PaginatedListExtract, fmeV4EntityExtract, fmeExperimentResultExtract, fmeActionExtract } from "../extractors.js";
+import { passthrough, fmeListExtract, fmeGetExtract, fmeV4PaginatedListExtract, fmeV4EntityExtract, fmeExperimentResultExtract, fmeExperimentSummaryExtract, fmeActionExtract } from "../extractors.js";
 import { isFmeHarnessNativeSelected, logFmeDeprecation, requireFmeIdentifier, requireHarnessNativeSegmentScope, resolveFmeDualMode } from "../scope-utils.js";
 
 // The confirmed Harness-native FME v4 API (/fme/api/v4/...) does not use the
@@ -2510,12 +2510,13 @@ export const featureFlagsToolset: ToolsetDefinition = {
           routeResolver: (input) => {
             requireHarnessNativeSegmentScope(input, "fme_experiment_result");
             const id = encodePathSegment(requireFmeIdentifier(input, "experiment_id", "fme_experiment_result"));
-            return { path: `/fme/api/v4/experiments/${id}/summary` };
+            return { path: `/fme/api/v4/experiments/${id}` };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          responseExtractor: passthrough,
+          responseExtractor: fmeExperimentSummaryExtract,
           actionDescription:
-            "Get the experiment's overall summary: {sampleCounts: [{treatment, count, srmState}], calculatedAt}. Requires " +
+            "Get the experiment's overall summary: {sampleCounts: [{treatment, count, srmState}], calculatedAt}. Read from " +
+            "the summary field of the single-experiment GET, so it needs Experiment VIEW only (not metric VIEW). Requires " +
             "org_id, project_id, experiment_id. srmState is null for the baseline. If the experiment has never been " +
             "calculated, returns 200 with zero counts, srmState INSUFFICIENT_DATA per comparison treatment, and calculatedAt null.",
         },

@@ -3671,8 +3671,8 @@ describe("fme_experiment_result", () => {
     expect(stripped).not.toHaveProperty("pvalue");
   });
 
-  it("execute summary: routes to /fme/api/v4/experiments/{experiment_id}/summary with account_id/organization_identifier/project_identifier params", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({ sampleCounts: [], calculatedAt: null });
+  it("execute summary: routes to GET /fme/api/v4/experiments/{experiment_id} with account_id/organization_identifier/project_identifier params", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ id: "e1", summary: { sampleCounts: [], calculatedAt: null } });
     const client = makeClient(mockRequest);
 
     await registry.dispatchExecute(client, "fme_experiment_result", "summary", {
@@ -3683,7 +3683,7 @@ describe("fme_experiment_result", () => {
 
     const req = firstRequest(mockRequest);
     expect(req.method).toBe("GET");
-    expect(req.path).toBe("/fme/api/v4/experiments/e1%2Fwith%20slash/summary");
+    expect(req.path).toBe("/fme/api/v4/experiments/e1%2Fwith%20slash");
     expect(req.params).toMatchObject({
       account_id: "test-account",
       organization_identifier: "o1",
@@ -3713,7 +3713,7 @@ describe("fme_experiment_result", () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
-  it("execute summary: returns per-treatment counts and srmState unchanged", async () => {
+  it("execute summary: extracts only {sampleCounts, calculatedAt} from the experiment's summary field", async () => {
     const summary = {
       sampleCounts: [
         { treatment: "off", count: 48213, srmState: null },
@@ -3721,7 +3721,13 @@ describe("fme_experiment_result", () => {
       ],
       calculatedAt: "2025-06-10T08:00:00Z",
     };
-    const mockRequest = vi.fn().mockResolvedValue(summary);
+    const mockRequest = vi.fn().mockResolvedValue({
+      id: "e1",
+      name: "checkout test",
+      status: "RUNNING",
+      comparisonTreatments: ["on"],
+      summary,
+    });
     const client = makeClient(mockRequest);
 
     const result = await registry.dispatchExecute(client, "fme_experiment_result", "summary", {
@@ -3731,6 +3737,75 @@ describe("fme_experiment_result", () => {
     });
 
     expect(result).toEqual(summary);
+    expect(result).not.toHaveProperty("id");
+    expect(result).not.toHaveProperty("summary");
+  });
+
+  it("execute summary: never-calculated experiment keeps zero counts, INSUFFICIENT_DATA and calculatedAt null", async () => {
+    const summary = {
+      sampleCounts: [
+        { treatment: "off", count: 0, srmState: null },
+        { treatment: "on", count: 0, srmState: "INSUFFICIENT_DATA" },
+      ],
+      calculatedAt: null,
+    };
+    const mockRequest = vi.fn().mockResolvedValue({ id: "e1", summary });
+    const client = makeClient(mockRequest);
+
+    const result = await registry.dispatchExecute(client, "fme_experiment_result", "summary", {
+      org_id: "o1",
+      project_id: "p1",
+      experiment_id: "e1",
+    });
+
+    expect(result).toEqual(summary);
+  });
+
+  it("execute summary: omitted calculatedAt is normalized to null", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ id: "e1", summary: { sampleCounts: [] } });
+    const client = makeClient(mockRequest);
+
+    const result = await registry.dispatchExecute(client, "fme_experiment_result", "summary", {
+      org_id: "o1",
+      project_id: "p1",
+      experiment_id: "e1",
+    });
+
+    expect(result).toEqual({ sampleCounts: [], calculatedAt: null });
+  });
+
+  it.each([
+    ["missing", { id: "e1" }],
+    ["null", { id: "e1", summary: null }],
+    ["an array", { id: "e1", summary: [] }],
+  ])("execute summary: throws when the experiment response's summary is %s", async (_label, response) => {
+    const mockRequest = vi.fn().mockResolvedValue(response);
+    const client = makeClient(mockRequest);
+
+    await expect(
+      registry.dispatchExecute(client, "fme_experiment_result", "summary", {
+        org_id: "o1",
+        project_id: "p1",
+        experiment_id: "e1",
+      }),
+    ).rejects.toThrow("Experiment response did not include a summary object.");
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [404, "experiment not found"],
+  ])("execute summary: propagates API %i errors unchanged", async (status, message) => {
+    const apiError = Object.assign(new Error(message), { status });
+    const mockRequest = vi.fn().mockRejectedValue(apiError);
+    const client = makeClient(mockRequest);
+
+    await expect(
+      registry.dispatchExecute(client, "fme_experiment_result", "summary", {
+        org_id: "o1",
+        project_id: "p1",
+        experiment_id: "e1",
+      }),
+    ).rejects.toBe(apiError);
   });
 
   it("summary action is read/safe", () => {

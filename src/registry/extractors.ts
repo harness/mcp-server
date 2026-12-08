@@ -2014,6 +2014,25 @@ export const fmeExperimentResultExtract = (raw: unknown): unknown => {
 };
 
 /**
+ * Single-experiment GET (`GET /fme/api/v4/experiments/{id}`): the response is the experiment
+ * definition plus a `summary` object. Return only `{sampleCounts, calculatedAt}` so the
+ * `fme_experiment_result` `summary` action keeps its response contract. A never-calculated
+ * experiment still carries a summary (zero counts, `calculatedAt: null`); a response without one
+ * is a contract violation, so fail loudly instead of returning the experiment definition.
+ */
+export const fmeExperimentSummaryExtract = (raw: unknown): unknown => {
+  const summary =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>).summary
+      : undefined;
+  if (summary === null || typeof summary !== "object" || Array.isArray(summary)) {
+    throw new Error("Experiment response did not include a summary object.");
+  }
+  const s = summary as Record<string, unknown>;
+  return { sampleCounts: s.sampleCounts, calculatedAt: s.calculatedAt ?? null };
+};
+
+/**
  * Public v4 mutation envelopes (`ExperimentResponse`, `ExperimentSettingsResponse`, and other
  * `{ entity, governance }` shapes): flatten `entity`'s fields to the top level and keep
  * `governance` alongside them, so callers get the resource directly instead of having to reach
