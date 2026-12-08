@@ -8,6 +8,7 @@ import {
   createMcpHandler,
 } from "@modelcontextprotocol/server";
 import { createHarnessServer } from "../../src/index.js";
+import { runWithHarnessRequestCredentials } from "../../src/client/request-credentials.js";
 import { makeConfig } from "../tools/diagnose/helpers.js";
 
 const VERSION = "2026-07-28";
@@ -232,5 +233,83 @@ describe("MCP 2026-07-28 conformance", () => {
       "Mcp-Method": "server/discover",
     });
     expect(response.body.error).toMatchObject({ code: -32022 });
+  });
+
+  it("binds requestState to (method, accountId, principal) across server instances and rejects cross-principal or cross-account replay", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: "SUCCESS", data: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })));
+    const replica1 = handler();
+    const replica2 = handler();
+    const deleteArgs = { resource_type: "pipeline", resource_id: "prod-pipe" };
+
+    // Alice mints confirmation on Replica 1
+    const minted = await runWithHarnessRequestCredentials(
+      { accountId: "acct-1", identitySubject: "user-alice", accessToken: "tok-v1" },
+      () => post(replica1, rpc(1, "tools/call", {
+        name: "harness_delete",
+        arguments: deleteArgs,
+      }), protocolHeaders("tools/call", "harness_delete")),
+    );
+    const state = (minted.body.result as { requestState?: string }).requestState;
+    expect(typeof state).toBe("string");
+
+    // Bob (same account, different OAuth subject) cannot replay Alice's requestState on Replica 2
+    const bobReplay = await runWithHarnessRequestCredentials(
+      { accountId: "acct-1", identitySubject: "user-bob", accessToken: "tok-bob" },
+      () => post(replica2, rpc(2, "tools/call", {
+        name: "harness_delete",
+        arguments: deleteArgs,
+        inputResponses: { confirm: { action: "accept", content: { confirm: true } } },
+        requestState: state,
+      }), protocolHeaders("tools/call", "harness_delete")),
+    );
+    expect(bobReplay.body.error).toMatchObject({ code: -32602 });
+
+    // Different API-key user in multi-user mode cannot replay another PAT's requestState
+    const patAliceMinted = await runWithHarnessRequestCredentials(
+      { accountId: "acct-1", apiKey: "pat.acct-1.tokAlice.secretA" },
+      () => post(replica1, rpc(3, "tools/call", {
+        name: "harness_delete",
+        arguments: deleteArgs,
+      }), protocolHeaders("tools/call", "harness_delete")),
+    );
+    const patState = (patAliceMinted.body.result as { requestState?: string }).requestState;
+    const patBobReplay = await runWithHarnessRequestCredentials(
+      { accountId: "acct-1", apiKey: "pat.acct-1.tokBob.secretB" },
+      () => post(replica2, rpc(4, "tools/call", {
+        name: "harness_delete",
+        arguments: deleteArgs,
+        inputResponses: { confirm: { action: "accept", content: { confirm: true } } },
+        requestState: patState,
+      }), protocolHeaders("tools/call", "harness_delete")),
+    );
+    expect(patBobReplay.body.error).toMatchObject({ code: -32602 });
+
+    // Same principal (Alice) switched to a different account cannot replay acct-1's requestState
+    const crossAccountReplay = await runWithHarnessRequestCredentials(
+      { accountId: "acct-2", identitySubject: "user-alice", accessToken: "tok-acct2" },
+      () => post(replica2, rpc(5, "tools/call", {
+        name: "harness_delete",
+        arguments: deleteArgs,
+        inputResponses: { confirm: { action: "accept", content: { confirm: true } } },
+        requestState: state,
+      }), protocolHeaders("tools/call", "harness_delete")),
+    );
+    expect(crossAccountReplay.body.error).toMatchObject({ code: -32602 });
+
+    // Alice (even after accessToken refresh!) succeeds cleanly on Replica 2
+    const aliceAccept = await runWithHarnessRequestCredentials(
+      { accountId: "acct-1", identitySubject: "user-alice", accessToken: "tok-v2-refreshed" },
+      () => post(replica2, rpc(6, "tools/call", {
+        name: "harness_delete",
+        arguments: deleteArgs,
+        inputResponses: { confirm: { action: "accept", content: { confirm: true } } },
+        requestState: state,
+      }), protocolHeaders("tools/call", "harness_delete")),
+    );
+    expect((aliceAccept.body.result as { isError?: boolean }).isError).toBeUndefined();
+    vi.unstubAllGlobals();
   });
 });

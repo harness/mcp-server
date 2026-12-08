@@ -22,7 +22,7 @@ RUN pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src/ src/
 COPY apps/ apps/
-COPY scripts/preload-hf-model.mjs scripts/
+COPY scripts/build-skills.mjs scripts/preload-hf-model.mjs scripts/
 RUN pnpm build
 
 # Bake the local-search embedding model into the image (~23MB)
