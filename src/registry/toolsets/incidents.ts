@@ -1,6 +1,13 @@
 import type { ToolsetDefinition, BodySchema, EndpointSpec, ParamsSchema } from "../types.js";
 import { buildBodyNormalized } from "../../utils/body-normalizer.js";
-import { addRootCauseTheoryExtract, incidentGetExtract, offsetListExtract, projectIncident } from "../extractors.js";
+import {
+  actionItemExtract,
+  addRootCauseTheoryExtract,
+  incidentGetExtract,
+  keyEventExtract,
+  offsetListExtract,
+  projectIncident,
+} from "../extractors.js";
 import { MC_SCOPE } from "./scopes.js";
 import { isRecord } from "../../utils/type-guards.js";
 
@@ -181,6 +188,76 @@ const rootCauseTheoryStatusSchema: BodySchema = {
   ],
 };
 
+const DETECTORS_NOTE =
+  "AI SRE's detectors already record key events and action items from the incident's conversation (Slack, "
+  + "meeting transcripts), so add what they missed and fix what they got wrong rather than re-recording "
+  + "what was said.";
+
+const keyEventStatusDescription = "The incident's phase at the event: NEW, INVESTIGATING, FIXING, MONITORING or CLOSED";
+
+const keyEventOccurredAtDescription =
+  "When it happened, ISO-8601 with a time zone (e.g. 2026-11-12T13:30:00Z)";
+
+const addKeyEventSchema: BodySchema = {
+  description: "Key event to add (AddKeyEventRequest)",
+  fields: [
+    { name: "details", type: "string", required: true, description: "What happened" },
+    { name: "occurredAt", type: "string", required: false, description: `${keyEventOccurredAtDescription}; defaults to now` },
+    { name: "status", type: "string", required: false, description: `${keyEventStatusDescription}; defaults to NEW` },
+  ],
+};
+
+const updateKeyEventSchema: BodySchema = {
+  description:
+    "Parts of the key event to change (UpdateKeyEventRequest). Omitted fields are unchanged; give at least one",
+  fields: [
+    { name: "details", type: "string", required: false, description: "What happened" },
+    { name: "occurredAt", type: "string", required: false, description: keyEventOccurredAtDescription },
+    { name: "status", type: "string", required: false, description: keyEventStatusDescription },
+  ],
+};
+
+const removeKeyEventSchema: BodySchema = {
+  description: "Why the key event is being removed (RemoveKeyEventRequest)",
+  fields: [
+    { name: "reason", type: "string", required: true, description: "Why the key event is wrong" },
+  ],
+};
+
+const keyEventParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "key_event_id", required: true, description: "Key event id (keyEvents[].id from harness_get on the incident)" },
+  ],
+};
+
+const KEY_EVENT_EDIT_RULES =
+  "When the caller's credential is the project's bound Agent Account, only AI-generated key events "
+  + "(aiGenerated) can be changed, not ones a person wrote.";
+
+const addActionItemSchema: BodySchema = {
+  description: "Action item to add (AddActionItemRequest)",
+  fields: [
+    { name: "value", type: "string", required: true, description: "What needs to be done" },
+    { name: "details", type: "string", required: false, description: "More detail on the action item" },
+  ],
+};
+
+const updateActionItemSchema: BodySchema = {
+  description:
+    "Parts of the action item to change (UpdateActionItemRequest). Omitted fields are unchanged; give at least one",
+  fields: [
+    { name: "value", type: "string", required: false, description: "What needs to be done" },
+    { name: "details", type: "string", required: false, description: "More detail; an empty string clears it" },
+    { name: "complete", type: "boolean", required: false, description: "Whether the action item is done" },
+  ],
+};
+
+const actionItemParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "action_item_id", required: true, description: "Action item id (actionItems[].id from harness_get on the incident)" },
+  ],
+};
+
 function rootCauseTheoryStatusAction(
   pathSuffix: "confirm" | "rule-out" | "undo",
   effect: string,
@@ -204,13 +281,14 @@ function rootCauseTheoryStatusAction(
 export const incidentsToolset: ToolsetDefinition = {
   name: "incidents",
   displayName: "AI-SRE Incidents",
-  description: "Harness AI-SRE incident-management — list, inspect, create, update, and close incidents, and add, confirm, rule out, or undo their root-cause theories",
+  description: "Harness AI-SRE incident-management — list, inspect, create, update, and close incidents, manage their root-cause theories, and correct their key events and action items",
   resources: [
     {
       resourceType: "incident",
       displayName: "Incident",
       description: "AI-SRE incident-management entity. Supports list/get/create/update plus close and "
-        + "root-cause theory actions (add, confirm, rule out, undo). "
+        + "root-cause theory actions (add, update, remove, confirm, rule out, undo), plus key event and action "
+        + "item actions. "
         + "This entity carries current state only — the incident's history (runbook runs, pages, notes, status "
         + "changes) is a separate resource: harness_list(resource_type='activity_timeline', "
         + "filters={activity_id: <prettyId>}). An empty keyEvents here does not mean nothing happened.",
@@ -365,6 +443,74 @@ export const incidentsToolset: ToolsetDefinition = {
             + "To keep a theory on record as excluded, use rule_out_root_cause_theory instead. "
             + THEORY_EDIT_RULES
             + " Returns the updated incident.",
+        },
+        add_key_event: {
+          method: "POST",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/key-events",
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { incident_id: "incidentId" },
+          bodyBuilder: buildBodyNormalized(),
+          bodySchema: addKeyEventSchema,
+          responseExtractor: keyEventExtract,
+          actionDescription:
+            "Add a key event to an incident's timeline. " + DETECTORS_NOTE + " The key event is AI-generated "
+            + "when the caller's credential is the project's bound Agent Account, and otherwise recorded as "
+            + "written by the caller. Returns the key event with its id.",
+        },
+        update_key_event: {
+          method: "PATCH",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/key-events/{keyEventId}",
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { incident_id: "incidentId", key_event_id: "keyEventId" },
+          paramsSchema: keyEventParamsSchema,
+          bodyBuilder: buildBodyNormalized(),
+          bodySchema: updateKeyEventSchema,
+          responseExtractor: keyEventExtract,
+          actionDescription:
+            "Change a key event's details, time or status. Pass key_event_id via params and only the parts that "
+            + "change in the body. " + KEY_EVENT_EDIT_RULES + " Returns the key event as changed.",
+        },
+        remove_key_event: {
+          method: "POST",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/key-events/{keyEventId}/remove",
+          // Deletes the key event with no undo, so it prompts (or needs confirm: true) like any delete.
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          pathParams: { incident_id: "incidentId", key_event_id: "keyEventId" },
+          paramsSchema: keyEventParamsSchema,
+          bodyBuilder: buildBodyNormalized(),
+          bodySchema: removeKeyEventSchema,
+          responseExtractor: incidentGetExtract,
+          actionDescription:
+            "Delete a wrong key event from an incident's timeline. Pass key_event_id via params and body.reason. "
+            + KEY_EVENT_EDIT_RULES + " Returns the updated incident.",
+        },
+        add_action_item: {
+          method: "POST",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/action-items",
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { incident_id: "incidentId" },
+          bodyBuilder: buildBodyNormalized(),
+          bodySchema: addActionItemSchema,
+          responseExtractor: actionItemExtract,
+          actionDescription:
+            "Add an action item to an incident. " + DETECTORS_NOTE + " The action item is AI-generated when the "
+            + "caller's credential is the project's bound Agent Account. Returns the action item with its id.",
+        },
+        update_action_item: {
+          method: "PATCH",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/action-items/{actionItemId}",
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { incident_id: "incidentId", action_item_id: "actionItemId" },
+          paramsSchema: actionItemParamsSchema,
+          bodyBuilder: buildBodyNormalized(),
+          bodySchema: updateActionItemSchema,
+          responseExtractor: actionItemExtract,
+          actionDescription:
+            "Change an action item's text, or mark it complete or incomplete. Pass action_item_id via params and "
+            + "only the parts that change in the body. Any caller can mark any action item complete or incomplete. "
+            + "Action items from the incident's template can't have their text changed, and when the caller's "
+            + "credential is the project's bound Agent Account, only AI-generated action items (aiGenerated) "
+            + "can. Returns the action item as changed.",
         },
         confirm_root_cause_theory: rootCauseTheoryStatusAction(
           "confirm",
