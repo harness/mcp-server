@@ -1,9 +1,12 @@
 import type { ToolsetDefinition, BodySchema, FilterFieldSpec } from "../types.js";
 import { passthrough, harV3ListExtract } from "../extractors.js";
-import { V3_SCOPE_PARAMS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC } from "./registries-v3.js";
+import { V3_SCOPE_PARAMS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC } from "./har-common.js";
+import {
+  LIFECYCLE_ACTIONS, lifecycleRuleBody, lifecycleRuleCreateSchema, lifecycleRuleUpdateSchema,
+  updatePreflight, enablePreflight, disablePreflight,
+} from "./registries-lifecycle-writes.js";
 
 const LIFECYCLE_SCOPES = ["account", "org", "project"] as const;
-const LIFECYCLE_ACTIONS = ["DELETE", "PROTECT"];
 const LIFECYCLE_EXECUTION_STATUSES = ["PENDING", "INPROGRESS", "SUCCESS", "FAILED"];
 
 const lifecycleScopeFilter: FilterFieldSpec = {
@@ -58,22 +61,28 @@ const dryRunBody = (input: Record<string, unknown>): Record<string, unknown> => 
   return { policyId: policyId.trim() };
 };
 
+const enabledPatch = (enabled: boolean) => (): Record<string, unknown> => ({ enabled });
+const NO_BODY: BodySchema = { description: "No body. Pass resource_id = rule_id.", fields: [] };
+
 /**
- * HAR v3 lifecycle (retention / cleanup) toolset — reads plus dry run.
+ * Artifact Registry lifecycle (retention / cleanup) toolset.
  *
  * Lifecycle rules have no v1 equivalent, so like `registries-firewall` this is
  * default-enabled rather than gated behind the `registries-v3` opt-in.
  * Rules, executions and stats exist at account, org and project scope.
  *
- * Rule create/update/patch/delete and execution revert are deliberately not
- * exposed: they can delete artifacts and need explicit gating first.
+ * Rule writes go through the checks in `./registries-lifecycle-writes.js`, which keep an agent from
+ * scheduling deletions without a dry run. Update is the partial PATCH; the full-replace PUT is not
+ * exposed because omitted fields (criteria, schedule, filterConfig) would be cleared. Execution revert
+ * is not exposed.
  */
 export const registriesLifecycleToolset: ToolsetDefinition = {
   name: "registries-lifecycle",
   displayName: "Artifact Registry Lifecycle",
   description:
     "Harness Artifact Registry lifecycle (retention/cleanup) rules, executions, execution items and stats, " +
-    "plus a dry run that reports which versions a rule would delete without deleting anything.",
+    "a dry run that reports which versions a rule would delete without deleting anything, and rule " +
+    "create/update/enable/disable/delete.",
   optIn: false,
   resources: [
     {
@@ -81,7 +90,8 @@ export const registriesLifecycleToolset: ToolsetDefinition = {
       displayName: "Lifecycle Rule",
       description:
         "Artifact Registry retention rule: DELETE (cleanup) or PROTECT, its criteria (KEEP_LAST_N / AGE_BASED / UNUSED_FOR), " +
-        "target registries, package filters and schedule. Actions: dry_run previews what a rule would delete; stats gives scope totals.",
+        "target registries, package filters and schedule. A DELETE rule deletes only when enabled and scheduled. " +
+        "Actions: dry_run previews what a rule would delete, enable / disable turn it on or off, stats gives scope totals.",
       toolset: "registries-lifecycle",
       scope: "project",
       supportedScopes: LIFECYCLE_SCOPES,
@@ -123,8 +133,75 @@ export const registriesLifecycleToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           description: "Get a lifecycle rule by ID",
         },
+        create: {
+          method: "POST",
+          path: "/har/api/v3/lifecycle/rules",
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => lifecycleRuleBody("create", input),
+          responseExtractor: passthrough,
+          description:
+            "Create a lifecycle rule at the requested scope. The backend enables it at once, so a DELETE rule needs " +
+            "criteria and no schedule: create it, dry-run it, then add the schedule with harness_update.",
+          bodySchema: lifecycleRuleCreateSchema,
+        },
+        update: {
+          method: "PATCH",
+          path: "/har/api/v3/lifecycle/rules/{id}",
+          pathParams: { rule_id: "id" },
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          preflight: updatePreflight,
+          bodyBuilder: (input) => lifecycleRuleBody("update", input),
+          responseExtractor: passthrough,
+          description:
+            "Change only the fields passed, from the rule's owner scope. " +
+            "Scheduling a DELETE rule needs a successful dry run since its last change, within 24 hours, and cannot " +
+            "change what it selects in the same call; an enabled, scheduled DELETE rule must be disabled first.",
+          bodySchema: lifecycleRuleUpdateSchema,
+        },
+        delete: {
+          method: "DELETE",
+          path: "/har/api/v3/lifecycle/rules/{id}",
+          pathParams: { rule_id: "id" },
+          // DeleteLifecycleRuleV3 takes only account_identifier; the backend finds the owner scope from the rule.
+          scope: "account",
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          responseExtractor: passthrough,
+          confirmNote:
+            "This removes the rule from every scope it applies to. If it is a PROTECT rule, the versions it " +
+            "protects can be deleted by cleanup rules.",
+          description: "Delete a lifecycle rule by ID, needing delete permission at the rule's owner scope.",
+        },
       },
       executeActions: {
+        enable: {
+          method: "PATCH",
+          path: "/har/api/v3/lifecycle/rules/{id}",
+          pathParams: { rule_id: "id" },
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          preflight: enablePreflight,
+          bodyBuilder: enabledPatch(true),
+          bodySchema: NO_BODY,
+          responseExtractor: passthrough,
+          confirmNote: "If this is a scheduled DELETE rule, it deletes the versions it selects on each run.",
+          actionDescription:
+            "Turn a lifecycle rule on, from its owner scope (resource_id = rule_id). A DELETE rule needs a successful " +
+            "dry run since its last change, within 24 hours.",
+        },
+        disable: {
+          method: "PATCH",
+          path: "/har/api/v3/lifecycle/rules/{id}",
+          pathParams: { rule_id: "id" },
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          preflight: disablePreflight,
+          bodyBuilder: enabledPatch(false),
+          bodySchema: NO_BODY,
+          responseExtractor: passthrough,
+          confirmNote: "If this is a PROTECT rule, the versions it protects can be deleted by cleanup rules.",
+          actionDescription:
+            "Turn a lifecycle rule off, from its owner scope (resource_id = rule_id). Stops a DELETE rule's scheduled " +
+            "runs; a disabled PROTECT rule no longer protects versions.",
+        },
         dry_run: {
           method: "POST",
           path: "/har/api/v3/lifecycle/executions",

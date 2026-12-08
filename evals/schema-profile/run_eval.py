@@ -21,6 +21,8 @@ from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.types import JSONRPCRequest
+from pydantic import AnyUrl, BaseModel
 from anthropic import AsyncAnthropic
 
 from harness_evals.core.eval_case import EvalCase
@@ -86,7 +88,29 @@ def find(obj: object, key: str, value: object) -> bool:
     return False
 
 
-def score_case(golden: dict, calls: list[dict]) -> dict:
+class _SkillsListRequest(BaseModel):
+    method: str = "skills/list"
+    params: dict = {}
+
+
+class _SkillsListResult(BaseModel):
+    skills: list[dict] = []
+
+
+OPEN_SKILL_FILE_TOOL = {
+    "name": "open_skill_file",
+    "description": "Read a skill's SKILL.md or one of its manifest supporting files (e.g. skill://<name>/SKILL.md) ONLY when the user's request matches that skill's 'Use when' criteria.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"uri": {"type": "string", "description": "skill:// URI from the available skills catalog"}},
+        "required": ["uri"],
+    },
+}
+
+
+def score_case(golden: dict, all_calls: list[dict]) -> dict:
+    skill_calls = [c for c in all_calls if c["name"] == "open_skill_file"]
+    calls = [c for c in all_calls if c["name"] != "open_skill_file"]
     exp_tool, exp_args = golden["expected_tool"], dict(golden["expected_args"])
     if exp_tool not in SCOPED_TOOLS:
         exp_args = {k: v for k, v in exp_args.items() if k not in ("org_id", "project_id")}
@@ -131,7 +155,10 @@ def score_case(golden: dict, calls: list[dict]) -> dict:
         "expected_operation": expected_operation,
         "operation_filter_hit": operation_filter_hit,
         "catalog_skipped": catalog_skipped,
-        "tool_calls": calls,
+        "skill_reads": len(skill_calls),
+        "read_only": bool(golden["read_only"]),
+        "false_skill_activation": bool(golden["read_only"] and len(skill_calls) > 0),
+        "tool_calls": all_calls,
     }
 
 
@@ -156,9 +183,14 @@ async def run_case(client: AsyncAnthropic, session: ClientSession, model: str, t
         for tu in tool_uses:
             args = tu.input if isinstance(tu.input, dict) else {}
             try:
-                result = await session.call_tool(tu.name, args)
-                text = "".join(getattr(p, "text", "") for p in result.content)[:tool_result_chars]
-                is_error = bool(result.is_error)
+                if tu.name == "open_skill_file":
+                    rr = await session.read_resource(AnyUrl(str(args.get("uri", ""))))
+                    text = "".join(getattr(c, "text", "") for c in rr.contents)[:tool_result_chars]
+                    is_error = False
+                else:
+                    result = await session.call_tool(tu.name, args)
+                    text = "".join(getattr(p, "text", "") for p in result.content)[:tool_result_chars]
+                    is_error = bool(getattr(result, "isError", None) or getattr(result, "is_error", False))
             except Exception as exc:  # e.g. client-side outputSchema validation failure
                 text, is_error = f"client error: {type(exc).__name__}: {str(exc)[:300]}", True
             calls.append({"name": tu.name, "args": args, "is_error": is_error, "output": text})
@@ -171,6 +203,7 @@ async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["full", "compact"], required=True)
     ap.add_argument("--instructions", choices=["on", "off"], default="on")
+    ap.add_argument("--skills", choices=["off", "on"], default="off", help="Enable SEP-2640 Skills over MCP catalog to measure routing & false-activation rate")
     ap.add_argument("--model", default="claude-haiku-5-5")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--concurrency", type=int, default=4)
@@ -194,6 +227,7 @@ async def main() -> None:
         "HARNESS_BASE_URL": f"http://127.0.0.1:{port}",
         "HARNESS_ALLOW_HTTP": "true",
         "HARNESS_SCHEMA_MODE": args.mode,
+        "HARNESS_MCP_SKILLS": "auto" if args.skills == "on" else "off",
         "LOG_LEVEL": "error",
     }
     env.pop("HARNESS_ORG", None)
@@ -204,9 +238,23 @@ async def main() -> None:
     async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
         init = await session.initialize()
         listed = (await session.list_tools()).tools
-        tools = [{"name": t.name, "description": t.description or "", "input_schema": t.input_schema} for t in listed]
+        tools = [
+            {"name": t.name, "description": t.description or "", "input_schema": getattr(t, "inputSchema", None) or getattr(t, "input_schema", {})}
+            for t in listed
+        ]
         schema_bytes = len(json.dumps([t.model_dump(by_alias=True, exclude_none=True) for t in listed]))
         system = SYSTEM + (("\n\n" + init.instructions) if args.instructions == "on" and init.instructions else "")
+        skills_frontmatter_bytes = 0
+        if args.skills == "on":
+            skills_res = await session.send_request(_SkillsListRequest(), _SkillsListResult)
+            skills_frontmatter_bytes = len(json.dumps([s.get("frontmatter", {}) for s in skills_res.skills]))
+            if skills_res.skills:
+                tools.append(OPEN_SKILL_FILE_TOOL)
+                cat_lines = "\n".join(
+                    f"- {s['frontmatter']['name']} ({s['uri']}): {s['frontmatter']['description']}"
+                    for s in skills_res.skills
+                )
+                system += f"\n\nAvailable MCP Skills (load via open_skill_file ONLY when matching 'Use when'):\n{cat_lines}"
 
         sem = asyncio.Semaphore(args.concurrency)
         started = time.time()
@@ -225,9 +273,13 @@ async def main() -> None:
     summary = {
         "mode": args.mode,
         "instructions": args.instructions,
+        "skills": args.skills,
         "model": args.model,
         "cases": n,
         "tools_list_bytes": schema_bytes,
+        "skills_frontmatter_bytes": skills_frontmatter_bytes,
+        "false_skill_activation_rate": sum(s["false_skill_activation"] for s in scored) / max(1, sum(1 for s in scored if s["read_only"])),
+        "skill_reads_per_task": statistics.mean(s["skill_reads"] for s in scored),
         "wasted_calls_per_task": statistics.mean(s["wasted_calls"] for s in scored),
         "by_category": {c: round(sum(s["any_call_correct"] for s in scored if s["category"] == c) / sum(1 for s in scored if s["category"] == c), 2) for c in sorted({s["category"] for s in scored})},
         "first_call_correct": sum(s["first_call_correct"] for s in scored) / n,
@@ -258,7 +310,7 @@ async def main() -> None:
         "elapsed_s": round(time.time() - started, 1),
     }
     print(json.dumps(summary, indent=2))
-    out = args.out or str(HERE / "results" / f"{args.model}_{args.mode}{args.tag}_instr-{args.instructions}.json")
+    out = args.out or str(HERE / "results" / f"{args.model}_{args.mode}{args.tag}_instr-{args.instructions}_skills-{args.skills}.json")
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text(json.dumps({"summary": summary, "cases": scored}, indent=2))
 
