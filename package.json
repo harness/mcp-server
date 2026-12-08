@@ -134,7 +134,8 @@
       "adm-zip": ">=0.6.1",
       "@opentelemetry/core": ">=2.8.0",
       "qs": ">=6.16.1",
-      "proxy-addr": ">=2.0.8"
+      "proxy-addr": ">=2.0.8",
+      "cross-spawn": "^7.1.2"
     }
   },
   "packageManager": "pnpm@10.18.2",
