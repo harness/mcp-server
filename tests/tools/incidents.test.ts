@@ -1081,6 +1081,19 @@ describe("incident_transcript", () => {
     expect(JSON.stringify(parseResult(result))).toContain("unexpected payload");
   });
 
+  it("fails loudly when the list response has a non-numeric totalCount", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ entities: [summary], totalCount: "1" });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_list", {
+      resource_type: "incident_transcript",
+      filters: { incident_id: "INC-7" },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("unexpected payload");
+  });
+
   it("lists an incident with no meetings as an empty page", async () => {
     const mockRequest = vi.fn().mockResolvedValue({ entities: [], totalCount: 0 });
     const { registerListTool } = await import("../../src/tools/harness-list.js");
