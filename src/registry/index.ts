@@ -370,6 +370,9 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   appsec_ast_scan: "api_security_scan",
   appsec_inventory_trend: "api_inventory_trend",
   appsec_datatype: "sensitive_datatype",
+  appsec_ast_auth_hook: "api_security_auth_hook",
+  appsec_ast_plugin: "api_security_test_plugin",
+  appsec_ast_red_agent: "api_security_red_agent",
   // Resilience Agent (`alias: resilience`)
   chaos_experiment: "experiment",
   chaos_experiment_run: "experiment_run",

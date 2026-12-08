@@ -255,12 +255,16 @@ describe("Toolset structural validation", () => {
       expect(issues).toEqual([]);
     });
 
+    // GraphQL mutations always travel as POST to the GraphQL endpoint.
+    const isGraphqlMutation = (spec: { method: string; path?: unknown }): boolean =>
+      spec.method === "POST" && typeof spec.path === "string" && spec.path.endsWith("/graphql");
+
     it("delete operations use DELETE", () => {
       const issues: string[] = [];
       for (const type of allFullTypes) {
         const def = fullRegistry.getResource(type);
         const deleteSpec = def.operations.delete;
-        if (deleteSpec && deleteSpec.method !== "DELETE") {
+        if (deleteSpec && deleteSpec.method !== "DELETE" && !isGraphqlMutation(deleteSpec)) {
           issues.push(`${type}.delete: unexpected method ${deleteSpec.method}`);
         }
       }
@@ -272,7 +276,7 @@ describe("Toolset structural validation", () => {
       for (const type of allFullTypes) {
         const def = fullRegistry.getResource(type);
         const updateSpec = def.operations.update;
-        if (updateSpec && updateSpec.method !== "PUT" && updateSpec.method !== "PATCH") {
+        if (updateSpec && updateSpec.method !== "PUT" && updateSpec.method !== "PATCH" && !isGraphqlMutation(updateSpec)) {
           issues.push(`${type}.update: unexpected method ${updateSpec.method}`);
         }
       }

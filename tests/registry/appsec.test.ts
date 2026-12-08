@@ -50,7 +50,7 @@ describe("AppSec Toolset & Config", () => {
       expect(optInReg.getAllResourceTypes()).not.toContain("appsec_query");
     });
 
-    it("pins the appsec toolset to read-only resources", () => {
+    it("pins the appsec toolset resources and allows writes only on appsec_ast_red_agent", () => {
       const reg = new Registry(makeConfig());
       const appsecToolset = reg.getAllToolsets().find((t) => t.name === "appsec")!;
 
@@ -65,13 +65,32 @@ describe("AppSec Toolset & Config", () => {
         "appsec_ast_scan",
         "appsec_inventory_trend",
         "appsec_datatype",
+        "appsec_ast_auth_hook",
+        "appsec_ast_plugin",
+        "appsec_ast_red_agent",
       ]);
 
       for (const resource of appsecToolset.resources) {
+        if (resource.resourceType === "appsec_ast_red_agent") continue;
         expect(resource.operations.create, resource.resourceType).toBeUndefined();
         expect(resource.operations.update, resource.resourceType).toBeUndefined();
         expect(resource.operations.delete, resource.resourceType).toBeUndefined();
       }
+
+      const redAgent = appsecToolset.resources.find((r) => r.resourceType === "appsec_ast_red_agent")!;
+      expect(Object.keys(redAgent.operations).sort()).toEqual(["create", "delete", "update"]);
+      expect(redAgent.operations.create!.operationPolicy).toEqual({ risk: "medium_write", retryPolicy: "do_not_retry" });
+      expect(redAgent.operations.update!.operationPolicy).toEqual({ risk: "medium_write", retryPolicy: "do_not_retry" });
+      expect(redAgent.operations.delete!.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+    });
+
+    it("blocks appsec_ast_red_agent writes in HARNESS_READ_ONLY mode before any request", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: {} }));
+      const registry = new Registry(makeConfig({ HARNESS_READ_ONLY: true }));
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "create", { body: { name: "a", goal: "g" } }),
+      ).rejects.toThrow(/Read-only mode is enabled/);
+      expect(calls).toHaveLength(0);
     });
 
     it("defines compactItem on every AppSec list resource and never sets skipCompact", () => {
@@ -767,6 +786,457 @@ describe("AppSec Toolset & Config", () => {
         dataTypeId: "dt-1",
         name: "VISA Credit Card",
       });
+    });
+  });
+
+  describe("appsec_ast_auth_hook", () => {
+    const hooksResponse = {
+      data: {
+        allAstHooksV2: {
+          count: 3,
+          total: 3,
+          results: [
+            {
+              createdBy: "alice",
+              astHookTestStatus: "PASSED",
+              astHookV2: {
+                id: "hook-1",
+                name: "Prod Login",
+                description: "JWT login for prod",
+                role: "ADMIN",
+                hookMode: "NORMAL",
+                authMechanismV2: "JWT",
+                isDraft: false,
+                scope: { environmentScope: { environmentIds: ["prod"] } },
+                __typename: "AstHookV2",
+              },
+            },
+            {
+              createdBy: "bob",
+              astHookTestStatus: null,
+              astHookV2: {
+                id: "hook-2",
+                name: "Staging Basic",
+                hookMode: "NORMAL",
+                authMechanismV2: "BASIC_AUTH",
+                isDraft: true,
+                scope: null,
+              },
+            },
+            {
+              createdBy: "carol",
+              astHookTestStatus: "FAILED",
+              astHookV2: { id: "hook-3", name: "Script Hook", hookMode: "ADVANCED", authMechanismV2: "CUSTOM", isDraft: false },
+            },
+          ],
+        },
+      },
+    };
+
+    it("lists hooks with lightweight fields only and never selects the hook script or credentials", async () => {
+      const { client, calls } = makeMockClient(() => hooksResponse);
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_auth_hook", "list", {})) as {
+        items: Array<Record<string, unknown>>;
+        total: number;
+      };
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(calls[0]!.path).toBe("/graphql");
+      expect(body.query).toContain("allAstHooksV2");
+      expect(body.query).not.toContain("filterBy");
+      expect(body.query).not.toMatch(/advancedMode|hookScript|hookConfig/);
+      expect(res.total).toBe(3);
+      expect(res.items[0]).toEqual({
+        id: "hook-1",
+        name: "Prod Login",
+        description: "JWT login for prod",
+        role: "ADMIN",
+        hookMode: "NORMAL",
+        authMechanism: "JWT",
+        isDraft: false,
+        environmentIds: ["prod"],
+        lastTestStatus: "PASSED",
+        createdBy: "alice",
+      });
+      expect(res.items[1]).toMatchObject({ id: "hook-2", environmentIds: [], lastTestStatus: null });
+    });
+
+    it("passes environment_ids as a GraphQL variable inside filterBy", async () => {
+      const { client, calls } = makeMockClient(() => hooksResponse);
+      const registry = new Registry(makeConfig());
+      await registry.dispatch(client, "appsec_ast_auth_hook", "list", { environment_ids: "prod, staging" });
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(body.query).toContain("allAstHooksV2(filterBy: { environmentIds: $environmentIds })");
+      expect(body.variables).toEqual({ environmentIds: ["prod", "staging"] });
+    });
+
+    type HookListResult = {
+      items: Array<Record<string, unknown>>;
+      total: number;
+      unmatched_names?: string[];
+      ambiguous_names?: Array<{ name: string; candidates: Array<{ id: unknown; name: unknown }> }>;
+    };
+
+    it("resolves partial hook names by case-insensitive substring so users need not type the exact name", async () => {
+      const { client } = makeMockClient(() => hooksResponse);
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_auth_hook", "list", {
+        names: "LOGIN,script",
+      })) as HookListResult;
+
+      expect(res.items.map((i) => i.id)).toEqual(["hook-1", "hook-3"]);
+      expect(res.total).toBe(2);
+      expect(res.unmatched_names).toBeUndefined();
+      expect(res.ambiguous_names).toBeUndefined();
+    });
+
+    it("prefers an exact name over substring hits so a full name never comes back ambiguous", async () => {
+      const withBackup = structuredClone(hooksResponse);
+      withBackup.data.allAstHooksV2.results.push({
+        createdBy: "dave",
+        astHookTestStatus: "PASSED",
+        astHookV2: { id: "hook-4", name: "Prod Login Backup", hookMode: "NORMAL", authMechanismV2: "JWT", isDraft: false },
+      });
+      const { client } = makeMockClient(() => withBackup);
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_auth_hook", "list", {
+        names: ["prod login"],
+      })) as HookListResult;
+
+      expect(res.items.map((i) => i.id)).toEqual(["hook-1"]);
+      expect(res.ambiguous_names).toBeUndefined();
+    });
+
+    it("reports a term that hits several hooks as ambiguous, with its candidates, so the agent asks the user", async () => {
+      const { client } = makeMockClient(() => hooksResponse);
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_auth_hook", "list", {
+        names: "in,script",
+      })) as HookListResult;
+
+      expect(res.items.map((i) => i.id)).toEqual(["hook-1", "hook-2", "hook-3"]);
+      expect(res.ambiguous_names).toEqual([
+        {
+          name: "in",
+          candidates: [
+            { id: "hook-1", name: "Prod Login" },
+            { id: "hook-2", name: "Staging Basic" },
+          ],
+        },
+      ]);
+    });
+
+    it("lists names that match no hook in unmatched_names", async () => {
+      const { client } = makeMockClient(() => hooksResponse);
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_auth_hook", "list", {
+        names: "script,missing",
+      })) as HookListResult;
+
+      expect(res.items.map((i) => i.id)).toEqual(["hook-3"]);
+      expect(res.unmatched_names).toEqual(["missing"]);
+    });
+
+    it("pages hooks client-side with limit/offset while reporting the full total", async () => {
+      const { client } = makeMockClient(() => hooksResponse);
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_auth_hook", "list", { limit: 1, offset: 1 })) as {
+        items: Array<Record<string, unknown>>;
+        total: number;
+      };
+      expect(res.items.map((i) => i.id)).toEqual(["hook-2"]);
+      expect(res.total).toBe(3);
+    });
+
+    it("gets one hook by hook_id and 404s on an unknown id", async () => {
+      const { client } = makeMockClient(() => hooksResponse);
+      const registry = new Registry(makeConfig());
+      const hook = (await registry.dispatch(client, "appsec_ast_auth_hook", "get", { hook_id: "hook-3" })) as Record<string, unknown>;
+      expect(hook).toMatchObject({ id: "hook-3", name: "Script Hook", hookMode: "ADVANCED" });
+
+      await expect(registry.dispatch(client, "appsec_ast_auth_hook", "get", { hook_id: "nope" })).rejects.toThrow(
+        /AppSec auth hook "nope" not found/,
+      );
+    });
+  });
+
+  describe("appsec_ast_plugin", () => {
+    const pluginsResponse = {
+      data: {
+        pluginOptions: {
+          plugins: [
+            {
+              name: "bola",
+              displayName: "Broken Object Level Authorization",
+              categoryName: "authorization",
+              categoryDisplayName: "Authorization",
+              description: "Tests BOLA",
+              tag: "OWASP-API1",
+              detectionType: "ACTIVE",
+              readinessStatus: "STABLE",
+              sourceType: "SYSTEM",
+              id: null,
+              potentialGeneratedVulnerabilityTypes: ["BOLA"],
+              pluginScope: null,
+            },
+            {
+              name: "sqli",
+              displayName: "SQL Injection",
+              categoryName: "injection",
+              categoryDisplayName: "Injection",
+              description: "Tests SQLi",
+              tag: "OWASP-API8",
+              detectionType: "ACTIVE",
+              readinessStatus: "HIGH_CONFIDENCE",
+              sourceType: "SYSTEM",
+              id: null,
+              potentialGeneratedVulnerabilityTypes: ["SQLI"],
+              pluginScope: null,
+            },
+            {
+              name: "my-custom",
+              displayName: "My Custom",
+              categoryName: "custom",
+              categoryDisplayName: "Custom",
+              description: "Team plugin",
+              tag: "custom",
+              detectionType: "PASSIVE",
+              readinessStatus: "STABLE",
+              sourceType: "CUSTOM",
+              id: "cp-1",
+              potentialGeneratedVulnerabilityTypes: [],
+              pluginScope: { environmentScope: { environmentIds: ["prod"] } },
+            },
+          ],
+        },
+      },
+    };
+
+    it("lists plugins without arguments and drops the bulky pluginDetails field", async () => {
+      const { client, calls } = makeMockClient(() => pluginsResponse);
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_plugin", "list", {})) as {
+        items: Array<Record<string, unknown>>;
+        total: number;
+      };
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(body.query).toContain("pluginOptions(pluginNames: $pluginNames, environmentIds: $environmentIds)");
+      expect(body.query).not.toContain("pluginDetails");
+      expect(body.variables).toEqual({ pluginNames: null, environmentIds: null });
+      expect(res.total).toBe(3);
+      expect(res.items[0]).toEqual({
+        name: "bola",
+        displayName: "Broken Object Level Authorization",
+        category: "Authorization",
+        description: "Tests BOLA",
+        tag: "OWASP-API1",
+        detectionType: "ACTIVE",
+        readinessStatus: "STABLE",
+        sourceType: "SYSTEM",
+        vulnerabilityTypes: ["BOLA"],
+      });
+      expect(res.items[2]).toMatchObject({ id: "cp-1", environmentIds: ["prod"] });
+    });
+
+    it("forwards names and environment_ids, and filters source_type/category client-side", async () => {
+      const { client, calls } = makeMockClient(() => pluginsResponse);
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_plugin", "list", {
+        names: "bola,sqli,my-custom",
+        environment_ids: ["prod"],
+        source_type: "system",
+        category: "inject",
+      })) as { items: Array<Record<string, unknown>>; total: number };
+
+      const body = calls[0]!.body as { variables: Record<string, unknown> };
+      expect(body.variables).toEqual({ pluginNames: ["bola", "sqli", "my-custom"], environmentIds: ["prod"] });
+      expect(res.items.map((i) => i.name)).toEqual(["sqli"]);
+      expect(res.total).toBe(1);
+    });
+
+    it("defaults to 20 plugins per page so 'show me a few plugins' stays small", async () => {
+      const many = Array.from({ length: 30 }, (_, i) => ({ ...pluginsResponse.data.pluginOptions.plugins[0], name: `p${i}` }));
+      const { client } = makeMockClient(() => ({ data: { pluginOptions: { plugins: many } } }));
+      const registry = new Registry(makeConfig());
+      const res = (await registry.dispatch(client, "appsec_ast_plugin", "list", {})) as {
+        items: Array<Record<string, unknown>>;
+        total: number;
+      };
+      expect(res.items).toHaveLength(20);
+      expect(res.total).toBe(30);
+    });
+
+    it("gets one plugin by plugin_name with pluginDetails and 404s on an unknown name", async () => {
+      const { client, calls } = makeMockClient(() => pluginsResponse);
+      const registry = new Registry(makeConfig());
+      const plugin = (await registry.dispatch(client, "appsec_ast_plugin", "get", { plugin_name: "sqli" })) as Record<string, unknown>;
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(body.query).toContain("pluginDetails");
+      expect(body.variables).toEqual({ pluginNames: ["sqli"], environmentIds: null });
+      expect(plugin).toMatchObject({ name: "sqli", displayName: "SQL Injection" });
+
+      await expect(registry.dispatch(client, "appsec_ast_plugin", "get", { plugin_name: "nope" })).rejects.toThrow(
+        /AppSec plugin "nope" not found/,
+      );
+    });
+  });
+
+  describe("appsec_ast_red_agent", () => {
+    it("creates a red agent with user text sent only as GraphQL variables", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { createRedAgent: { id: "ra-1", name: "orders" } } }));
+      const registry = new Registry(makeConfig());
+      const goal = 'Find BOLA in /orders" } }) { id } mutation { x';
+      const res = await registry.dispatch(client, "appsec_ast_red_agent", "create", {
+        body: { name: "orders", goal, authHookIds: ["hook-1"], cronExpression: "0 0 2 * * ?" },
+      });
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(calls[0]!.method).toBe("POST");
+      expect(calls[0]!.path).toBe("/graphql");
+      expect(body.query).toContain("mutation CreateRedAgent(");
+      expect(body.query).toContain(
+        "createRedAgent(create: { name: $name, configuration: { goal: $goal, authHookIds: $authHookIds, skipAuthHook: $skipAuthHook, cronExpression: $cronExpression } })",
+      );
+      expect(body.query).not.toContain("Find BOLA");
+      expect(body.variables).toEqual({
+        name: "orders",
+        goal,
+        authHookIds: ["hook-1"],
+        skipAuthHook: null,
+        cronExpression: "0 0 2 * * ?",
+      });
+      expect(res).toEqual({ id: "ra-1", name: "orders" });
+    });
+
+    it("accepts snake_case aliases and splits comma-separated hook ids", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { createRedAgent: { id: "ra-2", name: "n" } } }));
+      const registry = new Registry(makeConfig());
+      await registry.dispatch(client, "appsec_ast_red_agent", "create", {
+        body: { name: "n", goal: "g", auth_hook_ids: "hook-1, hook-2", skip_auth_hook: false },
+      });
+      const vars = (calls[0]!.body as { variables: Record<string, unknown> }).variables;
+      expect(vars).toMatchObject({ goal: "g", authHookIds: ["hook-1", "hook-2"], skipAuthHook: false, cronExpression: null });
+    });
+
+    it("rejects create without name or goal before sending a request", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: {} }));
+      const registry = new Registry(makeConfig());
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "create", { body: { name: "n" } }),
+      ).rejects.toThrow(/goal/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "create", { body: { goal: "g" } }),
+      ).rejects.toThrow(/name/);
+      expect(calls).toHaveLength(0);
+    });
+
+    it("updates only the schedule when only cronExpression is given, leaving name, goal and hooks untouched", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { updateRedAgent: { success: true } } }));
+      const registry = new Registry(makeConfig());
+      const res = await registry.dispatch(client, "appsec_ast_red_agent", "update", {
+        red_agent_id: "ra-1",
+        body: { cronExpression: "0 0 3 * * ?" },
+      });
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(body.query).toContain("mutation UpdateRedAgent($id: String!, $cronExpression: String)");
+      expect(body.query).toContain("updateRedAgent(update: { id: $id, configuration: { cronExpression: $cronExpression } })");
+      expect(body.query).not.toMatch(/\$name|\$goal|\$authHookIds|\$skipAuthHook/);
+      expect(body.variables).toEqual({ id: "ra-1", cronExpression: "0 0 3 * * ?" });
+      expect(res).toEqual({ id: "ra-1", success: true });
+    });
+
+    it("updates only the name without sending a configuration block", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { updateRedAgent: { success: true } } }));
+      const registry = new Registry(makeConfig());
+      await registry.dispatch(client, "appsec_ast_red_agent", "update", { red_agent_id: "ra-1", body: { name: " orders v2 " } });
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(body.query).toContain("updateRedAgent(update: { id: $id, name: $name })");
+      expect(body.query).not.toContain("configuration");
+      expect(body.variables).toEqual({ id: "ra-1", name: "orders v2" });
+    });
+
+    it("sends several given fields together, accepting snake_case aliases", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { updateRedAgent: { success: true } } }));
+      const registry = new Registry(makeConfig());
+      await registry.dispatch(client, "appsec_ast_red_agent", "update", {
+        red_agent_id: "ra-1",
+        body: { goal: "new goal", auth_hook_ids: "hook-1, hook-3", skip_auth_hook: false },
+      });
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(body.query).toContain(
+        "configuration: { goal: $goal, authHookIds: $authHookIds, skipAuthHook: $skipAuthHook }",
+      );
+      expect(body.variables).toEqual({ id: "ra-1", goal: "new goal", authHookIds: ["hook-1", "hook-3"], skipAuthHook: false });
+    });
+
+    it("clears the schedule with an empty cronExpression and the hooks with an empty authHookIds", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { updateRedAgent: { success: true } } }));
+      const registry = new Registry(makeConfig());
+      await registry.dispatch(client, "appsec_ast_red_agent", "update", {
+        red_agent_id: "ra-1",
+        body: { cronExpression: "", authHookIds: [] },
+      });
+
+      const body = calls[0]!.body as { variables: Record<string, unknown> };
+      expect(body.variables).toEqual({ id: "ra-1", authHookIds: [], cronExpression: "" });
+    });
+
+    it("rejects an update with no fields, or a blank name or goal, before sending a request", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { updateRedAgent: { success: true } } }));
+      const registry = new Registry(makeConfig());
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", { red_agent_id: "ra-1", body: {} }),
+      ).rejects.toThrow(/at least one of/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", { red_agent_id: "ra-1", body: { goal: "  " } }),
+      ).rejects.toThrow(/"goal" cannot be blank/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", { red_agent_id: "ra-1", body: { name: "" } }),
+      ).rejects.toThrow(/"name" cannot be blank/);
+      expect(calls).toHaveLength(0);
+    });
+
+    it("surfaces updateRedAgent success=false as an error", async () => {
+      const { client } = makeMockClient(() => ({ data: { updateRedAgent: { success: false } } }));
+      const registry = new Registry(makeConfig());
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", { red_agent_id: "ra-1", body: { goal: "g" } }),
+      ).rejects.toThrow(/updateRedAgent reported success=false/);
+    });
+
+    it("marks every update body field optional so a single field can be changed", () => {
+      const registry = new Registry(makeConfig());
+      const update = registry.getResource("appsec_ast_red_agent").operations.update!;
+      expect(update.bodySchema?.fields.filter((f) => f.required)).toEqual([]);
+      expect(update.confirmNote).toBeUndefined();
+    });
+
+    it("deletes a red agent by red_agent_id via deleteRedAgents", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { deleteRedAgents: { success: true } } }));
+      const registry = new Registry(makeConfig());
+      const res = await registry.dispatch(client, "appsec_ast_red_agent", "delete", { red_agent_id: "ra-9" });
+
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(body.query).toContain("deleteRedAgents(redAgentIdList: $ids)");
+      expect(body.variables).toEqual({ ids: ["ra-9"] });
+      expect(res).toEqual({ id: "ra-9", deleted: true });
+    });
+
+    it("rejects update and delete without red_agent_id", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: {} }));
+      const registry = new Registry(makeConfig());
+      await expect(registry.dispatch(client, "appsec_ast_red_agent", "delete", {})).rejects.toThrow(/red_agent_id/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", { body: { goal: "g" } }),
+      ).rejects.toThrow(/red_agent_id/);
+      expect(calls).toHaveLength(0);
     });
   });
 
