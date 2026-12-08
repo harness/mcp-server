@@ -1836,7 +1836,7 @@ In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARN
 | `chaos_application_map`          | x    | x   |        |        | x      |                                                                              |
 | `discovered_agent`               | x    |     |        |        |        |                                                                              |
 | `discovered_namespace`           | x    |     |        |        |        |                                                                              |
-| `discovered_service`             | x    |     |        |        |        |                                                                              |
+| `discovered_service`             | x    |     |        |        |        | `list_connections`, `list_dependencies`, `list_traffic`, `get_fault_params`, `list_buckets` |
 | `discovered_network_map`         | x    |     |        |        |        |                                                                              |
 | `chaos_guard_condition`          | x    | x   | x      | x      | x      |                                                                              |
 | `chaos_guard_rule`               | x    | x   | x      | x      | x      | `enable`                                                                     |
