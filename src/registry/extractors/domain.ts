@@ -220,17 +220,27 @@ function projectSentence(u: unknown): unknown {
   return out;
 }
 
+// A 2xx without the expected arrays is a contract break, not "no meetings": agents use this as the
+// fallback when incident get couldn't load descriptors, so an empty result would read as a false negative.
+function transcriptShapeError(endpoint: string, expected: string, raw: unknown): Error {
+  const got = isRecord(raw) ? `keys [${Object.keys(raw).join(", ")}]` : raw === null ? "null" : typeof raw;
+  return new Error(`Transcript ${endpoint} returned an unexpected payload: expected ${expected}, got ${got}.`);
+}
+
 export function transcriptListExtract(raw: unknown): unknown {
-  const entities = isRecord(raw) && Array.isArray(raw.entities) ? raw.entities : [];
-  const total = isRecord(raw) && typeof raw.totalCount === "number" ? raw.totalCount : 0;
-  return { items: entities.map(projectTranscriptSummary), total };
+  if (!isRecord(raw) || !Array.isArray(raw.entities) || typeof raw.totalCount !== "number") {
+    throw transcriptShapeError("list", "{ entities: [...], totalCount: number }", raw);
+  }
+  return { items: raw.entities.map(projectTranscriptSummary), total: raw.totalCount };
 }
 
 export function transcriptGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  if (!isRecord(raw)) return raw;
+  if (!isRecord(raw) || !Array.isArray(raw.sentences)) {
+    throw transcriptShapeError("get", "{ transcript, sentences: [...] }", raw);
+  }
   return {
     transcript: projectTranscriptSummary(raw.transcript),
-    sentences: Array.isArray(raw.sentences) ? raw.sentences.map(projectSentence) : [],
+    sentences: raw.sentences.map(projectSentence),
     pagination: cursorPagination(raw, input),
   };
 }

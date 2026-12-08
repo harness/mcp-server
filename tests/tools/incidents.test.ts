@@ -1068,7 +1068,7 @@ describe("incident_transcript", () => {
     expect(unknown).not.toHaveProperty("transcripts");
   });
 
-  it("lists nothing when the backend returns no transcripts envelope", async () => {
+  it("fails loudly when the list response has no entities array", async () => {
     const mockRequest = vi.fn().mockResolvedValue({});
     const { registerListTool } = await import("../../src/tools/harness-list.js");
     registerListTool(server, registry, makeClient(mockRequest));
@@ -1077,7 +1077,33 @@ describe("incident_transcript", () => {
       resource_type: "incident_transcript",
       filters: { incident_id: "INC-7" },
     });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("unexpected payload");
+  });
+
+  it("lists an incident with no meetings as an empty page", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ entities: [], totalCount: 0 });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_list", {
+      resource_type: "incident_transcript",
+      filters: { incident_id: "INC-7" },
+    });
+    expect(result.isError).toBeUndefined();
     expect(parseResult(result)).toEqual({ items: [], total: 0 });
+  });
+
+  it("fails loudly when the get response has no sentences array", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ transcript: summary });
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_get", {
+      resource_type: "incident_transcript", resource_id: "m-1", params: { incident_id: "INC-7" },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("unexpected payload");
   });
 
   it("rejects get without incident_id before calling the backend", async () => {
