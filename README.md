@@ -13,7 +13,7 @@ This server is built differently:
 - **11 tools, 276 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
 - **Full platform coverage.** 45 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
-- **35 prompt templates.** Pre-built prompts for common workflows: build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
+- **36 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
 - **Works everywhere.** Stdio transport for local clients (Claude Desktop, Cursor, Devin Desktop), HTTP transport for remote/shared deployments, Docker and Kubernetes ready.
 - **Zero-config start.** Just provide a Harness API key. Account ID is auto-extracted from PAT and SAT tokens, org/project defaults are optional, and toolset filtering lets you expose only what you need.
 - **Extensible by design.** Adding a new Harness resource means adding a declarative data file — no new tool registration, no schema changes, no prompt updates.
@@ -1993,6 +1993,14 @@ Security exemption execute workflow:
 
 ## MCP Prompts
 
+### Discovery
+
+
+| Prompt             | Description                                                                                                                                                                                                 | Parameters            |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `discover-harness` | Read official Harness product and developer docs before the first recommendation. Prioritizes CI, CD, and STO, then Platform, API, and Terraform. Returns a source-backed brief and does not call the API. | `focus` (optional)    |
+
+
 ### DevOps
 
 
@@ -2321,6 +2329,7 @@ src/
     pipeline-yaml.ts
     execution-summary.ts
   prompts/                          # MCP prompt templates
+    discover-harness.ts             # Discovery: learn CI, CD, STO, API, and Terraform from official docs
     build-deploy-app.ts             # DevOps: end-to-end build & deploy workflow
     debug-pipeline.ts               # DevOps: debug failed executions
     create-pipeline.ts              # DevOps: generate pipeline from requirements
@@ -2467,7 +2476,7 @@ HARNESS_AUTO_APPROVE_RISK=high_write
 
 ## Complementary Skills
 
-The Harness MCP server pairs well with **[Harness Skills](https://github.com/harness/harness-skills)** — a collection of ready-made Claude Code skills (slash commands) designed for common Harness workflows. Install them alongside this MCP server to get high-level automation like `/deploy`, `/rollback`, `/triage`, and more without writing custom prompts.
+The Harness MCP server pairs well with **[Harness Skills](https://github.com/harness/harness-skills)** — a collection of ready-made Claude Code skills (slash commands) designed for common Harness workflows. Install them alongside this MCP server to get high-level automation like `/deploy`, `/rollback`, `/triage`, and more without writing custom prompts. Clients that only have this server can run the `discover-harness` prompt first; it reads the same official CI, CD, STO, API, and Terraform sources as the `discover-harness` skill.
 
 ## Troubleshooting & Common Pitfalls
 
