@@ -17,6 +17,7 @@
   "scripts": {
     "build": "pnpm build:apps && tsc && node scripts/build-skills.mjs",
     "build:apps": "vite build --config apps/harness-app/vite.config.ts",
+    "smoke:pack": "node scripts/smoke-pack.mjs",
     "skills:baseline": "node scripts/skill-baseline.mjs",
     "dev": "tsc --watch",
     "start": "node build/index.js stdio",

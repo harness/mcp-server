@@ -36,6 +36,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm docs:check
 
+      - name: Smoke test packed install (stdio and HTTP via npx shim)
+        run: pnpm smoke:pack
+
       - name: Verify tag matches package version
         run: |
           PKG_VERSION=$(node -p "require('./package.json').version")
