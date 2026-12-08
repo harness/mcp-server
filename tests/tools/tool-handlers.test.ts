@@ -3406,6 +3406,9 @@ pipeline:
     expect(templateCall.method).toBe("POST");
     expect(templateCall.path).toBe("/pipeline/api/inputSets/template");
     expect(templateCall.params?.branch).toBe("feature/x");
+    expect(templateCall.params?.repoName).toBe("my-repo");
+    expect(templateCall.params?.connectorRef).toBe("gh_conn");
+    expect(templateCall.params?.storeType).toBe("REMOTE");
 
     const runCall = mockRequest.mock.calls[2]![0] as {
       method?: string;
@@ -3420,6 +3423,47 @@ pipeline:
     expect(runCall.params?.branch).toBe("feature/x");
     expect(runCall.params).not.toHaveProperty("pipelineBranchName");
     expect(runCall.params?.inputSetIdentifiers).toBeUndefined();
+  });
+
+  it("forwards remote Git context during flat-input runtime template resolution without input_set_ids", async () => {
+    const templateWithRequired = `pipeline:
+  identifier: "remote_flat_pipe"
+  variables:
+    - name: "environment"
+      type: "String"
+      value: "<+input>"
+`;
+    mockRequest
+      .mockResolvedValueOnce({ status: "SUCCESS", data: { inputSetTemplateYaml: templateWithRequired } })
+      .mockResolvedValueOnce({ data: { planExecutionId: "exec-remote-flat" } });
+
+    const result = await server.call("harness_execute", {
+      resource_type: "pipeline",
+      action: "run",
+      resource_id: "remote_flat_pipe",
+      inputs: { environment: "staging" },
+      params: {
+        store_type: "REMOTE",
+        connector_ref: "gh_conn",
+        repo_name: "my-repo",
+        pipeline_branch: "feature/x",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(mockRequest).toHaveBeenCalledTimes(2);
+
+    const templateCall = mockRequest.mock.calls[0]![0] as {
+      method?: string;
+      path?: string;
+      params?: Record<string, string | undefined>;
+    };
+    expect(templateCall.method).toBe("POST");
+    expect(templateCall.path).toBe("/pipeline/api/inputSets/template");
+    expect(templateCall.params?.branch).toBe("feature/x");
+    expect(templateCall.params?.repoName).toBe("my-repo");
+    expect(templateCall.params?.connectorRef).toBe("gh_conn");
+    expect(templateCall.params?.storeType).toBe("REMOTE");
   });
 
   it("merges input_set_ids into a full pipeline YAML STRING passed as inputs", async () => {

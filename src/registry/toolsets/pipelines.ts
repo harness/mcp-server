@@ -3,6 +3,7 @@ import type { ToolsetDefinition, BodySchema, ParamsSchema, PreflightContext } fr
 import { ngExtract, pageExtract, passthrough, v1ListExtract, runtimeInputExtract, runtimeInputV1Extract, runtimeInputTemplatePreflight, pipelineResolvedYamlExtract, executionInputsExtract, dynamicExecutionExtract, triggerListExtract } from "../extractors.js";
 import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
+import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import YAML from "yaml";
 
@@ -74,7 +75,7 @@ function normalizeTriggerBody(
 // ---------------------------------------------------------------------------
 
 const pipelineV1CreateSchema: BodySchema = {
-  description: "V1 pipeline definition. Pass pipeline_yaml (YAML string of the v1 pipeline definition), identifier, and name. The version field defaults to '1'. Alternatively, pass a raw YAML string as body — identifier (from pipeline.identifier or v1 pipeline.id) and name will be extracted from the YAML. You can also pass {pipeline: {...}} as a JSON object which will be serialized to YAML automatically. For remote/Git-backed pipelines, pass Git Experience fields via params (store_type, repo_name, branch, file_path, connector_ref) or body.git_details — they are sent in the JSON body, not as query params.",
+  description: "V1 pipeline definition. Pass pipeline_yaml (YAML string of the v1 pipeline definition), identifier, and name. The version field defaults to '1'. Alternatively, pass a raw YAML string as body — identifier (from pipeline.id) and name will be extracted from the YAML. You can also pass {pipeline: {...}} as a JSON object which will be serialized to YAML automatically. For remote/Git-backed pipelines, pass Git Experience fields via params (store_type, repo_name, branch, file_path, connector_ref) or body.git_details — they are sent in the JSON body, not as query params.",
   fields: [
     { name: "pipeline_yaml", type: "string", required: true, description: "Pipeline YAML string (the v1 pipeline definition including 'pipeline:' root key)" },
     { name: "identifier", type: "string", required: true, description: "Unique pipeline identifier" },
@@ -403,18 +404,28 @@ async function preparePipelineRetry({ client, input, registry, signal }: Preflig
   }
 }
 
-const pipelineGitUpdatePreflight = remoteGitUpdatePreflight({
+const rawPipelineGitUpdatePreflight = remoteGitUpdatePreflight({
   resourceType: "pipeline",
   idKeys: ["pipeline_id"],
   copyNameTo: "pipeline_name",
 });
 
-const pipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
+const pipelineGitUpdatePreflight = async (ctx: PreflightContext): Promise<void> => {
+  assertPipelineDialectMatch("pipeline", ctx.input.body);
+  await rawPipelineGitUpdatePreflight(ctx);
+};
+
+const rawPipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
   resourceType: "pipeline_v1",
   idKeys: ["pipeline_id"],
   getDefaults: { load_from_fallback_branch: true },
   copyNameTo: "pipeline_name",
 });
+
+const pipelineV1GitUpdatePreflight = async (ctx: PreflightContext): Promise<void> => {
+  assertPipelineDialectMatch("pipeline_v1", ctx.input.body);
+  await rawPipelineV1GitUpdatePreflight(ctx);
+};
 
 /**
  * Build the v1 JSON body for pipeline create/update.
@@ -427,6 +438,7 @@ const pipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
 function buildV1PipelineBody(input: Record<string, unknown>): Record<string, unknown> {
   const b = input.body as Record<string, unknown> | string | undefined;
   if (!b) throw new Error("body is required for v1 pipeline create/update");
+  assertPipelineDialectMatch("pipeline_v1", b);
 
   let pipelineYaml: string;
   let identifier: string | undefined;
@@ -606,6 +618,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           },
           bodyBuilder: (input) => {
             const b = input.body;
+            assertPipelineDialectMatch("pipeline", b);
             if (typeof b === "string") {
               return b;
             }
@@ -642,6 +655,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           },
           bodyBuilder: (input) => {
             const b = input.body;
+            assertPipelineDialectMatch("pipeline", b);
             if (typeof b === "string") {
               return b;
             }
@@ -864,7 +878,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           bodyBuilder: buildV1PipelineBody,
           responseExtractor: passthrough,
           paramsSchema: PIPELINE_V1_CREATE_PARAMS,
-          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from pipeline.identifier or v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
+          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
           bodySchema: pipelineV1CreateSchema,
         },
         update: {
