@@ -469,6 +469,9 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
               orgId: asString(input.org_id) || registry.orgId,
               projectId: asString(input.project_id) || registry.projectId,
               branch: asString(input.pipeline_branch) ?? asString(input.branch),
+              repoName: asString(input.repo_name),
+              connectorRef: asString(input.connector_ref),
+              storeType: asString(input.store_type),
             };
             resolved = materializedInputSetYaml
               ? await resolveRuntimeInputsWithBaseYaml(client, inputsToResolve, resolveOptions, materializedInputSetYaml)

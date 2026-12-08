@@ -363,6 +363,24 @@ describe("harness_schema static summary hints", () => {
       expect(allowed, resource_type).toEqual(expect.arrayContaining(hinted));
     }
   });
+
+  it("includes concise dialect authoring_notes on pipeline and pipeline_v1 static summaries", async () => {
+    const server = makeMcpServer();
+    registerSchemaTool(server, undefined, undefined, undefined);
+
+    const v0 = parseResult(await server.call("harness_schema", { resource_type: "pipeline" })) as {
+      authoring_notes?: string[];
+    };
+    expect(v0.authoring_notes?.join(" ")).toContain("failureStrategies");
+    expect(v0.authoring_notes?.join(" ")).toContain("spec.approvers");
+
+    const v1 = parseResult(await server.call("harness_schema", { resource_type: "pipeline_v1" })) as {
+      authoring_notes?: string[];
+    };
+    expect(v1.authoring_notes?.join(" ")).toContain("items: [{ id:");
+    expect(v1.authoring_notes?.join(" ")).toContain("${{ ... }} or <+...>");
+    expect(v1.authoring_notes?.join(" ")).toContain("parallel: { steps:");
+  });
 });
 
 describe("harness_schema template oneOf summary", () => {
