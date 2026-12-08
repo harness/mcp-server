@@ -1214,6 +1214,16 @@ export class Registry {
           throw elkErr;
         }
       }
+    } else if (spec.userFixableStatuses?.length) {
+      try {
+        raw = await client.request(requestOpts);
+      } catch (err: unknown) {
+        // A plain Error is what the tool layer returns as an actionable tool error.
+        if (err instanceof HarnessApiError && spec.userFixableStatuses.includes(err.statusCode)) {
+          throw new Error(err.message, { cause: err });
+        }
+        throw err;
+      }
     } else {
       raw = await client.request(requestOpts);
     }

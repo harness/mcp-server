@@ -1,9 +1,19 @@
-import { encodePathSegment } from "../../utils/path.js";
 import { requireLinkParams } from "../../utils/deep-links.js";
 import type { ToolsetDefinition, PathBuilderConfig, BodySchema } from "../types.js";
 import { ngExtract, harListExtract, harV3ListExtract, harV3DataObjectUnwrap, harV3Queued, passthrough } from "../extractors.js";
 import { buildIdListBody, requireIdParam } from "../../utils/body-normalizer.js";
+import { encodePathSegment } from "../../utils/path.js";
 import { V3_SCOPE_PARAMS, V3_STATS_MAX_IDS, statsBodySchema } from "./har-common.js";
+
+const REGISTRY_UUID_HINT = "the registry `uuid` from registry list/get";
+
+/** Builds /registries/{uuid}/rebuild-index[/{request_id}], rejecting blank or non-string ids before any request. */
+const rebuildIndexPath = (withRequest: boolean) => (input: Record<string, unknown>): string => {
+  const base = `/har/api/v3/registries/${encodePathSegment(requireIdParam(input, "registry_uuid", REGISTRY_UUID_HINT))}/rebuild-index`;
+  return withRequest
+    ? `${base}/${encodePathSegment(requireIdParam(input, "request_id", "the `id` returned by rebuild_index"))}`
+    : base;
+};
 
 /** Package types whose registries keep a rebuildable index (rebuildIndexSupportedPackageTypes). */
 const REBUILD_INDEX_PACKAGE_TYPES = "HELM_HTTP, RUBY, CONDA, CRAN, ALPINE and WOLFI";
@@ -214,8 +224,9 @@ export const registriesToolset: ToolsetDefinition = {
         },
         rebuild_index: {
           method: "POST",
-          path: "/har/api/v3/registries/{id}/rebuild-index",
-          pathParams: { registry_uuid: "id" },
+          path: "",
+          pathBuilder: rebuildIndexPath(false),
+          userFixableStatuses: [405],
           // RebuildRegistryIndexV3 takes only account_identifier; the registry UUID sets the scope.
           scope: "account",
           scopeParams: V3_SCOPE_PARAMS,
@@ -230,8 +241,8 @@ export const registriesToolset: ToolsetDefinition = {
         },
         rebuild_index_status: {
           method: "GET",
-          path: "/har/api/v3/registries/{id}/rebuild-index/{request_id}",
-          pathParams: { registry_uuid: "id", request_id: "request_id" },
+          path: "",
+          pathBuilder: rebuildIndexPath(true),
           scope: "account",
           scopeParams: V3_SCOPE_PARAMS,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -250,7 +261,7 @@ export const registriesToolset: ToolsetDefinition = {
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           skipScopeBodyInjection: true,
           bodyBuilder: (input) => ({
-            registryId: requireIdParam(input, "registry_uuid", "the registry `uuid` from registry list/get"),
+            registryId: requireIdParam(input, "registry_uuid", REGISTRY_UUID_HINT),
           }),
           responseExtractor: harV3Queued("The metadata rebuild"),
           confirmNote: (input) =>

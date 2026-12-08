@@ -107,7 +107,13 @@ describe("requireLinkParams", () => {
     expect(await resolve({ result: { id: "job-1" }, linkParams: { registryIdentifier: "" } })).toBeNull();
   });
 
-  it("leaves list results alone, since each item resolves its own link", async () => {
-    expect(await resolve({ result: { items: [{ identifier: "a" }] }, linkParams: {} })).toBeUndefined();
+  it("keeps links on a list whose items each carry an identifier or name", async () => {
+    expect(await resolve({ result: { items: [{ identifier: "a" }, { name: "b" }] }, linkParams: {} })).toBeUndefined();
+    expect(await resolve({ result: { items: [] }, linkParams: {} })).toBeUndefined();
+  });
+
+  it("omits every link when a list item cannot resolve its own (stats rows)", async () => {
+    expect(await resolve({ result: { items: [{ registryId: "u-1", downloadCount: 3 }] }, linkParams: {} })).toBeNull();
+    expect(await resolve({ result: { items: [{ identifier: "a" }, { identifier: "" }] }, linkParams: {} })).toBeNull();
   });
 });

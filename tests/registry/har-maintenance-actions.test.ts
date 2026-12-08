@@ -10,6 +10,7 @@ import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import { harV3Queued } from "../../src/registry/extractors.js";
+import { HarnessApiError } from "../../src/utils/errors.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 
 type Json = Record<string, unknown>;
@@ -137,6 +138,25 @@ describe("maintenance actions", () => {
     const { client, request } = mockClient();
     await expect(registry.dispatchExecute(client, type, action, input)).rejects.toThrow(message);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["rebuild_index", { registry_uuid: "   " }, /Pass registry_uuid.*\(got string\)/],
+    ["rebuild_index", { registry_uuid: 42 }, /registry_uuid.*\(got number\)/],
+    ["rebuild_index", { registry_uuid: { id: "r" } }, /registry_uuid.*\(got object\)/],
+    ["rebuild_index_status", { registry_uuid: "", request_id: "q" }, /Pass registry_uuid/],
+    ["rebuild_index_status", { registry_uuid: "r", request_id: " " }, /Pass request_id.*\(got string\)/],
+    ["rebuild_index_status", { registry_uuid: "r", request_id: 5 }, /request_id.*\(got number\)/],
+  ])("registry.%s rejects blank or non-string path ids before calling the API", async (action, input, message) => {
+    const { client, request } = mockClient();
+    await expect(registry.dispatchExecute(client, "registry", action, input)).rejects.toThrow(message);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("registry.rebuild_index trims ids and keeps them to one path segment", async () => {
+    const { client, request } = mockClient({ data: { id: "q", status: "PENDING" } });
+    await registry.dispatchExecute(client, "registry", "rebuild_index_status", { registry_uuid: " a/b ", request_id: " q?x " });
+    expect(onlyCall(request).path).toBe("/har/api/v3/registries/a%2Fb/rebuild-index/q%3Fx");
   });
 
   it("sets the risk and retry policy for every action", () => {
@@ -277,5 +297,44 @@ describe("maintenance actions through harness_execute", () => {
     );
     expect(result.isError).toBeUndefined();
     expect(onlyCall(request).path).toBe("/har/api/v3/registries/r/rebuild-index/q");
+  });
+});
+
+describe("documented request failures come back as tool errors", () => {
+  async function setup(status: number) {
+    const tools = new Map<string, { handler: (...a: unknown[]) => Promise<ToolResult> }>();
+    const server = {
+      server: { getClientCapabilities: () => ({}) },
+      registerTool: vi.fn((name: string, _schema: unknown, handler: (...a: unknown[]) => Promise<ToolResult>) => {
+        tools.set(name, { handler });
+      }),
+    };
+    const config = makeConfig();
+    const request = vi.fn().mockRejectedValue(new HarnessApiError(`HTTP ${status}: backend said no`, status));
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerExecuteTool(server as never, new Registry(config), { request } as unknown as HarnessClient, config);
+    return tools.get("harness_execute")!;
+  }
+  const run = (tool: { handler: (...a: unknown[]) => Promise<ToolResult> }, args: Json) =>
+    tool.handler({ confirm: true, ...args }, toolHandlerContext(new AbortController().signal, ACCEPTED_CONFIRMATION));
+
+  it.each([
+    ["registry", "rebuild_index", { params: { registry_uuid: "r" } }, 405],
+    ["package", "rebuild_index", { resource_id: "p" }, 405],
+    ["package_version", "copy", { resource_id: "v", params: { target_registry_uuid: "r" } }, 405],
+    ["package_version", "copy", { resource_id: "v", params: { target_registry_uuid: "r" } }, 409],
+  ])("%s.%s %i is returned to the agent, not thrown", async (resource_type, action, args, status) => {
+    const result = await run(await setup(status), { resource_type, action, ...args });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain(`HTTP ${status}: backend said no`);
+  });
+
+  it("still throws statuses an action does not declare", async () => {
+    await expect(
+      run(await setup(500), { resource_type: "package_version", action: "copy", resource_id: "v", params: { target_registry_uuid: "r" } }),
+    ).rejects.toThrow(/backend said no/);
+    await expect(
+      run(await setup(409), { resource_type: "registry", action: "rebuild_index", params: { registry_uuid: "r" } }),
+    ).rejects.toThrow(/backend said no/);
   });
 });
