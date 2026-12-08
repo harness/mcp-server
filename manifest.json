@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "harness-mcp-server",
   "display_name": "Harness",
-  "version": "3.2.42",
+  "version": "3.2.44",
   "description": "Connect AI agents to Harness for CI/CD, code repositories, pull requests, services, environments, and feature flags.",
   "long_description": "The Harness MCP Server gives MCP-compatible clients access to Harness platform workflows through consolidated tools, resources, and prompts. It supports local stdio usage and can be bundled as a Node-based MCPB extension.",
   "author": {
@@ -55,6 +55,7 @@
         "HARNESS_BASE_URL": "${user_config.HARNESS_BASE_URL}",
         "HARNESS_SCHEMA_MODE": "${user_config.HARNESS_SCHEMA_MODE}",
         "HARNESS_MCP_APPS": "${user_config.HARNESS_MCP_APPS}",
+        "HARNESS_MCP_SKILLS": "${user_config.HARNESS_MCP_SKILLS}",
         "HARNESS_MCP_REQUEST_STATE_KEY": "${user_config.HARNESS_MCP_REQUEST_STATE_KEY}",
         "MCP_SESSION_TTL_MS": "${user_config.MCP_SESSION_TTL_MS}"
       }
@@ -164,6 +165,14 @@
       "title": "MCP Apps Views",
       "description": "off (default) or auto. off keeps text-only results. Set auto to show interactive views (pipeline execution card, dashboards) in hosts that support MCP Apps; other clients get the same text results.",
       "default": "off",
+      "required": false,
+      "sensitive": false
+    },
+    "HARNESS_MCP_SKILLS": {
+      "type": "string",
+      "title": "MCP Skills",
+      "description": "auto (default) or off. auto serves Harness domain workflow skills over the io.modelcontextprotocol/skills extension, filtered by active toolsets and read-only mode. Set off to disable.",
+      "default": "auto",
       "required": false,
       "sensitive": false
     },

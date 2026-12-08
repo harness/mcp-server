@@ -5,6 +5,7 @@ import { registerCreateAgentPrompt } from "./create-agent.js";
 import { registerOptimizeCostsPrompt } from "./optimize-costs.js";
 import { registerSecurityReviewPrompt } from "./security-review.js";
 import { registerOnboardServicePrompt } from "./onboard-service.js";
+import { registerDiscoverHarnessPrompt } from "./discover-harness.js";
 
 // DevOps prompts
 import { registerDoraMetricsPrompt } from "./dora-metrics.js";
@@ -53,6 +54,7 @@ import { registerCreateEvalSuitePrompt } from "./create-eval-suite.js";
 
 export function registerAllPrompts(server: McpServer): void {
   // Existing prompts
+  registerDiscoverHarnessPrompt(server);
   registerDebugPipelinePrompt(server);
   registerCreatePipelinePrompt(server);
   registerCreateAgentPrompt(server);
