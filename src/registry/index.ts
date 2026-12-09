@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { type Config, resolveProductBaseUrl } from "../config.js";
 import type { HarnessClient } from "../client/harness-client.js";
 import { HarnessApiError } from "../utils/errors.js";
+import { ReadOnlyModeError } from "../utils/read-only.js";
 import type { ResourceDefinition, ToolsetDefinition, ToolsetName, OperationName, EndpointSpec, FilterFieldSpec, ResourceScope } from "./types.js";
 import type { AuditManager } from "../audit/manager.js";
 import type { AuditContext, AuditEvent, AuditOutcome } from "../audit/types.js";
@@ -256,6 +257,14 @@ export interface RegistryOptions {
    * to `config.HARNESS_ACCOUNT_ID` if it returns `undefined`.
    */
   accountIdResolver?: () => string | undefined;
+  /**
+   * Optional callback that says whether the current call must be read-only.
+   * Evaluated on every gate check, so a Registry shared across requests (and
+   * sessions) can still answer per call, e.g. from request-scoped state.
+   * It can only add restriction: `HARNESS_READ_ONLY=true` always wins, and if
+   * the callback throws the call is treated as read-only (fail closed).
+   */
+  readOnlyResolver?: () => boolean;
   /** When provided, every dispatch emits an AuditEvent to all registered sinks. */
   auditManager?: AuditManager;
 }
@@ -443,10 +452,12 @@ export class Registry {
   private resourceMap: Map<string, ResourceDefinition> = new Map();
   private toolsets: ToolsetDefinition[] = [];
   private accountIdResolver?: () => string | undefined;
+  private readOnlyResolver?: () => boolean;
   private auditManager?: AuditManager;
 
   constructor(private config: Config, options: RegistryOptions = {}) {
     this.accountIdResolver = options.accountIdResolver;
+    this.readOnlyResolver = options.readOnlyResolver;
     this.auditManager = options.auditManager;
     const allToolsets = [...ALL_TOOLSETS, ...(options.additionalToolsets ?? [])];
     const enabledNames = this.parseToolsetFilter(allToolsets);
@@ -467,6 +478,22 @@ export class Registry {
 
   getAccountId(): string {
     return this.accountIdResolver?.() ?? this.config.HARNESS_ACCOUNT_ID;
+  }
+
+  /**
+   * Whether the current call must be read-only. `HARNESS_READ_ONLY` is a floor;
+   * `readOnlyResolver` can only add restriction. A throwing resolver fails
+   * closed so an error can never silently allow a write.
+   */
+  isReadOnly(): boolean {
+    if (this.config.HARNESS_READ_ONLY) return true;
+    if (!this.readOnlyResolver) return false;
+    try {
+      return this.readOnlyResolver() === true;
+    } catch (err) {
+      log.warn("readOnlyResolver threw; treating call as read-only", { error: err instanceof Error ? err.message : String(err) });
+      return true;
+    }
   }
 
   /** Harness UI link for a deep-link template, or undefined when it cannot be built. */
@@ -697,8 +724,8 @@ export class Registry {
     const auditCtx = signalOrAudit instanceof AbortSignal ? undefined : signalOrAudit;
     const abortSignal = signalOrAudit instanceof AbortSignal ? signalOrAudit : signal;
 
-    if (this.config.HARNESS_READ_ONLY && !Registry.READ_OPERATIONS.has(operation)) {
-      throw new Error(`Read-only mode is enabled (HARNESS_READ_ONLY=true). "${operation}" operations are not allowed.`);
+    if (!Registry.READ_OPERATIONS.has(operation) && this.isReadOnly()) {
+      throw new ReadOnlyModeError(operation);
     }
 
     const def = this.getResource(resourceType);
@@ -762,8 +789,8 @@ export class Registry {
       throw new Error(`Resource "${resourceType}" has no execute action "${action}". Available: ${available}`);
     }
 
-    if (this.config.HARNESS_READ_ONLY && actionSpec.operationPolicy.risk !== "read") {
-      throw new Error(`Read-only mode is enabled (HARNESS_READ_ONLY=true). Execute action "${action}" is not allowed.`);
+    if (actionSpec.operationPolicy.risk !== "read" && this.isReadOnly()) {
+      throw new ReadOnlyModeError("execute", action);
     }
 
     this.assertRequiredParams(actionSpec, input, resourceType, action);

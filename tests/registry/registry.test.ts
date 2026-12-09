@@ -3,6 +3,7 @@ import { Registry } from "../../src/registry/index.js";
 import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import { HarnessApiError } from "../../src/utils/errors.js";
+import { ReadOnlyModeError, READ_ONLY_ERROR_CODE } from "../../src/utils/read-only.js";
 import { registerAllTools } from "../../src/tools/index.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
@@ -1378,6 +1379,98 @@ describe("Registry", () => {
       expect(call.method).toBe("POST");
       expect(call.path).toBe("/ng/api/file-store/folder");
       expect(call.body).toEqual({ identifier: "folder123", name: "scripts", type: "FOLDER" });
+    });
+
+    it("throws a ReadOnlyModeError carrying the stable code", async () => {
+      const client = makeClient();
+      const err = await registry.dispatch(client, "pipeline", "create", { body: {} }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ReadOnlyModeError);
+      expect((err as ReadOnlyModeError).code).toBe(READ_ONLY_ERROR_CODE);
+      expect((err as Error).message).not.toContain("HARNESS_READ_ONLY");
+    });
+  });
+
+  describe("read-only mode via readOnlyResolver", () => {
+    const body = { yamlPipeline: "pipeline:\n  name: Test\n  identifier: test" };
+    let client: HarnessClient;
+    let mockRequest: ReturnType<typeof vi.fn>;
+
+    function build(resolver: (() => boolean) | undefined, config: Partial<Config> = {}): Registry {
+      return new Registry(makeConfig({ HARNESS_TOOLSETS: "pipelines", ...config }), { readOnlyResolver: resolver });
+    }
+
+    beforeEach(() => {
+      mockRequest = vi.fn().mockResolvedValue({ data: { content: [], totalElements: 0 } });
+      client = makeClient(mockRequest);
+    });
+
+    it("blocks create, update, delete and execute when the resolver returns true", async () => {
+      const registry = build(() => true);
+      for (const run of [
+        () => registry.dispatch(client, "pipeline", "create", { body: {} }),
+        () => registry.dispatch(client, "pipeline", "update", { pipeline_id: "p1", body: {} }),
+        () => registry.dispatch(client, "pipeline", "delete", { pipeline_id: "p1" }),
+        () => registry.dispatchExecute(client, "pipeline", "run", { pipeline_id: "p1" }),
+      ]) {
+        const err = await run().catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(ReadOnlyModeError);
+        expect((err as ReadOnlyModeError).code).toBe("READ_ONLY_MODE");
+      }
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("still allows list and get when the resolver returns true", async () => {
+      const registry = build(() => true);
+      await registry.dispatch(client, "pipeline", "list", {});
+      await registry.dispatch(client, "pipeline", "get", { pipeline_id: "p1" });
+      expect(mockRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it("allows read-risk execute actions when the resolver returns true", async () => {
+      const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "file_store" }), { readOnlyResolver: () => true });
+      await registry.dispatchExecute(client, "file_store", "list_children", { file_store_id: "folder123", folder_name: "scripts" });
+      expect(mockRequest).toHaveBeenCalledOnce();
+    });
+
+    it("changes nothing when the resolver returns false or is absent", async () => {
+      for (const registry of [build(() => false), build(undefined)]) {
+        mockRequest.mockClear();
+        await registry.dispatch(client, "pipeline", "create", { body });
+        expect(mockRequest).toHaveBeenCalledOnce();
+        expect(registry.isReadOnly()).toBe(false);
+      }
+    });
+
+    it("keeps HARNESS_READ_ONLY as a floor the resolver cannot lift", async () => {
+      const registry = build(() => false, { HARNESS_READ_ONLY: true });
+      expect(registry.isReadOnly()).toBe(true);
+      await expect(registry.dispatch(client, "pipeline", "create", { body })).rejects.toBeInstanceOf(ReadOnlyModeError);
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("fails closed when the resolver throws", async () => {
+      const registry = build(() => {
+        throw new Error("no request context");
+      });
+      expect(registry.isReadOnly()).toBe(true);
+      await expect(registry.dispatch(client, "pipeline", "create", { body })).rejects.toBeInstanceOf(ReadOnlyModeError);
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("evaluates the resolver on every call, so one Registry can flip between modes", async () => {
+      let readOnly = true;
+      const registry = build(() => readOnly);
+
+      await expect(registry.dispatch(client, "pipeline", "create", { body })).rejects.toBeInstanceOf(ReadOnlyModeError);
+      expect(mockRequest).not.toHaveBeenCalled();
+
+      readOnly = false;
+      await registry.dispatch(client, "pipeline", "create", { body });
+      expect(mockRequest).toHaveBeenCalledOnce();
+
+      readOnly = true;
+      await expect(registry.dispatch(client, "pipeline", "create", { body })).rejects.toBeInstanceOf(ReadOnlyModeError);
+      expect(mockRequest).toHaveBeenCalledOnce();
     });
   });
 

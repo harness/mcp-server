@@ -5,6 +5,7 @@ import type { HarnessClient } from "../client/harness-client.js";
 import type { Config } from "../config.js";
 import { jsonResult, errorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.js";
+import { ReadOnlyModeError, readOnlyMessage, readOnlyResult } from "../utils/read-only.js";
 import { confirmationArgsHash, confirmViaElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../utils/elicitation.js";
 import { resolveConfirmNoteAsync, withConfirmNote } from "../utils/confirm-note.js";
 import { applyUrlDefaults } from "../utils/url-parser.js";
@@ -81,10 +82,10 @@ export function registerDeleteTool(server: McpServer, registry: Registry, client
           input[primaryField] = resolvedResourceId;
         }
 
-        // Fail fast on HARNESS_READ_ONLY before elicitation — see
+        // Fail fast when read-only before elicitation — see
         // harness_create.ts for the rationale. Mirrors registry.dispatch().
-        if (config.HARNESS_READ_ONLY) {
-          const reason = `Read-only mode is enabled (HARNESS_READ_ONLY=true). "delete" operations are not allowed.`;
+        if (registry.isReadOnly()) {
+          const reason = readOnlyMessage("delete");
           registry.auditBlockedAttempt(
             args.resource_type,
             "delete",
@@ -92,7 +93,7 @@ export function registerDeleteTool(server: McpServer, registry: Registry, client
             { tool: "harness_delete", confirmation: "blocked", resource_id: resolvedResourceId },
             reason,
           );
-          return errorResult(reason);
+          return readOnlyResult(reason);
         }
         const deleteNote = await resolveConfirmNoteAsync(def.operations.delete, input, { client, registry, accountId: registry.getAccountId() });
         const risk = def.operations.delete!.operationPolicy.risk;
@@ -137,6 +138,7 @@ export function registerDeleteTool(server: McpServer, registry: Registry, client
         }
         return jsonResult(payload);
       } catch (err) {
+        if (err instanceof ReadOnlyModeError) return readOnlyResult(err.message);
         if (isUserError(err)) return errorResult(err.message);
         if (isUserFixableApiError(err)) return errorResult(err.message);
         throw toMcpError(err);

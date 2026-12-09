@@ -6,6 +6,7 @@ import type { HarnessClient } from "../client/harness-client.js";
 import type { Config } from "../config.js";
 import { jsonResult, errorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.js";
+import { ReadOnlyModeError, readOnlyMessage, readOnlyResult } from "../utils/read-only.js";
 import { confirmationArgsHash, confirmViaElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../utils/elicitation.js";
 import { resolveConfirmNoteAsync, withConfirmNote } from "../utils/confirm-note.js";
 import { createLogger } from "../utils/logger.js";
@@ -255,14 +256,14 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           delete input.pipeline_id;
         }
 
-        // Fail fast on HARNESS_READ_ONLY before elicitation. Mirrors
+        // Fail fast when read-only before elicitation. Mirrors
         // registry.dispatchExecute()'s gate (risk !== "read"): read-safe
         // actions like hql_query.run/validate stay allowed in read-only
         // mode. For everything else we don't ask the user to approve a
         // write that can never run, AND we capture the rejection as a
         // pre-dispatch "blocked" audit row.
-        if (config.HARNESS_READ_ONLY && risk !== "read") {
-          const reason = `Read-only mode is enabled (HARNESS_READ_ONLY=true). Execute action "${args.action}" is not allowed.`;
+        if (risk !== "read" && registry.isReadOnly()) {
+          const reason = readOnlyMessage("execute", args.action);
           registry.auditBlockedAttempt(
             resourceType,
             "execute",
@@ -270,7 +271,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
             { tool: "harness_execute", confirmation: "blocked", resource_id: resourceId, action: args.action },
             reason,
           );
-          return errorResult(reason);
+          return readOnlyResult(reason);
         }
 
         const elicit = await confirmViaElicitation({
@@ -307,8 +308,8 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           // Fail fast on policy errors before fan-out — mirrors registry.dispatchExecute()
           // risk-based enforcement: read-safe actions (e.g. hql validate/run) are allowed in
           // read-only mode; write actions are blocked before any query is dispatched.
-          if (config.HARNESS_READ_ONLY && risk !== "read") {
-            return errorResult(`Read-only mode is enabled (HARNESS_READ_ONLY=true). Execute action "${args.action}" is not allowed.`);
+          if (risk !== "read" && registry.isReadOnly()) {
+            return readOnlyResult(readOnlyMessage("execute", args.action));
           }
 
           const auditCtxBatch = { tool: "harness_execute" as const, confirmation: elicit.method, action: args.action };
@@ -342,6 +343,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
               ),
             ctx);
           } catch (err) {
+            if (err instanceof ReadOnlyModeError) return readOnlyResult(err.message);
             if (isUserError(err) || isUserFixableApiError(err)) return errorResult((err as Error).message);
             throw toMcpError(err);
           }
@@ -631,6 +633,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           });
         return appView.attach(jsonResult(payload), () => view, ctx);
       } catch (err) {
+        if (err instanceof ReadOnlyModeError) return readOnlyResult(err.message);
         if (isUserError(err)) return errorResult(err.message);
         if (isUserFixableApiError(err)) return errorResult(err.message);
         throw toMcpError(err);
