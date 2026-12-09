@@ -4675,6 +4675,16 @@ describe("approval prompt notes (confirmNote)", () => {
       .toBe('Delete pipeline "my-pipe"?\n\nThis is destructive and cannot be undone.');
   });
 
+  it("delete scope honors explicit account and org scopes over configured defaults", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "environments" }));
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "environment", resource_id: "env-1", resource_scope: "account", params: { environment_id: "env-1" },
+    })).toBe('Delete environment "env-1" in account scope, environment "env-1"?\n\nThis is destructive and cannot be undone.');
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "environment", resource_id: "env-1", resource_scope: "org", params: { environment_id: "env-1" },
+    })).toBe('Delete environment "env-1" in org "default", environment "env-1"?\n\nThis is destructive and cannot be undone.');
+  });
+
   it("AI Code Review writes say what changes and where, in one line under the title", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "aicr" }));
     expect(await promptFor(registry, "harness_execute", {

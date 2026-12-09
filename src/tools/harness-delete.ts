@@ -17,8 +17,12 @@ import { canonicalizeResourceTypes } from "../utils/canonical-resource-type.js";
 function deleteScopeSuffix(input: Record<string, unknown>, config: Config): string {
   const environment = asString(input.environment_id);
   if (!environment) return "";
+  const requestedScope = asString(input.resource_scope);
+  if (requestedScope === "account") {
+    return ` in account scope, environment ${JSON.stringify(environment)}`;
+  }
   const parts = [`environment ${JSON.stringify(environment)}`];
-  const project = asString(input.project_id) ?? config.HARNESS_PROJECT;
+  const project = requestedScope === "org" ? undefined : asString(input.project_id) ?? config.HARNESS_PROJECT;
   const org = asString(input.org_id) ?? config.HARNESS_ORG;
   if (project) parts.unshift(`project ${JSON.stringify(project)}`);
   if (org) parts.unshift(`org ${JSON.stringify(org)}`);
