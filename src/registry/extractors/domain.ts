@@ -13,7 +13,6 @@ function projectKeyEvent(e: unknown): unknown {
   const out: Record<string, unknown> = {};
   if (typeof e.id === "string") out.id = e.id;
   if (typeof e.timestamp === "number") out.timestamp = e.timestamp;
-  if (typeof e.status === "string") out.status = e.status;
   if (typeof e.details === "string") out.details = e.details;
   if (typeof e.aiGenerated === "boolean") out.aiGenerated = e.aiGenerated;
   return out;

@@ -165,7 +165,7 @@ describe("incident — harness_list", () => {
         severity: { id: "1", label: "SEV1" },
         impactedServices: ["svc-a"],
         summary: "short",
-        keyEvents: [{ timestamp: 1, status: "FIXING", details: "x" }, { timestamp: 2, status: "FIXING", details: "y" }],
+        keyEvents: [{ timestamp: 1, details: "x" }, { timestamp: 2, details: "y" }],
         rootCauseTheories: [{ message: "db", status: "CONFIRMED", confidence: 90, aiGenerated: true }],
         rootCauseTheoriesSha: "sha-1",
         __internalMeta: { trace: "abc" },
@@ -333,7 +333,7 @@ describe("incident — harness_get", () => {
       title: "Outage",
       severity: { id: "1", label: "SEV1" },
       reportedAtTimestamp: 1781776808000,
-      keyEvents: [{ timestamp: 1, status: "INVESTIGATING", details: "looking" }],
+      keyEvents: [{ timestamp: 1, details: "looking" }],
       rootCauseTheories: [{ message: "db", status: "CONFIRMED", confidence: 90, aiGenerated: true }],
       // Backend envelope/internal fields that must NOT cross the tool boundary
       __internalMeta: { trace: "abc" },
@@ -360,7 +360,7 @@ describe("incident — harness_get", () => {
     expect(data.severity).toEqual({ id: "1", label: "SEV1" });
     expect(data.reportedAtTimestamp).toBe(1781776808000);
     // Detail view keeps the full timelines (projected to their stable fields)
-    expect(data.keyEvents).toEqual([{ timestamp: 1, status: "INVESTIGATING", details: "looking" }]);
+    expect(data.keyEvents).toEqual([{ timestamp: 1, details: "looking" }]);
     expect(data.rootCauseTheories).toEqual([
       { message: "db", status: "CONFIRMED", confidence: 90, aiGenerated: true },
     ]);
@@ -548,7 +548,7 @@ describe("incident — harness_execute (close)", () => {
     mockRequest.mockResolvedValueOnce({
       prettyId: "INC-42",
       status: "CLOSED",
-      keyEvents: [{ timestamp: 1, status: "CLOSED", details: "resolved" }],
+      keyEvents: [{ timestamp: 1, details: "resolved" }],
       rootCauseTheories: [{ message: "db", status: "CONFIRMED", confidence: 90, aiGenerated: true }],
       __internalMeta: { trace: "abc" },
       correlationId: "xyz",
@@ -564,7 +564,7 @@ describe("incident — harness_execute (close)", () => {
     const data = parseResult(result) as Record<string, unknown>;
     expect(data.prettyId).toBe("INC-42");
     expect(data.status).toBe("CLOSED");
-    expect(data.keyEvents).toEqual([{ timestamp: 1, status: "CLOSED", details: "resolved" }]);
+    expect(data.keyEvents).toEqual([{ timestamp: 1, details: "resolved" }]);
     expect(data.rootCauseTheories).toEqual([
       { message: "db", status: "CONFIRMED", confidence: 90, aiGenerated: true },
     ]);
@@ -976,9 +976,9 @@ describe("incident — harness_execute (key event and action item actions)", () 
 
   it("add_key_event posts the key event and returns it with its id", async () => {
     mockRequest.mockResolvedValueOnce({
-      id: "ke-1", timestamp: 5, status: "FIXING", details: "rolled back", aiGenerated: true, internal: "x",
+      id: "ke-1", timestamp: 5, details: "rolled back", aiGenerated: true, internal: "x",
     });
-    const body = { details: "rolled back", occurredAt: "2026-11-12T13:30:00Z", status: "FIXING" };
+    const body = { details: "rolled back", occurredAt: "2026-11-12T13:30:00Z" };
     const result = await server.call("harness_execute", {
       resource_type: "incident", action: "add_key_event", resource_id: "INC-42", body,
     });
@@ -988,13 +988,13 @@ describe("incident — harness_execute (key event and action item actions)", () 
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42/key-events");
     expect(callArgs.body).toEqual(body);
     expect(parseResult(result)).toEqual({
-      id: "ke-1", timestamp: 5, status: "FIXING", details: "rolled back", aiGenerated: true,
+      id: "ke-1", timestamp: 5, details: "rolled back", aiGenerated: true,
     });
   });
 
   it("add_key_event requires details before calling the API", async () => {
     const result = await server.call("harness_execute", {
-      resource_type: "incident", action: "add_key_event", resource_id: "INC-42", body: { status: "FIXING" },
+      resource_type: "incident", action: "add_key_event", resource_id: "INC-42", body: { occurredAt: "2026-11-12T13:30:00Z" },
     });
     expect(result.isError).toBe(true);
     expect(mockRequest).not.toHaveBeenCalled();
@@ -1006,13 +1006,13 @@ describe("incident — harness_execute (key event and action item actions)", () 
       action: "update_key_event",
       resource_id: "INC-42",
       params: { key_event_id: "ke-1" },
-      body: { status: "MONITORING" },
+      body: { details: "rolled back" },
     });
     expect(result.isError).toBeUndefined();
     const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
     expect(callArgs.method).toBe("PATCH");
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42/key-events/ke-1");
-    expect(callArgs.body).toEqual({ status: "MONITORING" });
+    expect(callArgs.body).toEqual({ details: "rolled back" });
   });
 
   it("remove_key_event posts the reason and asks for confirmation first", async () => {
@@ -1101,7 +1101,7 @@ describe("incident — key event and action item projections", () => {
   it("keeps key event and action item ids and authorship in the detail view", async () => {
     const mockRequest = vi.fn().mockResolvedValue({
       prettyId: "INC-42",
-      keyEvents: [{ id: "ke-1", timestamp: 1, status: "NEW", details: "paged", aiGenerated: false }],
+      keyEvents: [{ id: "ke-1", timestamp: 1, details: "paged", aiGenerated: false }],
       actionItems: [
         { id: "ai-1", value: "Add an alert", details: null, complete: true, kind: "FOLLOW_UP", aiGenerated: true },
       ],
@@ -1112,7 +1112,7 @@ describe("incident — key event and action item projections", () => {
     const data = parseResult(
       await server.call("harness_get", { resource_type: "incident", resource_id: "INC-42" }),
     ) as Record<string, unknown>;
-    expect(data.keyEvents).toEqual([{ id: "ke-1", timestamp: 1, status: "NEW", details: "paged", aiGenerated: false }]);
+    expect(data.keyEvents).toEqual([{ id: "ke-1", timestamp: 1, details: "paged", aiGenerated: false }]);
     expect(data.actionItems).toEqual([
       { id: "ai-1", value: "Add an alert", complete: true, kind: "FOLLOW_UP", aiGenerated: true },
     ]);
@@ -1124,8 +1124,8 @@ describe("incident — key event and action item projections", () => {
         {
           prettyId: "INC-1",
           keyEvents: [
-            { id: "ke-2", timestamp: 20, status: "FIXING", details: "rolling back" },
-            { id: "ke-1", timestamp: 10, status: "NEW", details: "paged" },
+            { id: "ke-2", timestamp: 20, details: "rolling back" },
+            { id: "ke-1", timestamp: 10, details: "paged" },
           ],
           actionItems: [{ id: "ai-1", value: "x" }],
         },
@@ -1140,7 +1140,7 @@ describe("incident — key event and action item projections", () => {
     };
     const item = data.items[0]!;
     expect(item.keyEvents).toBe(2);
-    expect(item.latestKeyEvent).toEqual({ id: "ke-2", timestamp: 20, status: "FIXING", details: "rolling back" });
+    expect(item.latestKeyEvent).toEqual({ id: "ke-2", timestamp: 20, details: "rolling back" });
     expect(item.actionItems).toBe(1);
   });
 });

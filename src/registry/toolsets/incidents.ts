@@ -193,8 +193,6 @@ const DETECTORS_NOTE =
   + "meeting transcripts), so add what they missed and fix what they got wrong rather than re-recording "
   + "what was said.";
 
-const keyEventStatusDescription = "The incident's phase at the event: NEW, INVESTIGATING, FIXING, MONITORING or CLOSED";
-
 const keyEventOccurredAtDescription =
   "When it happened, ISO-8601 with a time zone (e.g. 2026-11-12T13:30:00Z)";
 
@@ -203,7 +201,6 @@ const addKeyEventSchema: BodySchema = {
   fields: [
     { name: "details", type: "string", required: true, description: "What happened" },
     { name: "occurredAt", type: "string", required: false, description: `${keyEventOccurredAtDescription}; defaults to now` },
-    { name: "status", type: "string", required: false, description: `${keyEventStatusDescription}; defaults to NEW` },
   ],
 };
 
@@ -213,7 +210,6 @@ const updateKeyEventSchema: BodySchema = {
   fields: [
     { name: "details", type: "string", required: false, description: "What happened" },
     { name: "occurredAt", type: "string", required: false, description: keyEventOccurredAtDescription },
-    { name: "status", type: "string", required: false, description: keyEventStatusDescription },
   ],
 };
 
@@ -474,7 +470,7 @@ export const incidentsToolset: ToolsetDefinition = {
           bodySchema: updateKeyEventSchema,
           responseExtractor: keyEventExtract,
           actionDescription:
-            "Change a key event's details, time or status. Pass key_event_id via params and only the parts that "
+            "Change a key event's details or time. Pass key_event_id via params and only the parts that "
             + "change in the body. " + KEY_EVENT_EDIT_RULES + " Returns the key event as changed.",
         },
         remove_key_event: {
