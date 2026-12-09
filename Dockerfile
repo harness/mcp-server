@@ -58,6 +58,14 @@ RUN echo "debian-security-refresh=${DEBIAN_SECURITY_REFRESH}" \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam-modules)" ge 1.5.2-6+deb12u3 \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam-modules-bin)" ge 1.5.2-6+deb12u3 \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam-runtime)" ge 1.5.2-6+deb12u3 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' bsdutils)" ge 1:2.38.1-5+deb12u4 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libblkid1)" ge 2.38.1-5+deb12u4 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libmount1)" ge 2.38.1-5+deb12u4 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsmartcols1)" ge 2.38.1-5+deb12u4 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libuuid1)" ge 2.38.1-5+deb12u4 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' mount)" ge 2.38.1-5+deb12u4 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge 2.36-9+deb12u15 \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge 2.36-9+deb12u15 \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge 1.5.4+dfsg2-5+deb12u1 \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge 1:1.2.13.dfsg-1+deb12u1 \
   && rm -rf /var/lib/apt/lists/* \
