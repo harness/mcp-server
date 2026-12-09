@@ -351,6 +351,8 @@ export const registriesV3Toolset: ToolsetDefinition = {
           scope: "account",
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
           skipScopeBodyInjection: true,
+          // 423 means the workspace is locked; the backend's message says who holds the lock.
+          userFixableStatuses: [423],
           responseExtractor: passthrough,
           confirmNote:
             "This state version becomes the workspace's current Terraform state, written as a new serial. " +

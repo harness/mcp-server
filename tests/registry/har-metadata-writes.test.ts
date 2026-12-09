@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 import { Registry } from "../../src/registry/index.js";
 import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
+import { HarnessApiError } from "../../src/utils/errors.js";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import { resolveConfirmNote, resolveConfirmNoteAsync } from "../../src/utils/confirm-note.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
@@ -359,6 +360,23 @@ describe("metadata and rollback through the public tools", () => {
     expect(result.isError).toBeUndefined();
     expect(t.writes()[0]).toMatchObject({ method: "POST", path: "/har/api/v3/versions/v-7/terraform-backend/rollback" });
     expect(scopeOf(t.writes()[0])).toEqual(ACCOUNT_ONLY);
+  });
+
+  it("harness_execute terraform_rollback returns the 423 lock message as a tool error", async () => {
+    const t = await setup();
+    const locked = "HTTP 423: workspace is locked by user a@b.c";
+    (t.client.request as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new HarnessApiError(locked, 423));
+    const result = await t.call("harness_execute", { resource_type: "package_version", action: "terraform_rollback", resource_id: "v-7" });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain(locked);
+  });
+
+  it("harness_execute terraform_rollback still throws statuses it does not declare", async () => {
+    const t = await setup();
+    (t.client.request as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new HarnessApiError("HTTP 500: boom", 500));
+    await expect(
+      t.call("harness_execute", { resource_type: "package_version", action: "terraform_rollback", resource_id: "v-7" }),
+    ).rejects.toThrow(/boom/);
   });
 
   it("harness_execute terraform_rollback is refused in read-only mode", async () => {
