@@ -1065,10 +1065,31 @@ describe("incident — harness_execute (key event and action item actions)", () 
     expect(callArgs.body).toEqual({ complete: true });
   });
 
+  it("remove_action_item posts the reason and asks for confirmation first", async () => {
+    const args = {
+      resource_type: "incident",
+      action: "remove_action_item",
+      resource_id: "INC-42",
+      params: { action_item_id: "ai-1" },
+      body: { reason: "duplicate" },
+    };
+    const unconfirmed = await server.call("harness_execute", args, toolHandlerContext() as Record<string, unknown>);
+    expect(unconfirmed).toMatchObject({ resultType: "input_required" });
+    expect(mockRequest).not.toHaveBeenCalled();
+
+    const result = await server.call("harness_execute", { ...args, confirm: true });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
+    expect(callArgs.method).toBe("POST");
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42/action-items/ai-1/remove");
+    expect(callArgs.body).toEqual({ reason: "duplicate" });
+  });
+
   it.each([
     ["update_key_event", "key_event_id", "low_write"],
     ["remove_key_event", "key_event_id", "destructive"],
     ["update_action_item", "action_item_id", "low_write"],
+    ["remove_action_item", "action_item_id", "destructive"],
   ])("%s requires %s and is a non-retried %s", (action, param, risk) => {
     const spec = new Registry(makeConfig()).getResource("incident").executeActions?.[action];
     expect(spec?.operationPolicy).toEqual({ risk, retryPolicy: "do_not_retry" });

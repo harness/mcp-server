@@ -252,6 +252,13 @@ const updateActionItemSchema: BodySchema = {
   ],
 };
 
+const removeActionItemSchema: BodySchema = {
+  description: "Why the action item is being removed (RemoveActionItemRequest)",
+  fields: [
+    { name: "reason", type: "string", required: true, description: "Why the action item is wrong" },
+  ],
+};
+
 const actionItemParamsSchema: ParamsSchema = {
   fields: [
     { name: "action_item_id", required: true, description: "Action item id (actionItems[].id from harness_get on the incident)" },
@@ -511,6 +518,22 @@ export const incidentsToolset: ToolsetDefinition = {
             + "Action items from the incident's template can't have their text changed, and when the caller's "
             + "credential is the project's bound Agent Account, only AI-generated action items (aiGenerated) "
             + "can. Returns the action item as changed.",
+        },
+        remove_action_item: {
+          method: "POST",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/action-items/{actionItemId}/remove",
+          // Deletes the action item with no undo, so it prompts (or needs confirm: true) like any delete.
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          pathParams: { incident_id: "incidentId", action_item_id: "actionItemId" },
+          paramsSchema: actionItemParamsSchema,
+          bodyBuilder: buildBodyNormalized(),
+          bodySchema: removeActionItemSchema,
+          responseExtractor: incidentGetExtract,
+          actionDescription:
+            "Delete a wrong action item from an incident. Pass action_item_id via params and body.reason. "
+            + "Action items from the incident's template can't be removed, and when the caller's credential is "
+            + "the project's bound Agent Account, only AI-generated action items (aiGenerated) can. "
+            + "Returns the updated incident.",
         },
         confirm_root_cause_theory: rootCauseTheoryStatusAction(
           "confirm",
