@@ -16,6 +16,7 @@ import { HarnessApiError } from "../utils/errors.js";
 import { toUtcDateString, parseCustomWindow } from "../utils/ccm-time.js";
 import { redactSensitiveFields } from "../utils/redact.js";
 import { buildRunStatus, buildLiveMetrics } from "./loadtest-live.js";
+import { detectPipelineYamlDialect } from "../utils/pipeline-dialect.js";
 
 /** Vibe returns unwrapped, mixed-case DTOs. Keep contract fields without forwarding internal metadata. */
 function pickVibeFields(value: unknown, fields: readonly string[]): Record<string, unknown> {
@@ -85,6 +86,28 @@ export const ngExtract = (raw: unknown): unknown => {
   if (raw === null || raw === undefined) return raw;
   const r = raw as { data?: unknown };
   return r.data ?? raw;
+};
+
+/**
+ * Add the pipeline YAML dialect when the legacy GET API omits it. Put a derived
+ * version first so serialized response previews retain it.
+ * An authoritative API version is never overwritten.
+ */
+export const pipelineGetExtract = (raw: unknown): unknown => {
+  const result = ngExtract(raw);
+  if (!isRecord(result)) return result;
+
+  const apiVersion = result.version;
+  if (apiVersion !== undefined && apiVersion !== null && String(apiVersion).trim() !== "") {
+    return result;
+  }
+
+  const dialect = detectPipelineYamlDialect(result.yamlPipeline);
+  if (!dialect) return result;
+
+  const withoutVersion = { ...result };
+  delete withoutVersion.version;
+  return { version: dialect, ...withoutVersion };
 };
 
 /**
@@ -753,6 +776,15 @@ export const harV3DataObjectUnwrap = (raw: unknown): unknown => {
   if (isRecord(raw.data)) return raw.data;
   return raw;
 };
+
+/**
+ * HAR v3 background jobs that answer 202 with no body and no job id. The client reports an empty
+ * 2xx as `{ status: "SUCCESS", message: "No content" }`, which reads as finished; say it was queued.
+ */
+export const harV3Queued = (job: string) => (raw: unknown): unknown =>
+  isRecord(raw) && raw.status === "SUCCESS" && raw.message === "No content"
+    ? { status: "QUEUED", message: `${job} was queued and runs in the background. There is no job id to poll.` }
+    : raw;
 
 /**
  * BulkEvaluateArtifactsV3 (`POST /scans/bulk-evaluate-sync`) returns `{ data: [ArtifactScanDetailsV3] }`,

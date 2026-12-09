@@ -96,6 +96,9 @@ const ALLOWED_DUPLICATE_STATIC_ENDPOINTS = new Set([
   "GET /pipeline/api/pipelines/{pipelineIdentifier}",
   "GET /ccm/api/budgets/{budgetId}",
   "GET /ssca-manager/v1/orgs/{org}/projects/{project}/artifacts/{artifact}/component/remediation",
+  // One delete-by-entry-id endpoint for registry, package, version and file metadata. Each *_metadata
+  // resource registers it so the preflight can check the entry belongs to the entity the call names.
+  "DELETE /har/api/v3/metadata/{id}",
 ]);
 
 const MAX_RESOURCE_DESCRIPTION_CHARS = 500;
