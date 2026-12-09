@@ -346,6 +346,16 @@ function compactFmeSdkApiKey(item: Record<string, unknown>): Record<string, unkn
   return slim;
 }
 
+function applyFmeSdkApiKeyListPaging(input: Record<string, unknown>): void {
+  if (input.offset !== undefined || input.page === undefined) return;
+  const page = Number(input.page);
+  const limit = Number(input.limit ?? input.size ?? 20);
+  if (!Number.isInteger(page) || page < 0 || !Number.isInteger(limit) || limit < 1) {
+    throw new Error("fme_sdk_api_key.list: page must be a non-negative integer and size/limit must be a positive integer.");
+  }
+  input.offset = page * limit;
+}
+
 function resolveNativeOnlySdkApiKeyRoute(
   input: Record<string, unknown>,
   operation: string,
@@ -1606,15 +1616,15 @@ export const featureFlagsToolset: ToolsetDefinition = {
       description:
         "Server-side or client-side SDK credential in one environment. Supports list, create, and delete through Harness-native org_id+project_id only. List and delete never expose the credential; create returns it once. Create and delete require environment_id.",
       toolset: "feature-flags",
-      scope: "account",
+      scope: "project",
       scopeOptional: true,
       identifierFields: ["environment_id", "sdk_api_key_name"],
       compactItem: compactFmeSdkApiKey,
       product: "fme",
       listFilterFields: [
         { name: "environment_id", description: "Filter to one environment. Required for create and delete." },
-        { name: "offset", description: "Pagination offset (default 0)", type: "number" },
-        { name: "limit", description: "Page size (default 100, max 100)", type: "number" },
+        { name: "offset", description: "Pagination offset (default 0). If omitted, harness_list page maps to page × limit.", type: "number" },
+        { name: "limit", description: "Page size (default 20, max 100)", type: "number" },
       ],
       operations: {
         list: {
@@ -1622,6 +1632,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "list", { collection: true, environmentRequired: false }),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
+          inputNormalizer: applyFmeSdkApiKeyListPaging,
           queryParams: { environment_id: "environment_id", offset: "offset", size: "limit", limit: "limit" },
           responseExtractor: fmeV4PaginatedListExtract,
           description: "List server-side and client-side SDK API keys with non-sensitive metadata. Optional environment_id, offset, and limit.",

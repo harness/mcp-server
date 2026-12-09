@@ -25,6 +25,14 @@ describe("redactSensitiveFields", () => {
     expect(config.username).toBe("admin");
   });
 
+  it("redacts bare credential key fields", () => {
+    const input = { entity: { name: "checkout", key: "created-key-value", type: "client_side" } };
+    const result = redactSensitiveFields(input) as { entity: Record<string, unknown> };
+    expect(result.entity.key).toBe("[REDACTED]");
+    expect(result.entity.name).toBe("checkout");
+    expect(result.entity.type).toBe("client_side");
+  });
+
   it("redacts credentials key entirely", () => {
     const input = {
       authentication: { credentials: { password: "s3cret", username: "admin" } },
@@ -156,6 +164,14 @@ describe("redactJsonString", () => {
     expect(result).toContain("[REDACTED]");
     expect(result).not.toContain("s3cret");
     expect(result).toContain("test");
+  });
+
+  it("redacts a nested bare key in a create response", () => {
+    const json = JSON.stringify({ entity: { name: "checkout", key: "created-key-value" } });
+    const result = redactJsonString(json);
+    expect(result).toContain("[REDACTED]");
+    expect(result).not.toContain("created-key-value");
+    expect(result).toContain("checkout");
   });
 
   it("truncates long output", () => {

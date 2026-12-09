@@ -14,6 +14,17 @@ import { fieldCopy } from "./field-copy.js";
 import { deleteOutputSchema, compactOutputSchema } from "./output-schemas.js";
 import { canonicalizeResourceTypes } from "../utils/canonical-resource-type.js";
 
+function deleteScopeSuffix(input: Record<string, unknown>, config: Config): string {
+  const environment = asString(input.environment_id);
+  if (!environment) return "";
+  const parts = [`environment ${JSON.stringify(environment)}`];
+  const project = asString(input.project_id) ?? config.HARNESS_PROJECT;
+  const org = asString(input.org_id) ?? config.HARNESS_ORG;
+  if (project) parts.unshift(`project ${JSON.stringify(project)}`);
+  if (org) parts.unshift(`org ${JSON.stringify(org)}`);
+  return ` in ${parts.join(", ")}`;
+}
+
 export function registerDeleteTool(server: McpServer, registry: Registry, client: HarnessClient, config: Config): void {
   const deletableTypes = registry.getTypesForOperation("delete");
 
@@ -98,7 +109,7 @@ export function registerDeleteTool(server: McpServer, registry: Registry, client
         const risk = def.operations.delete!.operationPolicy.risk;
         // Same layout as create/update/execute: the note is the line under the title. It replaces the
         // generic warning because it already says what the delete does (e.g. archives, not erases).
-        const deleteTitle = `Delete ${args.resource_type} "${resolvedResourceId}"?`;
+        const deleteTitle = `Delete ${args.resource_type} "${resolvedResourceId}"${deleteScopeSuffix(input, config)}?`;
         const elicit = await confirmViaElicitation({
           server,
           ctx,

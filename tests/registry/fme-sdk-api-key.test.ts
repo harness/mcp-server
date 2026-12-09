@@ -7,6 +7,8 @@ import { featureFlagsToolset } from "../../src/registry/toolsets/feature-flags.j
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import { registerCreateTool } from "../../src/tools/harness-create.js";
 import { registerDeleteTool } from "../../src/tools/harness-delete.js";
+import { registerListTool } from "../../src/tools/harness-list.js";
+import { registerDescribeTool } from "../../src/tools/harness-describe.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
@@ -87,6 +89,17 @@ describe("fme_sdk_api_key", () => {
     });
   });
 
+  it("uses project scope and rejects explicit account scope", async () => {
+    expect(registry.getSupportedScopes("fme_sdk_api_key")).toEqual(["project"]);
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], totalCount: 0 });
+    const client = makeClient(mockRequest);
+    await registry.dispatch(client, "fme_sdk_api_key", "list", { ...nativeScope, resource_scope: "project" });
+    expect(firstRequest(mockRequest).params).toMatchObject({ organization_identifier: "o1", project_identifier: "p1" });
+    await expect(registry.dispatch(client, "fme_sdk_api_key", "list", { ...nativeScope, resource_scope: "account" }))
+      .rejects.toThrow(/does not support account scope/);
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+  });
+
   it("creates with the required environment and returns the credential only from create", async () => {
     const mockRequest = vi.fn().mockResolvedValue({
       entity: {
@@ -164,17 +177,18 @@ describe("fme_sdk_api_key", () => {
     const resource = findResource();
     expect(resource.operations.create?.operationPolicy).toEqual({ risk: "low_write", retryPolicy: "do_not_retry" });
     expect(resource.operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+    expect(resource.listFilterFields?.find((field) => field.name === "limit")?.description).toContain("default 20");
     expect(resource.compactItem?.({ name: "checkout", type: "server_side", environmentId, key: "must-not-leak" }))
       .toEqual({ name: "checkout", type: "server_side", environmentId });
   });
 });
 
-function makeMcpServer(elicitAction: "accept" | "decline" = "accept") {
+function makeMcpServer(elicitAction: "accept" | "decline" | "prompt" = "accept") {
   const tools = new Map<string, { schema: { inputSchema: { safeParse: (v: unknown) => { success: boolean } } }; handler: (...args: unknown[]) => Promise<ToolResult> }>();
   return {
     server: {
       getClientCapabilities: () => ({ elicitation: { form: {} } }),
-      elicitInput: vi.fn().mockResolvedValue({ action: elicitAction }),
+      elicitInput: vi.fn().mockResolvedValue({ action: elicitAction === "prompt" ? "accept" : elicitAction }),
     },
     registerTool: vi.fn((name: string, schema: never, handler: (...args: unknown[]) => Promise<ToolResult>) => {
       tools.set(name, { schema, handler });
@@ -185,8 +199,11 @@ function makeMcpServer(elicitAction: "accept" | "decline" = "accept") {
       return tool;
     },
     async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-      const confirmation = elicitAction === "accept" ? ACCEPTED_CONFIRMATION : { action: elicitAction };
-      return this.tool(name).handler(args, toolHandlerContext(new AbortController().signal, confirmation));
+      const confirmation = elicitAction === "accept" ? ACCEPTED_CONFIRMATION : elicitAction === "decline" ? { action: elicitAction } : undefined;
+      const context = confirmation
+        ? toolHandlerContext(new AbortController().signal, confirmation)
+        : toolHandlerContext(new AbortController().signal);
+      return this.tool(name).handler(args, context);
     },
   } as any;
 }
@@ -228,6 +245,57 @@ describe("fme_sdk_api_key consolidated tools", () => {
 
     expect(result.isError).toBeUndefined();
     expect(firstRequest(mockRequest).path).toBe("/fme/api/v4/sdk-api-keys/checkout");
+  });
+
+  it("harness_delete prompt identifies the org, project, and environment before dispatch", async () => {
+    const server = makeMcpServer("prompt");
+    const mockRequest = vi.fn().mockResolvedValue({});
+    registerDeleteTool(server, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
+
+    const result = await server.call("harness_delete", {
+      resource_type: "fme_sdk_api_key",
+      resource_id: "checkout",
+      ...nativeScope,
+      environment_id: environmentId,
+    });
+
+    const message = (result as unknown as { inputRequests?: { confirm?: { params?: { message?: string } } } })
+      .inputRequests?.confirm?.params?.message;
+    expect(message).toContain('Delete fme_sdk_api_key "checkout" in org "o1", project "p1", environment "env-1"?');
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(["compact", "full"] as const)("sdk_api_key alias and page mapping work in %s mode", async (mode) => {
+    const config = makeConfig({ HARNESS_SCHEMA_MODE: mode });
+    const registry = new Registry(config);
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], totalCount: 0 });
+    const client = makeClient(mockRequest);
+    registerListTool(server, registry, client);
+    registerDescribeTool(server, registry);
+
+    const listArgs = {
+      resource_type: "sdk_api_key",
+      ...nativeScope,
+      page: 2,
+      size: 10,
+      filters: { environment_id: environmentId },
+    };
+    expect(server.tool("harness_list").schema.inputSchema.safeParse(listArgs).success).toBe(true);
+    await server.call("harness_list", listArgs);
+    expect(firstRequest(mockRequest).params).toMatchObject({
+      organization_identifier: "o1",
+      project_identifier: "p1",
+      environment_id: environmentId,
+      offset: 20,
+      limit: 10,
+    });
+
+    const describeArgs = { resource_type: "sdk_api_key" };
+    expect(server.tool("harness_describe").schema.inputSchema.safeParse(describeArgs).success).toBe(true);
+    const described = await server.call("harness_describe", describeArgs);
+    expect(resultText(described)).toContain('"resource_type":"fme_sdk_api_key"');
+    expect(resultText(described)).toContain('"scope":"project"');
   });
 
   it("harness_delete sends no request when confirmation is declined", async () => {
