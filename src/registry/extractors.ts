@@ -16,7 +16,7 @@ import { HarnessApiError } from "../utils/errors.js";
 import { toUtcDateString, parseCustomWindow } from "../utils/ccm-time.js";
 import { redactSensitiveFields } from "../utils/redact.js";
 import { buildRunStatus, buildLiveMetrics } from "./loadtest-live.js";
-import { detectPipelineYamlDialect } from "../utils/pipeline-dialect-guard.js";
+import { detectPipelineYamlDialect } from "../utils/pipeline-dialect.js";
 
 /** Vibe returns unwrapped, mixed-case DTOs. Keep contract fields without forwarding internal metadata. */
 function pickVibeFields(value: unknown, fields: readonly string[]): Record<string, unknown> {

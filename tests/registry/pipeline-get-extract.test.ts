@@ -1,6 +1,27 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pipelineGetExtract } from "../../src/registry/extractors.js";
-import { detectPipelineYamlDialect } from "../../src/utils/pipeline-dialect-guard.js";
+import { detectPipelineYamlDialect } from "../../src/utils/pipeline-dialect.js";
+import { Registry } from "../../src/registry/index.js";
+import type { Config } from "../../src/config.js";
+import type { HarnessClient } from "../../src/client/harness-client.js";
+
+function makeConfig(): Config {
+  return {
+    HARNESS_API_KEY: "pat.test",
+    HARNESS_ACCOUNT_ID: "test-account",
+    HARNESS_BASE_URL: "https://app.harness.io",
+    HARNESS_ORG: "default",
+    HARNESS_PROJECT: "demo",
+    HARNESS_TOOLSETS: "pipelines",
+    HARNESS_API_TIMEOUT_MS: 30000,
+    HARNESS_MAX_RETRIES: 3,
+    LOG_LEVEL: "info",
+  };
+}
+
+function makeClient(request: ReturnType<typeof vi.fn>): HarnessClient {
+  return { request, account: "test-account" } as unknown as HarnessClient;
+}
 
 const V0_YAML = `pipeline:
   name: Build
@@ -105,5 +126,32 @@ describe("pipelineGetExtract", () => {
   it("passes through non-object responses", () => {
     expect(pipelineGetExtract({ data: null })).toEqual({ data: null });
     expect(pipelineGetExtract({ data: "not-an-object" })).toBe("not-an-object");
+  });
+});
+
+describe("pipeline.get Registry.dispatch", () => {
+  it("uses the enriching extractor and preserves version-first output", async () => {
+    const registry = new Registry(makeConfig());
+    const request = vi.fn().mockResolvedValue({
+      status: "SUCCESS",
+      data: { yamlPipeline: V1_YAML, storeType: "INLINE" },
+    });
+    const client = makeClient(request);
+
+    const result = await registry.dispatch(client, "pipeline", "get", {
+      pipeline_id: "v1_example",
+      org_id: "default",
+      project_id: "demo",
+    }) as Record<string, unknown>;
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/pipeline/api/pipelines/v1_example",
+    }));
+    expect(result.version).toBe("1");
+    expect(result.yamlPipeline).toBe(V1_YAML);
+    expect(result.storeType).toBe("INLINE");
+    expect(Object.keys(result)[0]).toBe("version");
+    expect(result.openInHarness).toContain("/pipelines/v1_example/pipeline-studio");
   });
 });
