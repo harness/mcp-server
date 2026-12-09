@@ -1443,7 +1443,7 @@ Both pipeline YAML resource types are available when the pipelines toolset is en
 
 | Resource Type      | List | Get | Create | Update | Delete | Execute Actions |
 | ------------------ | ---- | --- | ------ | ------ | ------ | --------------- |
-| `registry`         | x    | x   |        |        |        | stats           |
+| `registry`         | x    | x   |        |        |        | stats, rebuild_index, rebuild_index_status, rebuild_metadata |
 | `artifact`         | x    |     |        |        |        |                 |
 | `artifact_version` | x    |     |        |        |        |                 |
 | `artifact_file`    | x    |     |        |        |        |                 |
