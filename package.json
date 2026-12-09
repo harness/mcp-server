@@ -1,6 +1,6 @@
 {
   "name": "harness-mcp-v2",
-  "version": "3.2.43",
+  "version": "3.2.44",
   "description": "Give AI agents full access to the Harness.io platform — manage pipelines, deployments, cloud costs, chaos engineering, feature flags, SEI, and 125+ resource types through 11 MCP tools",
   "type": "module",
   "main": "build/index.js",
@@ -17,6 +17,7 @@
   "scripts": {
     "build": "pnpm build:apps && tsc && node scripts/build-skills.mjs",
     "build:apps": "vite build --config apps/harness-app/vite.config.ts",
+    "smoke:pack": "node scripts/smoke-pack.mjs",
     "skills:baseline": "node scripts/skill-baseline.mjs",
     "dev": "tsc --watch",
     "start": "node build/index.js stdio",
@@ -134,7 +135,8 @@
       "adm-zip": ">=0.6.1",
       "@opentelemetry/core": ">=2.8.0",
       "qs": ">=6.16.1",
-      "proxy-addr": ">=2.0.8"
+      "proxy-addr": ">=2.0.8",
+      "cross-spawn": "^7.1.2"
     }
   },
   "packageManager": "pnpm@10.18.2",

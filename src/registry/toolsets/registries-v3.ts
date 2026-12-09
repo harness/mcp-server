@@ -1,6 +1,6 @@
 import type { ToolsetDefinition } from "../types.js";
-import { harV3ListExtract, harV3DataArrayUnwrap, harV3DataObjectUnwrap, passthrough } from "../extractors.js";
-import { buildIdListBody } from "../../utils/body-normalizer.js";
+import { harV3ListExtract, harV3DataArrayUnwrap, harV3DataObjectUnwrap, harV3Queued, passthrough } from "../extractors.js";
+import { buildIdListBody, requireIdParam } from "../../utils/body-normalizer.js";
 import { encodePathSegment } from "../../utils/path.js";
 import {
   V3_SCOPE_PARAMS, V3_STATS_MAX_IDS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC, statsBodySchema,
@@ -213,6 +213,25 @@ export const registriesV3Toolset: ToolsetDefinition = {
             `Download count, size and version count for one package (resource_id) or up to ${V3_STATS_MAX_IDS} (params.package_ids, comma-separated UUIDs from list).`,
           bodySchema: statsBodySchema("package_ids", "packageIds", true),
         },
+        rebuild_index: {
+          method: "POST",
+          path: "/har/api/v3/packages/rebuild-index",
+          // RebuildPackageIndexV3 takes only account_identifier.
+          scope: "account",
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          userFixableStatuses: [405],
+          bodyBuilder: (input) => ({ packageId: requireIdParam(input, "package_id", "the package UUID (resource_id)") }),
+          responseExtractor: harV3Queued("The package index rebuild"),
+          confirmNote: (input) => `Rebuilds the index of package ${String(input.package_id)} in the background.`,
+          actionDescription:
+            "Queue a rebuild of one package's index (resource_id = package UUID). Only RUBY packages keep one; others " +
+            "return 405. Returns no job id to poll.",
+          bodySchema: {
+            description: "Built from resource_id; you do not need to send a body.",
+            fields: [{ name: "packageId", type: "string", required: true, description: "Package UUID" }],
+          },
+        },
       },
     },
     {
@@ -273,6 +292,36 @@ export const registriesV3Toolset: ToolsetDefinition = {
           actionDescription:
             `Download count, size and scan status for one version (resource_id) or up to ${V3_STATS_MAX_IDS} (params.version_ids, comma-separated UUIDs from list).`,
           bodySchema: statsBodySchema("version_ids", "versionIds", true),
+        },
+        copy: {
+          method: "POST",
+          path: "/har/api/v3/copy",
+          // CopyResourcesV3 takes only account_identifier; source and target registries may be in any scope.
+          scope: "account",
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          userFixableStatuses: [405, 409],
+          bodyBuilder: (input) => ({
+            source: { versionId: requireIdParam(input, "version_id", "the version UUID to copy (resource_id)") },
+            target: {
+              registryId: requireIdParam(input, "target_registry_uuid", "the target registry `uuid` from registry list/get"),
+            },
+          }),
+          responseExtractor: passthrough,
+          confirmNote: (input) =>
+            `Copies version ${String(input.version_id)} into registry ${String(input.target_registry_uuid)}, under the ` +
+            "same package name and version.",
+          actionDescription:
+            "Copy a version (resource_id) into another registry (params.target_registry_uuid: the `uuid` from registry " +
+            "list/get) under the same package name and version. Needs download permission on the source registry and " +
+            "upload on the target. Fails with 409 if the target already has that version; nothing is overwritten.",
+          bodySchema: {
+            description: "Built from resource_id and params.target_registry_uuid; you do not need to send a body.",
+            fields: [
+              { name: "source", type: "object", required: true, description: "{ versionId }: the version UUID to copy" },
+              { name: "target", type: "object", required: true, description: "{ registryId }: the target registry UUID" },
+            ],
+          },
         },
         deployments: {
           method: "GET",

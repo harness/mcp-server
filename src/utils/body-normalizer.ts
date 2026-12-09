@@ -140,6 +140,17 @@ export function buildIdListBody(opts: IdListBodyOptions): (input: Record<string,
 }
 
 /**
+ * Returns `input[key]` trimmed, for endpoints whose body or path needs one id from params. Rejects a
+ * missing, empty or non-string id with `hint` (where the id comes from) before the API is called.
+ */
+export function requireIdParam(input: Record<string, unknown>, key: string, hint: string): string {
+  const value = input[key];
+  if (typeof value === "string" && value.trim() !== "") return value.trim();
+  const got = value === undefined || value === null || value === "" ? "nothing" : typeof value;
+  throw new Error(`Pass ${key}, ${hint} (got ${got}).`);
+}
+
+/**
  * Options for the standardized body builder factory.
  */
 export interface BodyBuilderOptions {

@@ -37,7 +37,7 @@ src/
 ├── tools/              # 11 consolidated tool handlers
 ├── skills/             # Domain-router MCP skills (io.modelcontextprotocol/skills — see docs/coding-standards.md §18)
 ├── apps/               # MCP Apps UI views (pipeline execution card, KG dashboard)
-├── prompts/            # 35 prompt templates (legacy 2025 slash wrappers)
+├── prompts/            # 36 prompt templates (one per workflow)
 ├── resources/          # MCP resources (pipeline YAML, execution summary)
 ├── client/
 │   └── harness-client.ts  # HTTP client — auth, retry, pagination

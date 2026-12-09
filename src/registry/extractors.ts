@@ -755,6 +755,15 @@ export const harV3DataObjectUnwrap = (raw: unknown): unknown => {
 };
 
 /**
+ * HAR v3 background jobs that answer 202 with no body and no job id. The client reports an empty
+ * 2xx as `{ status: "SUCCESS", message: "No content" }`, which reads as finished; say it was queued.
+ */
+export const harV3Queued = (job: string) => (raw: unknown): unknown =>
+  isRecord(raw) && raw.status === "SUCCESS" && raw.message === "No content"
+    ? { status: "QUEUED", message: `${job} was queued and runs in the background. There is no job id to poll.` }
+    : raw;
+
+/**
  * BulkEvaluateArtifactsV3 (`POST /scans/bulk-evaluate-sync`) returns `{ data: [ArtifactScanDetailsV3] }`,
  * one entry per requested artifact. Project to `{ items, total }`; a missing or null `data` means nothing
  * was evaluated, so return an empty list rather than the raw envelope.
@@ -3246,3 +3255,22 @@ export {
   unifiedSearchSourcesExtract,
   workArtifactListExtract,
 } from "./extractors/domain.js";
+
+export {
+  ccmGovernanceAlertGetExtract,
+  ccmGovernanceAlertListExtract,
+  ccmGovernanceEnforcementListExtract,
+  ccmGovernanceEnforcementRecommendationListExtract,
+  ccmGovernanceEnqueueExtract,
+  ccmGovernanceEvaluationGetExtract,
+  ccmGovernanceExecutionDetailsExtract,
+  ccmGovernanceLastEvaluationExtract,
+  ccmGovernancePotentialRulesExtract,
+  ccmGovernanceRuleListExtract,
+  ccmGovernanceRuleSetFirstExtract,
+  ccmGovernanceRuleSetListExtract,
+  ccmGovernanceStringListExtract,
+  ccmGovernanceTargetListExtract,
+  ccmGovernanceValidateExtract,
+  ccmGovernanceWriteExtract,
+} from "./extractors/ccm-governance.js";
