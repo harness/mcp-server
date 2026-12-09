@@ -4683,6 +4683,10 @@ describe("approval prompt notes (confirmNote)", () => {
     expect(await promptFor(registry, "harness_delete", {
       resource_type: "environment", resource_id: "env-1", resource_scope: "org", params: { environment_id: "env-1" },
     })).toBe('Delete environment "env-1" in org "default", environment "env-1"?\n\nThis is destructive and cannot be undone.');
+    const fmeRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    expect(await promptFor(fmeRegistry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", params: { environment_id: "env-1" },
+    })).toBe('Delete fme_sdk_api_key "checkout" in environment "env-1"?\n\nThis is destructive and cannot be undone.');
   });
 
   it("AI Code Review writes say what changes and where, in one line under the title", async () => {
