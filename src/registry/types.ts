@@ -403,6 +403,12 @@ export interface EndpointSpec {
    * bodies. Some APIs take scope only in query/path and reject extra body fields.
    */
   skipScopeBodyInjection?: boolean;
+  /**
+   * HTTP statuses this endpoint documents as caused by the request itself (e.g. 405 for an unsupported
+   * package type, 409 for a conflict). They return as a tool error the agent can act on, not a protocol
+   * InternalError. 400 and 404 already do.
+   */
+  userFixableStatuses?: number[];
   /** Override HARNESS_API_TIMEOUT_MS for this endpoint only (milliseconds). */
   timeoutMs?: number;
   /** Declares the risk level and retry behavior for this operation. */

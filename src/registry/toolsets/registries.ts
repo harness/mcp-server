@@ -1,6 +1,22 @@
-import { encodePathSegment } from "../../utils/path.js";
+import { requireLinkParams } from "../../utils/deep-links.js";
 import type { ToolsetDefinition, PathBuilderConfig, BodySchema } from "../types.js";
-import { ngExtract, harListExtract, passthrough } from "../extractors.js";
+import { ngExtract, harListExtract, harV3ListExtract, harV3DataObjectUnwrap, harV3Queued, passthrough } from "../extractors.js";
+import { buildIdListBody, requireIdParam } from "../../utils/body-normalizer.js";
+import { encodePathSegment } from "../../utils/path.js";
+import { V3_SCOPE_PARAMS, V3_STATS_MAX_IDS, statsBodySchema } from "./har-common.js";
+
+const REGISTRY_UUID_HINT = "the registry `uuid` from registry list/get";
+
+/** Builds /registries/{uuid}/rebuild-index[/{request_id}], rejecting blank or non-string ids before any request. */
+const rebuildIndexPath = (withRequest: boolean) => (input: Record<string, unknown>): string => {
+  const base = `/har/api/v3/registries/${encodePathSegment(requireIdParam(input, "registry_uuid", REGISTRY_UUID_HINT))}/rebuild-index`;
+  return withRequest
+    ? `${base}/${encodePathSegment(requireIdParam(input, "request_id", "the `id` returned by rebuild_index"))}`
+    : base;
+};
+
+/** Package types whose registries keep a rebuildable index (rebuildIndexSupportedPackageTypes). */
+const REBUILD_INDEX_PACKAGE_TYPES = "HELM_HTTP, RUBY, CONDA, CRAN, ALPINE and WOLFI";
 
 // Canonical PackageType enum — matches RegistryRequest.PackageType in the v1 OpenAPI spec.
 const PACKAGE_TYPES = [
@@ -114,6 +130,7 @@ export const registriesToolset: ToolsetDefinition = {
         { name: "sort_order", description: "Sort order (asc/desc)" },
       ],
       deepLinkTemplate: "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/registries/{registryIdentifier}",
+      deepLinkParamResolver: requireLinkParams("registryIdentifier"),
       operations: {
         list: {
           method: "GET",
@@ -188,6 +205,74 @@ export const registriesToolset: ToolsetDefinition = {
           responseExtractor: ngExtract,
           description: "Update (replace) an existing artifact registry",
           bodySchema: registryUpdateSchema,
+        },
+      },
+      executeActions: {
+        stats: {
+          method: "POST",
+          path: "/har/api/v3/registries/stats",
+          scopeParams: V3_SCOPE_PARAMS,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          skipScopeBodyInjection: true,
+          queryParams: { scope: "scope" },
+          bodyBuilder: buildIdListBody({ listKey: "registry_uuids", bodyKey: "registryIds", max: V3_STATS_MAX_IDS }),
+          responseExtractor: harV3ListExtract,
+          actionDescription:
+            `Package count, size, downloads and firewall mode for up to ${V3_STATS_MAX_IDS} registries. Pass params.registry_uuids ` +
+            "(comma-separated `uuid` values from registry list/get, not the identifier). Optional: scope (none|ancestors|descendants).",
+          bodySchema: statsBodySchema("registry_uuids", "registryIds", false),
+        },
+        rebuild_index: {
+          method: "POST",
+          path: "",
+          pathBuilder: rebuildIndexPath(false),
+          userFixableStatuses: [405],
+          // RebuildRegistryIndexV3 takes only account_identifier; the registry UUID sets the scope.
+          scope: "account",
+          scopeParams: V3_SCOPE_PARAMS,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          responseExtractor: harV3DataObjectUnwrap,
+          confirmNote: (input) => `Rebuilds the index of registry ${String(input.registry_uuid)} in the background.`,
+          actionDescription:
+            "Queue a rebuild of a registry's index (params.registry_uuid: the `uuid` from registry list/get, not the " +
+            `identifier). Only ${REBUILD_INDEX_PACKAGE_TYPES} registries keep one; others return 405. Returns { id, status }: ` +
+            "poll it with action=rebuild_index_status and params.request_id = id.",
+          bodySchema: { description: "No body", fields: [] },
+        },
+        rebuild_index_status: {
+          method: "GET",
+          path: "",
+          pathBuilder: rebuildIndexPath(true),
+          scope: "account",
+          scopeParams: V3_SCOPE_PARAMS,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          responseExtractor: harV3DataObjectUnwrap,
+          actionDescription:
+            "Status of a registry index rebuild (params.registry_uuid, params.request_id from rebuild_index): " +
+            "PENDING, PROCESSING, SUCCESS or FAILED (with message), and updatedAt. A request made while a rebuild was " +
+            "already running stays PENDING until the follow-up rebuild starts.",
+        },
+        rebuild_metadata: {
+          method: "POST",
+          path: "/har/api/v3/versions/rebuild-metadata",
+          // RebuildVersionMetadataV3 takes only account_identifier.
+          scope: "account",
+          scopeParams: V3_SCOPE_PARAMS,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => ({
+            registryId: requireIdParam(input, "registry_uuid", REGISTRY_UUID_HINT),
+          }),
+          responseExtractor: harV3Queued("The metadata rebuild"),
+          confirmNote: (input) =>
+            `Rebuilds the metadata of every version in registry ${String(input.registry_uuid)} in the background.`,
+          actionDescription:
+            "Queue a metadata rebuild for every version in a registry (params.registry_uuid: the `uuid` from registry " +
+            "list/get). Returns no job id to poll.",
+          bodySchema: {
+            description: "Built from params.registry_uuid; you do not need to send a body.",
+            fields: [{ name: "registryId", type: "string", required: true, description: "Registry UUID" }],
+          },
         },
       },
     },

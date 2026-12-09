@@ -7,7 +7,7 @@ import type { ResourceDefinition, ToolsetDefinition, ToolsetName, OperationName,
 import type { AuditManager } from "../audit/manager.js";
 import type { AuditContext, AuditEvent, AuditOutcome } from "../audit/types.js";
 import { createLogger } from "../utils/logger.js";
-import { buildDeepLink, appendStoreType, appendAgentTypeQuery } from "../utils/deep-links.js";
+import { buildDeepLink, appendStoreType, appendAgentTypeQuery, LIST_ARRAY_KEYS } from "../utils/deep-links.js";
 import { applyHeaderPagination } from "./pagination.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { canonicalizeListFilterEnums } from "./enum-utils.js";
@@ -71,7 +71,6 @@ import { appsecToolset } from "./toolsets/appsec.js";
 const log = createLogger("registry");
 
 /** Keys under which different Harness APIs return list arrays. */
-const LIST_ARRAY_KEYS = ["items", "features", "content", "data", "objects"];
 const RESOURCE_SCOPES: readonly ResourceScope[] = ["account", "org", "project"];
 
 /**
@@ -113,7 +112,7 @@ export const TOOLSET_ALIASES: Readonly<Record<string, string>> = {
  * toolsets when passed in `HARNESS_TOOLSETS` (e.g. `HARNESS_TOOLSETS=+artifacts`).
  */
 export const TOOLSET_GROUP_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  artifacts: ["registries", "registries-v3", "registries-firewall"],
+  artifacts: ["registries", "registries-v3", "registries-firewall", "registries-lifecycle"],
   evals: ["ai-evals", "observability-evaluations"],
   sre: ["incidents", "alerts", "deploys", "runbooks", "timelines"],
   "worker-agents": ["autonomous_work", "agents"],
@@ -1214,6 +1213,16 @@ export class Registry {
         } else {
           throw elkErr;
         }
+      }
+    } else if (spec.userFixableStatuses?.length) {
+      try {
+        raw = await client.request(requestOpts);
+      } catch (err: unknown) {
+        // A plain Error is what the tool layer returns as an actionable tool error.
+        if (err instanceof HarnessApiError && spec.userFixableStatuses.includes(err.statusCode)) {
+          throw new Error(err.message, { cause: err });
+        }
+        throw err;
       }
     } else {
       raw = await client.request(requestOpts);
