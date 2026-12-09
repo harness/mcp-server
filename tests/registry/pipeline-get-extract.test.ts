@@ -10,8 +10,8 @@ const V0_YAML = `pipeline:
   stages: []
 `;
 
-// Covers the legacy GET response shape verified against a live v1 pipeline:
-// v1 YAML is returned unchanged under yamlPipeline, without a version field.
+// Covers the legacy GET response shape for v1 pipelines: the YAML is returned
+// unchanged under yamlPipeline, without a version field.
 const V1_YAML = `pipeline:
   id: v1_example
   name: V1 Example
@@ -79,7 +79,7 @@ describe("pipelineGetExtract", () => {
     expect(result.entityValidityDetails).toEqual({ valid: true });
   });
 
-  it("puts derived version before YAML for large-result spill previews", () => {
+  it("puts derived version before YAML in serialized responses", () => {
     const result = pipelineGetExtract({ data: { yamlPipeline: V1_YAML } }) as Record<string, unknown>;
 
     expect(Object.keys(result)[0]).toBe("version");

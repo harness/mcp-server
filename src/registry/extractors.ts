@@ -90,7 +90,7 @@ export const ngExtract = (raw: unknown): unknown => {
 
 /**
  * Add the pipeline YAML dialect when the legacy GET API omits it. Put a derived
- * version first so it remains visible in runner-side large-result previews.
+ * version first so serialized response previews retain it.
  * An authoritative API version is never overwritten.
  */
 export const pipelineGetExtract = (raw: unknown): unknown => {

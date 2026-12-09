@@ -55,7 +55,7 @@ function tryParseYamlRecord(raw: string): Record<string, unknown> | undefined {
 
 /**
  * Detect the dialect of a complete server-returned pipeline YAML document.
- * Uses the same markers as the write guard and NGYamlHelper's identity rule.
+ * Uses the same markers as the write guard and the pipeline identity rule.
  * Unknown or malformed documents stay unknown instead of defaulting to v0.
  */
 export function detectPipelineYamlDialect(yamlContent: unknown): "0" | "1" | undefined {
