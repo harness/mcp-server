@@ -4641,7 +4641,7 @@ describe("approval prompt notes (confirmNote)", () => {
     return confirmationMessage(result);
   }
 
-  it("only the AI Code Review, Cost Governance and lifecycle rule writes set a note, across every toolset", async () => {
+  it("only the AI Code Review, Cost Governance, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
     const { ALL_TOOLSET_NAMES } = await import("../../src/registry/index.js");
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: ALL_TOOLSET_NAMES.join(",") }));
     const withNote: string[] = [];
@@ -4659,9 +4659,14 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_setting.set",
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
+      "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
-      "package.rebuild_index", "package_version.copy",
+      "package.rebuild_index",
+      "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
+      "package_version.copy", "package_version.terraform_rollback",
       "registry.rebuild_index", "registry.rebuild_metadata",
+      "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
+      "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
   });
 
