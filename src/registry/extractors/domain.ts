@@ -27,7 +27,6 @@ function projectActionItem(item: unknown): unknown {
   if (typeof item.complete === "boolean") out.complete = item.complete;
   if (isRecord(item.assignee)) out.assignee = item.assignee;
   if (typeof item.dueDate === "number") out.dueDate = item.dueDate;
-  if (typeof item.kind === "string") out.kind = item.kind;
   if (typeof item.aiGenerated === "boolean") out.aiGenerated = item.aiGenerated;
   return out;
 }

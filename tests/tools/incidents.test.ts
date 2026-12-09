@@ -1037,7 +1037,7 @@ describe("incident — harness_execute (key event and action item actions)", () 
 
   it("add_action_item posts the action item and returns it with its id", async () => {
     mockRequest.mockResolvedValueOnce({
-      id: "ai-1", value: "Add an alert", complete: false, kind: "TASK", aiGenerated: true, internal: "x",
+      id: "ai-1", value: "Add an alert", complete: false, aiGenerated: true, internal: "x",
     });
     const result = await server.call("harness_execute", {
       resource_type: "incident", action: "add_action_item", resource_id: "INC-42", body: { value: "Add an alert" },
@@ -1046,7 +1046,7 @@ describe("incident — harness_execute (key event and action item actions)", () 
     const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42/action-items");
     expect(parseResult(result)).toEqual({
-      id: "ai-1", value: "Add an alert", complete: false, kind: "TASK", aiGenerated: true,
+      id: "ai-1", value: "Add an alert", complete: false, aiGenerated: true,
     });
   });
 
@@ -1119,7 +1119,7 @@ describe("incident — key event and action item projections", () => {
         {
           id: "ai-1", value: "Add an alert", details: null, complete: true,
           assignee: { userId: "hu-beth", displayName: "Beth", email: "beth@example.com" }, dueDate: 1763000000000,
-          kind: "FOLLOW_UP", aiGenerated: true,
+          aiGenerated: true,
         },
       ],
     });
@@ -1134,7 +1134,7 @@ describe("incident — key event and action item projections", () => {
       {
         id: "ai-1", value: "Add an alert", complete: true,
         assignee: { userId: "hu-beth", displayName: "Beth", email: "beth@example.com" }, dueDate: 1763000000000,
-        kind: "FOLLOW_UP", aiGenerated: true,
+        aiGenerated: true,
       },
     ]);
   });
