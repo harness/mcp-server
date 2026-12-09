@@ -1065,6 +1065,19 @@ describe("incident — harness_execute (key event and action item actions)", () 
     expect(callArgs.body).toEqual({ complete: true });
   });
 
+  it("update_action_item sends an assignee and a null due date, which clears it", async () => {
+    const result = await server.call("harness_execute", {
+      resource_type: "incident",
+      action: "update_action_item",
+      resource_id: "INC-42",
+      params: { action_item_id: "ai-1" },
+      body: { assigneeHarnessUserId: "hu-beth", dueDate: null, details: null },
+    });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { body: unknown };
+    expect(callArgs.body).toEqual({ assigneeHarnessUserId: "hu-beth", dueDate: null });
+  });
+
   it("remove_action_item posts the reason and asks for confirmation first", async () => {
     const args = {
       resource_type: "incident",
@@ -1103,7 +1116,11 @@ describe("incident — key event and action item projections", () => {
       prettyId: "INC-42",
       keyEvents: [{ id: "ke-1", timestamp: 1, details: "paged", aiGenerated: false }],
       actionItems: [
-        { id: "ai-1", value: "Add an alert", details: null, complete: true, kind: "FOLLOW_UP", aiGenerated: true },
+        {
+          id: "ai-1", value: "Add an alert", details: null, complete: true,
+          assignee: { userId: "hu-beth", displayName: "Beth", email: "beth@example.com" }, dueDate: 1763000000000,
+          kind: "FOLLOW_UP", aiGenerated: true,
+        },
       ],
     });
     const server = makeMcpServer();
@@ -1114,7 +1131,11 @@ describe("incident — key event and action item projections", () => {
     ) as Record<string, unknown>;
     expect(data.keyEvents).toEqual([{ id: "ke-1", timestamp: 1, details: "paged", aiGenerated: false }]);
     expect(data.actionItems).toEqual([
-      { id: "ai-1", value: "Add an alert", complete: true, kind: "FOLLOW_UP", aiGenerated: true },
+      {
+        id: "ai-1", value: "Add an alert", complete: true,
+        assignee: { userId: "hu-beth", displayName: "Beth", email: "beth@example.com" }, dueDate: 1763000000000,
+        kind: "FOLLOW_UP", aiGenerated: true,
+      },
     ]);
   });
 

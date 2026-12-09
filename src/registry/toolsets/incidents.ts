@@ -235,6 +235,8 @@ const addActionItemSchema: BodySchema = {
   fields: [
     { name: "value", type: "string", required: true, description: "What needs to be done" },
     { name: "details", type: "string", required: false, description: "More detail on the action item" },
+    { name: "assigneeHarnessUserId", type: "string", required: false, description: "Harness user ID of the person to assign the action item to" },
+    { name: "dueDate", type: "string", required: false, description: "When the action item is due, ISO-8601 with a time zone, e.g. 2026-11-12T17:00:00Z" },
   ],
 };
 
@@ -245,8 +247,21 @@ const updateActionItemSchema: BodySchema = {
     { name: "value", type: "string", required: false, description: "What needs to be done" },
     { name: "details", type: "string", required: false, description: "More detail; an empty string clears it" },
     { name: "complete", type: "boolean", required: false, description: "Whether the action item is done" },
+    { name: "assigneeHarnessUserId", type: "string", required: false, description: "Harness user ID of the person to assign the action item to; null unassigns it" },
+    { name: "dueDate", type: "string", required: false, description: "When the action item is due, ISO-8601 with a time zone, e.g. 2026-11-12T17:00:00Z; null clears it" },
   ],
 };
+
+const CLEARABLE_ACTION_ITEM_FIELDS = ["assigneeHarnessUserId", "dueDate"] as const;
+
+/** The normalized body, keeping an explicit null on the fields where null clears the value. */
+function buildUpdateActionItemBody(input: Record<string, unknown>): unknown {
+  const body = buildBodyNormalized()(input);
+  if (!isRecord(input.body) || !isRecord(body)) return body;
+  const raw = input.body;
+  const cleared = CLEARABLE_ACTION_ITEM_FIELDS.filter((field) => raw[field] === null);
+  return cleared.length === 0 ? body : { ...body, ...Object.fromEntries(cleared.map((field) => [field, null])) };
+}
 
 const removeActionItemSchema: BodySchema = {
   description: "Why the action item is being removed (RemoveActionItemRequest)",
@@ -505,15 +520,16 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", action_item_id: "actionItemId" },
           paramsSchema: actionItemParamsSchema,
-          bodyBuilder: buildBodyNormalized(),
+          bodyBuilder: buildUpdateActionItemBody,
           bodySchema: updateActionItemSchema,
           responseExtractor: actionItemExtract,
           actionDescription:
-            "Change an action item's text, or mark it complete or incomplete. Pass action_item_id via params and "
-            + "only the parts that change in the body. Any caller can mark any action item complete or incomplete. "
-            + "Action items from the incident's template can't have their text changed, and when the caller's "
-            + "credential is the project's bound Agent Account, only AI-generated action items (aiGenerated) "
-            + "can. Returns the action item as changed.",
+            "Change an action item's text, assignee or due date, or mark it complete or incomplete. Pass "
+            + "action_item_id via params and only the parts that change in the body. Any caller can mark any action "
+            + "item complete or incomplete, assign it, or set its due date. Action items from the incident's template "
+            + "can only be marked complete or incomplete, and when the caller's credential is the project's bound "
+            + "Agent Account, only AI-generated action items (aiGenerated) can have their text changed. Returns the "
+            + "action item as changed.",
         },
         remove_action_item: {
           method: "POST",
