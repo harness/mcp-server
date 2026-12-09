@@ -1436,7 +1436,7 @@ export function buildPluginGetBody(input: Record<string, unknown>): Record<strin
 // ---------------------------------------------------------------------------
 
 const RED_AGENT_VARIABLE_DEFS =
-  "$name: String!, $goal: String!, $authHookIds: [String!], $skipAuthHook: Boolean, $cronExpression: String";
+  "$name: String!, $environmentId: String!, $goal: String!, $authHookIds: [String!], $skipAuthHook: Boolean, $cronExpression: String";
 const RED_AGENT_CONFIGURATION =
   "configuration: { goal: $goal, authHookIds: $authHookIds, skipAuthHook: $skipAuthHook, cronExpression: $cronExpression }";
 
@@ -1446,18 +1446,37 @@ function redAgentVariables(input: Record<string, unknown>): Record<string, unkno
   const goal = typeof body.goal === "string" ? body.goal.trim() : "";
   if (!name) throw new Error("Missing required body field \"name\" for appsec_ast_red_agent.");
   if (!goal) throw new Error("Missing required body field \"goal\" for appsec_ast_red_agent.");
+  const rawEnvironmentId = body.environmentId;
+  const environmentId = typeof rawEnvironmentId === "string" ? rawEnvironmentId.trim() : "";
+  if (!environmentId) {
+    throw new Error("Missing required body field \"environmentId\" for appsec_ast_red_agent.");
+  }
 
   const rawHookIds = body.authHookIds ?? body.auth_hook_ids;
   const authHookIds = splitCsvOrArray(rawHookIds);
   const rawSkip = body.skipAuthHook ?? body.skip_auth_hook;
   const rawCron = body.cronExpression ?? body.cron_expression;
+  rejectSkipWithHooks(rawSkip, authHookIds);
+  if (rawSkip !== true && authHookIds.length === 0) {
+    throw new Error(
+      "Provide at least one auth hook id in authHookIds, or set skipAuthHook=true for unauthenticated testing, " +
+        "to create appsec_ast_red_agent.",
+    );
+  }
   return {
     name,
+    environmentId,
     goal,
     authHookIds: rawHookIds === undefined ? null : authHookIds,
     skipAuthHook: typeof rawSkip === "boolean" ? rawSkip : null,
     cronExpression: typeof rawCron === "string" && rawCron.trim() ? rawCron.trim() : null,
   };
+}
+
+function rejectSkipWithHooks(skip: unknown, authHookIds: string[]): void {
+  if (skip === true && authHookIds.length > 0) {
+    throw new Error("skipAuthHook=true cannot be combined with authHookIds for appsec_ast_red_agent.");
+  }
 }
 
 function requireRedAgentId(input: Record<string, unknown>): string {
@@ -1469,7 +1488,7 @@ function requireRedAgentId(input: Record<string, unknown>): string {
 export function buildRedAgentCreateBody(input: Record<string, unknown>): Record<string, unknown> {
   return {
     query: `mutation CreateRedAgent(${RED_AGENT_VARIABLE_DEFS}) {
-  createRedAgent(create: { name: $name, ${RED_AGENT_CONFIGURATION} }) {
+  createRedAgent(create: { name: $name, environmentId: $environmentId, ${RED_AGENT_CONFIGURATION} }) {
     id
     name
   }
@@ -1483,13 +1502,19 @@ const RED_AGENT_UPDATE_FIELDS =
 
 /**
  * Partial update: only the fields present in the body are declared and sent,
- * so the backend leaves every other field as it is. An empty cronExpression
- * removes the schedule and an empty authHookIds clears the hooks; name and
- * goal cannot be blanked.
+ * so the backend leaves every other field as it is. The backend treats blank
+ * and empty values as "keep", so they are rejected here instead of silently
+ * doing nothing: name, goal and cronExpression cannot be blanked (an update
+ * cannot remove a schedule), and hooks are cleared with skipAuthHook=true,
+ * not an empty authHookIds. Sending hooks turns skipAuthHook off. The
+ * environment is fixed at create time.
  */
 export function buildRedAgentUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
   const id = requireRedAgentId(input);
   const body = isRecord(input.body) ? input.body : {};
+  if (body.environmentId !== undefined || body.environment_id !== undefined) {
+    throw new Error("A red agent's environment cannot be changed after create; delete and recreate it instead.");
+  }
   const variables: Record<string, unknown> = { id };
   const defs = ["$id: String!"];
   const configuration: string[] = [];
@@ -1514,12 +1539,19 @@ export function buildRedAgentUpdateBody(input: Record<string, unknown>): Record<
     configuration.push("goal: $goal");
   }
   const rawHookIds = body.authHookIds ?? body.auth_hook_ids;
+  const rawSkip = body.skipAuthHook ?? body.skip_auth_hook;
   if (rawHookIds !== undefined && rawHookIds !== null) {
-    variables.authHookIds = splitCsvOrArray(rawHookIds);
+    const authHookIds = splitCsvOrArray(rawHookIds);
+    if (authHookIds.length === 0) {
+      throw new Error(
+        "An empty authHookIds keeps the current hooks; send skipAuthHook=true to clear the auth hooks of appsec_ast_red_agent.",
+      );
+    }
+    rejectSkipWithHooks(rawSkip, authHookIds);
+    variables.authHookIds = authHookIds;
     defs.push("$authHookIds: [String!]");
     configuration.push("authHookIds: $authHookIds");
   }
-  const rawSkip = body.skipAuthHook ?? body.skip_auth_hook;
   if (typeof rawSkip === "boolean") {
     variables.skipAuthHook = rawSkip;
     defs.push("$skipAuthHook: Boolean");
@@ -1527,7 +1559,14 @@ export function buildRedAgentUpdateBody(input: Record<string, unknown>): Record<
   }
   const rawCron = body.cronExpression ?? body.cron_expression;
   if (typeof rawCron === "string") {
-    variables.cronExpression = rawCron.trim();
+    const cron = rawCron.trim();
+    if (!cron) {
+      throw new Error(
+        "An update cannot remove a red agent's schedule: a blank cronExpression keeps the current one. Omit " +
+          "cronExpression, or send a new schedule.",
+      );
+    }
+    variables.cronExpression = cron;
     defs.push("$cronExpression: String");
     configuration.push("cronExpression: $cronExpression");
   }

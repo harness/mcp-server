@@ -1091,7 +1091,7 @@ describe("AppSec Toolset & Config", () => {
       const registry = new Registry(makeConfig());
       const goal = 'Find BOLA in /orders" } }) { id } mutation { x';
       const res = await registry.dispatch(client, "appsec_ast_red_agent", "create", {
-        body: { name: "orders", goal, authHookIds: ["hook-1"], cronExpression: "0 0 2 * * ?" },
+        body: { name: "orders", environmentId: "prod", goal, authHookIds: ["hook-1"], cronExpression: "0 0 2 * * ?" },
       });
 
       const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
@@ -1099,11 +1099,13 @@ describe("AppSec Toolset & Config", () => {
       expect(calls[0]!.path).toBe("/graphql");
       expect(body.query).toContain("mutation CreateRedAgent(");
       expect(body.query).toContain(
-        "createRedAgent(create: { name: $name, configuration: { goal: $goal, authHookIds: $authHookIds, skipAuthHook: $skipAuthHook, cronExpression: $cronExpression } })",
+        "createRedAgent(create: { name: $name, environmentId: $environmentId, configuration: { goal: $goal, authHookIds: $authHookIds, skipAuthHook: $skipAuthHook, cronExpression: $cronExpression } })",
       );
       expect(body.query).not.toContain("Find BOLA");
+      expect(body.query).toContain("$environmentId: String!");
       expect(body.variables).toEqual({
         name: "orders",
+        environmentId: "prod",
         goal,
         authHookIds: ["hook-1"],
         skipAuthHook: null,
@@ -1116,22 +1118,48 @@ describe("AppSec Toolset & Config", () => {
       const { client, calls } = makeMockClient(() => ({ data: { createRedAgent: { id: "ra-2", name: "n" } } }));
       const registry = new Registry(makeConfig());
       await registry.dispatch(client, "appsec_ast_red_agent", "create", {
-        body: { name: "n", goal: "g", auth_hook_ids: "hook-1, hook-2", skip_auth_hook: false },
+        body: { name: "n", environmentId: " staging ", goal: "g", auth_hook_ids: "hook-1, hook-2", skip_auth_hook: false },
       });
       const vars = (calls[0]!.body as { variables: Record<string, unknown> }).variables;
-      expect(vars).toMatchObject({ goal: "g", authHookIds: ["hook-1", "hook-2"], skipAuthHook: false, cronExpression: null });
+      expect(vars).toMatchObject({ environmentId: "staging", goal: "g", authHookIds: ["hook-1", "hook-2"], skipAuthHook: false, cronExpression: null });
     });
 
-    it("rejects create without name or goal before sending a request", async () => {
+    it("rejects create without name, goal or environmentId before sending a request", async () => {
       const { client, calls } = makeMockClient(() => ({ data: {} }));
       const registry = new Registry(makeConfig());
       await expect(
-        registry.dispatch(client, "appsec_ast_red_agent", "create", { body: { name: "n" } }),
+        registry.dispatch(client, "appsec_ast_red_agent", "create", { body: { name: "n", environmentId: "prod" } }),
       ).rejects.toThrow(/goal/);
       await expect(
-        registry.dispatch(client, "appsec_ast_red_agent", "create", { body: { goal: "g" } }),
+        registry.dispatch(client, "appsec_ast_red_agent", "create", { body: { goal: "g", environmentId: "prod" } }),
       ).rejects.toThrow(/name/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "create", { body: { name: "n", goal: "g", environmentId: "  " } }),
+      ).rejects.toThrow(/environmentId/);
       expect(calls).toHaveLength(0);
+    });
+
+    it("rejects create with skipAuthHook=true together with authHookIds", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: {} }));
+      const registry = new Registry(makeConfig());
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "create", {
+          body: { name: "n", goal: "g", environmentId: "prod", authHookIds: ["hook-1"], skipAuthHook: true },
+        }),
+      ).rejects.toThrow(/skipAuthHook=true cannot be combined with authHookIds/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "create", {
+          body: { name: "n", goal: "g", environmentId: "prod" },
+        }),
+      ).rejects.toThrow(/authHookIds, or set skipAuthHook=true/);
+      expect(calls).toHaveLength(0);
+    });
+
+    it("requires environmentId on create and leaves it out of the update schema", () => {
+      const registry = new Registry(makeConfig());
+      const ops = registry.getResource("appsec_ast_red_agent").operations;
+      expect(ops.create!.bodySchema?.fields.find((f) => f.name === "environmentId")?.required).toBe(true);
+      expect(ops.update!.bodySchema?.fields.map((f) => f.name)).not.toContain("environmentId");
     });
 
     it("updates only the schedule when only cronExpression is given, leaving name, goal and hooks untouched", async () => {
@@ -1176,16 +1204,41 @@ describe("AppSec Toolset & Config", () => {
       expect(body.variables).toEqual({ id: "ra-1", goal: "new goal", authHookIds: ["hook-1", "hook-3"], skipAuthHook: false });
     });
 
-    it("clears the schedule with an empty cronExpression and the hooks with an empty authHookIds", async () => {
+    it("clears the auth hooks with skipAuthHook=true", async () => {
       const { client, calls } = makeMockClient(() => ({ data: { updateRedAgent: { success: true } } }));
       const registry = new Registry(makeConfig());
       await registry.dispatch(client, "appsec_ast_red_agent", "update", {
         red_agent_id: "ra-1",
-        body: { cronExpression: "", authHookIds: [] },
+        body: { skipAuthHook: true },
       });
 
-      const body = calls[0]!.body as { variables: Record<string, unknown> };
-      expect(body.variables).toEqual({ id: "ra-1", authHookIds: [], cronExpression: "" });
+      const body = calls[0]!.body as { query: string; variables: Record<string, unknown> };
+      expect(body.query).toContain("configuration: { skipAuthHook: $skipAuthHook }");
+      expect(body.variables).toEqual({ id: "ra-1", skipAuthHook: true });
+    });
+
+    it("rejects updates the backend would silently ignore or refuse, before sending a request", async () => {
+      const { client, calls } = makeMockClient(() => ({ data: { updateRedAgent: { success: true } } }));
+      const registry = new Registry(makeConfig());
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", { red_agent_id: "ra-1", body: { cronExpression: " " } }),
+      ).rejects.toThrow(/cannot remove a red agent's schedule/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", { red_agent_id: "ra-1", body: { authHookIds: [] } }),
+      ).rejects.toThrow(/skipAuthHook=true to clear/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", {
+          red_agent_id: "ra-1",
+          body: { authHookIds: ["hook-1"], skipAuthHook: true },
+        }),
+      ).rejects.toThrow(/skipAuthHook=true cannot be combined with authHookIds/);
+      await expect(
+        registry.dispatch(client, "appsec_ast_red_agent", "update", {
+          red_agent_id: "ra-1",
+          body: { environmentId: "prod" },
+        }),
+      ).rejects.toThrow(/environment cannot be changed/);
+      expect(calls).toHaveLength(0);
     });
 
     it("rejects an update with no fields, or a blank name or goal, before sending a request", async () => {

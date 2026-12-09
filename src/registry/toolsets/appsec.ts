@@ -64,9 +64,16 @@ export { resolveAppSecTimeWindow };
 
 const RED_AGENT_BODY_SCHEMA = {
   description:
-    "Red agent definition. GraphQL field names; snake_case aliases (auth_hook_ids, skip_auth_hook, cron_expression) are accepted.",
+    "Red agent definition. Give authHookIds or skipAuthHook=true. GraphQL field names; snake_case aliases " +
+    "(auth_hook_ids, skip_auth_hook, cron_expression) are accepted.",
   fields: [
     { name: "name", type: "string" as const, required: true, description: "Red agent name" },
+    {
+      name: "environmentId",
+      type: "string" as const,
+      required: true,
+      description: "Environment the red agent tests (the Traceable environment name, e.g. 'prod'). Fixed after create",
+    },
     {
       name: "goal",
       type: "string" as const,
@@ -85,7 +92,7 @@ const RED_AGENT_BODY_SCHEMA = {
       name: "skipAuthHook",
       type: "boolean" as const,
       required: false,
-      description: "Run without any auth hook (unauthenticated testing)",
+      description: "Run without any auth hook (unauthenticated testing). Cannot be combined with authHookIds",
     },
     {
       name: "cronExpression",
@@ -96,20 +103,30 @@ const RED_AGENT_BODY_SCHEMA = {
   ],
 };
 
-/** Update takes the same fields as create, all optional: only the ones sent are changed. */
+/**
+ * Update takes the create fields except environmentId (fixed after create), all optional: only the ones sent are
+ * changed.
+ */
+const RED_AGENT_UPDATE_DESCRIPTIONS: Record<string, string> = {
+  authHookIds: "Replacement auth hook IDs (non-empty); also turns skipAuthHook off",
+  skipAuthHook: "true clears the auth hooks (unauthenticated testing); false alone changes nothing",
+  cronExpression:
+    "New Quartz-style 6-7 field schedule (e.g. '0 0 2 * * ?' = daily 02:00). An update cannot remove a schedule",
+};
+
 const RED_AGENT_UPDATE_BODY_SCHEMA = {
   ...RED_AGENT_BODY_SCHEMA,
   description:
     "Fields to change on the red agent. Send only what should change; anything omitted keeps its current value. " +
-    "Send cronExpression: '' to remove the schedule, or authHookIds: [] to clear the auth hooks. snake_case aliases " +
-    "(auth_hook_ids, skip_auth_hook, cron_expression) are accepted.",
-  fields: RED_AGENT_BODY_SCHEMA.fields.map((field) => ({
-    ...field,
-    required: false,
-    ...(field.name === "cronExpression"
-      ? { description: "New Quartz-style 6-7 field schedule (e.g. '0 0 2 * * ?' = daily 02:00); '' removes the schedule" }
-      : {}),
-  })),
+    "The environment cannot be changed. snake_case aliases (auth_hook_ids, skip_auth_hook, cron_expression) are " +
+    "accepted.",
+  fields: RED_AGENT_BODY_SCHEMA.fields
+    .filter((field) => field.name !== "environmentId")
+    .map((field) => ({
+      ...field,
+      required: false,
+      ...(RED_AGENT_UPDATE_DESCRIPTIONS[field.name] ? { description: RED_AGENT_UPDATE_DESCRIPTIONS[field.name] } : {}),
+    })),
 };
 
 const TIME_WINDOW_FILTER_FIELDS: FilterFieldSpec[] = [
@@ -761,11 +778,11 @@ export const appsecToolset: ToolsetDefinition = {
       resourceType: "appsec_ast_red_agent",
       displayName: "AppSec AST Red Agent",
       description:
-        "AI red agent that runs goal-driven AST security testing, optionally on a cron schedule. Create flow: when the " +
-        "user names auth hooks, first harness_list(resource_type='appsec_ast_auth_hook', filters={names: '<a>,<b>'}) and " +
-        "pass the returned IDs as body.authHookIds, asking the user about any ambiguous_names first (or set " +
-        "skipAuthHook=true for unauthenticated testing). There is no " +
-        "list or get yet: keep the id returned by create for later update or delete.",
+        "AI red agent that runs goal-driven AST security testing in one environment, optionally on a cron schedule. " +
+        "Create needs body.environmentId (ask the user if unstated). For named auth hooks, first " +
+        "harness_list(resource_type='appsec_ast_auth_hook', filters={names: '<a>,<b>'}) and pass the IDs as " +
+        "body.authHookIds, asking about any ambiguous_names (or set skipAuthHook=true). No list or get yet: keep the " +
+        "id returned by create for update or delete.",
       toolset: "appsec",
       scope: "account",
       product: "appsec",
