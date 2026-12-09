@@ -193,14 +193,13 @@ const DETECTORS_NOTE =
   + "meeting transcripts), so add what they missed and fix what they got wrong rather than re-recording "
   + "what was said.";
 
-const keyEventOccurredAtDescription =
-  "When it happened, ISO-8601 with a time zone (e.g. 2026-11-12T13:30:00Z)";
+const keyEventTimestampDescription = "Epoch-millis time it happened";
 
 const addKeyEventSchema: BodySchema = {
   description: "Key event to add (AddKeyEventRequest)",
   fields: [
     { name: "details", type: "string", required: true, description: "What happened" },
-    { name: "occurredAt", type: "string", required: false, description: `${keyEventOccurredAtDescription}; defaults to now` },
+    { name: "timestamp", type: "number", required: false, description: `${keyEventTimestampDescription}; defaults to now` },
   ],
 };
 
@@ -209,7 +208,7 @@ const updateKeyEventSchema: BodySchema = {
     "Parts of the key event to change (UpdateKeyEventRequest). Omitted fields are unchanged; give at least one",
   fields: [
     { name: "details", type: "string", required: false, description: "What happened" },
-    { name: "occurredAt", type: "string", required: false, description: keyEventOccurredAtDescription },
+    { name: "timestamp", type: "number", required: false, description: keyEventTimestampDescription },
   ],
 };
 
@@ -236,7 +235,7 @@ const addActionItemSchema: BodySchema = {
     { name: "value", type: "string", required: true, description: "What needs to be done" },
     { name: "details", type: "string", required: false, description: "More detail on the action item" },
     { name: "assigneeHarnessUserId", type: "string", required: false, description: "Harness user ID of the person to assign the action item to" },
-    { name: "dueDate", type: "string", required: false, description: "When the action item is due, ISO-8601 with a time zone, e.g. 2026-11-12T17:00:00Z" },
+    { name: "dueDate", type: "number", required: false, description: "Epoch-millis time the action item is due" },
   ],
 };
 
@@ -248,7 +247,7 @@ const updateActionItemSchema: BodySchema = {
     { name: "details", type: "string", required: false, description: "More detail; an empty string clears it" },
     { name: "complete", type: "boolean", required: false, description: "Whether the action item is done" },
     { name: "assigneeHarnessUserId", type: "string", required: false, description: "Harness user ID of the person to assign the action item to; null unassigns it" },
-    { name: "dueDate", type: "string", required: false, description: "When the action item is due, ISO-8601 with a time zone, e.g. 2026-11-12T17:00:00Z; null clears it" },
+    { name: "dueDate", type: "number", required: false, description: "Epoch-millis time the action item is due; null clears it" },
   ],
 };
 

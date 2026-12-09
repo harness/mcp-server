@@ -978,7 +978,7 @@ describe("incident — harness_execute (key event and action item actions)", () 
     mockRequest.mockResolvedValueOnce({
       id: "ke-1", timestamp: 5, details: "rolled back", aiGenerated: true, internal: "x",
     });
-    const body = { details: "rolled back", occurredAt: "2026-11-12T13:30:00Z" };
+    const body = { details: "rolled back", timestamp: 1762954200000 };
     const result = await server.call("harness_execute", {
       resource_type: "incident", action: "add_key_event", resource_id: "INC-42", body,
     });
@@ -994,7 +994,7 @@ describe("incident — harness_execute (key event and action item actions)", () 
 
   it("add_key_event requires details before calling the API", async () => {
     const result = await server.call("harness_execute", {
-      resource_type: "incident", action: "add_key_event", resource_id: "INC-42", body: { occurredAt: "2026-11-12T13:30:00Z" },
+      resource_type: "incident", action: "add_key_event", resource_id: "INC-42", body: { timestamp: 1762954200000 },
     });
     expect(result.isError).toBe(true);
     expect(mockRequest).not.toHaveBeenCalled();
