@@ -4041,6 +4041,18 @@ describe("fme_change_request", () => {
     expect(mockRequest.mock.calls[0]![0].params).toMatchObject({ offset: 5, limit: 5 });
   });
 
+  it("list: an empty limit does not shadow size", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], limit: 20, offset: 20, totalCount: 100 });
+    const client = makeClient(mockRequest);
+    const scope = { org_id: "o1", project_id: "p1" };
+
+    await registry.dispatch(client, "fme_change_request", "list", { ...scope, page: 1, size: 20, limit: "" });
+    await registry.dispatch(client, "fme_change_request", "list", { ...scope, page: 0, size: 20, limit: "" });
+
+    expect(mockRequest.mock.calls[0]![0].params).toMatchObject({ offset: 20, limit: 20 });
+    expect(mockRequest.mock.calls[1]![0].params).toMatchObject({ limit: 20 });
+  });
+
   it("list: rejects page without a page size instead of returning the first page again", async () => {
     const mockRequest = vi.fn().mockResolvedValue({});
     const client = makeClient(mockRequest);
