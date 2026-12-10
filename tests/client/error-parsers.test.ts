@@ -99,7 +99,7 @@ describe("fmeUnprocessableEntityParser.parse", () => {
 describe("fmeChangeRequestErrorParser", () => {
   const path = "/fme/api/v4/change-requests/cr1/reject";
 
-  it.each([400, 403, 404, 409])("matches %i on change request paths", (status) => {
+  it.each([400, 402, 403, 404, 409])("matches %i on change request paths", (status) => {
     expect(fmeChangeRequestErrorParser.match({ path, status })).toBe(true);
   });
   it.each([401, 422, 429, 500])("does not match status %i", (status) => {
@@ -125,6 +125,31 @@ describe("fmeChangeRequestErrorParser", () => {
         { path: "/fme/api/v4/change-requests", status: 409 },
       ),
     ).toEqual({ message: "HTTP 409 pendingChangeConflict: An open change request already exists (blocking change request: cr-abc123)" });
+  });
+
+  it("keeps errorType and blockingChangeRequestId when the body has no detail or title", () => {
+    const submit = { path: "/fme/api/v4/change-requests", status: 409 };
+    expect(
+      fmeChangeRequestErrorParser.parse({ errorType: "pendingChangeConflict", blockingChangeRequestId: "cr-abc123" }, submit),
+    ).toEqual({ message: "HTTP 409 pendingChangeConflict (blocking change request: cr-abc123)" });
+    expect(fmeChangeRequestErrorParser.parse({ errorType: "invalidState" }, { path, status: 409 })).toEqual({
+      message: "HTTP 409 invalidState",
+    });
+  });
+
+  it("keeps errorType and the errors[] detail when the body has only errors[]", () => {
+    expect(
+      fmeChangeRequestErrorParser.parse(
+        { errorType: "validationError", errors: [{ title: "title", detail: "too long" }] },
+        { path: "/fme/api/v4/change-requests", status: 400 },
+      ),
+    ).toEqual({ message: "HTTP 400 validationError", detail: "title: too long" });
+  });
+
+  it("ignores a whitespace-only errorType", () => {
+    expect(fmeChangeRequestErrorParser.parse({ errorType: "  ", detail: "nope" }, { path, status: 403 })).toEqual({
+      message: "HTTP 403: nope",
+    });
   });
 
   it("leaves 422 submit errors to the fme-422 parser", () => {
