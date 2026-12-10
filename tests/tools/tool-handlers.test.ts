@@ -4811,6 +4811,18 @@ describe("approval prompt notes (confirmNote)", () => {
     expect(prompt).not.toContain("KILL");
   });
 
+  it("FME change request approve names the request id, including when it comes from params", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const prompt = await promptFor(registry, "harness_execute", {
+      resource_type: "fme_change_request",
+      action: "approve",
+      org_id: "o1",
+      project_id: "p1",
+      params: { change_request_id: "cr-from-params" },
+    });
+    expect(prompt).toContain('change request "cr-from-params"');
+  });
+
   it("operations without a note keep the same prompt, byte for byte", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "pipelines,ccm" }));
     expect(await promptFor(registry, "harness_create", { resource_type: "cost_perspective", body: { name: "x" } }))

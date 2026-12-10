@@ -303,9 +303,13 @@ function fmeChangeRequestCreateNote(input: Record<string, unknown>): string | un
   );
 }
 
-const FME_CHANGE_REQUEST_APPROVE_NOTE =
-  "Approving applies the change request to its environment, including a flag DELETE, KILL or RESTORE. Check the " +
-  "request with harness_get first.";
+function fmeChangeRequestApproveNote(input: Record<string, unknown>): string {
+  const id = typeof input.change_request_id === "string" ? input.change_request_id.trim() : "";
+  return (
+    `Approving change request${id ? ` "${id}"` : ""} applies it to its environment, including a flag DELETE, KILL or ` +
+    "RESTORE. Check the request with harness_get first."
+  );
+}
 
 function fmeChangeRequestActionBody(input: Record<string, unknown>): Record<string, unknown> {
   const body = (input.body as Record<string, unknown> | undefined) ?? {};
@@ -331,14 +335,16 @@ function applyFmeChangeRequestListQuery(input: Record<string, unknown>): void {
   if (environmentIds) input.environment_id = environmentIds;
   else delete input.environment_id;
   // The API pages by offset; harness_list sends page (0-indexed) and size.
+  // `limit` and `size` both map to the limit query param and `limit` wins, so it sets the page size.
   const page = Number(input.page);
   if (input.offset === undefined && Number.isInteger(page) && page > 0) {
-    const pageSize = Number(input.size ?? input.limit);
+    const pageSize = Number(input.limit ?? input.size);
     if (!Number.isInteger(pageSize) || pageSize < 1) {
       throw new Error("fme_change_request.list: pass size (or limit) together with page, or pass offset directly.");
     }
     input.offset = page * pageSize;
   }
+  if (input.limit !== undefined) delete input.size;
   // include_diff defaults to false server-side; send it only when true.
   if (input.include_diff === true || input.include_diff === "true") input.include_diff = true;
   else delete input.include_diff;
@@ -2830,7 +2836,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           routeResolver: (input, config) => resolveFmeChangeRequestRoute(input, config, "/approve"),
           // Approving can apply a pending flag DELETE.
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
-          confirmNote: FME_CHANGE_REQUEST_APPROVE_NOTE,
+          confirmNote: fmeChangeRequestApproveNote,
           userFixableStatuses: [403, 409, 422],
           bodyBuilder: fmeChangeRequestActionBody,
           responseExtractor: passthrough,

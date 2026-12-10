@@ -896,13 +896,18 @@ export class Registry {
     }
 
     const startTime = Date.now();
+    // executeSpec records the path it resolved, so the audit row reuses it instead of
+    // running a routeResolver (which may log or otherwise have side effects) a second time.
+    const trace: { path?: string } = {};
     try {
-      const result = await this.executeSpec(client, def, spec, input, signal);
-      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "success", Date.now() - startTime);
+      const result = await this.executeSpec(client, def, spec, input, signal, trace);
+      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "success", Date.now() - startTime, undefined, undefined, trace);
       return result;
     } catch (err) {
-      const httpStatus = err instanceof HarnessApiError ? err.statusCode : undefined;
-      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "error", Date.now() - startTime, String(err), httpStatus);
+      // userFixableStatuses wraps the API error in a plain Error, keeping the original as `cause`.
+      const apiErr = err instanceof HarnessApiError ? err : err instanceof Error && err.cause instanceof HarnessApiError ? err.cause : undefined;
+      const httpStatus = apiErr?.statusCode;
+      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "error", Date.now() - startTime, String(err), httpStatus, trace);
       throw err;
     }
   }
@@ -973,6 +978,7 @@ export class Registry {
     durationMs: number,
     error?: string,
     httpStatus?: number,
+    trace?: { path?: string },
   ): void {
     if (!this.auditManager) return;
     const effectiveDefScope = spec.scope ?? def.scope;
@@ -982,7 +988,10 @@ export class Registry {
     // static path. A resolver can throw on input that never reached the wire (e.g. a blocked
     // attempt), so fall back to the static path rather than losing the audit row.
     let resolvedPath: string | undefined;
-    if (spec.routeResolver) {
+    if (spec.routeResolver && trace) {
+      // Dispatched call: never re-run the resolver. No path means it failed before resolving one.
+      resolvedPath = trace.path;
+    } else if (spec.routeResolver) {
       try {
         resolvedPath = spec.routeResolver({ ...input }, { ...this.config, HARNESS_ACCOUNT_ID: this.getAccountId() }).path;
       } catch {
@@ -1037,6 +1046,7 @@ export class Registry {
     spec: EndpointSpec,
     input: Record<string, unknown>,
     signal?: AbortSignal,
+    trace?: { path?: string },
   ): Promise<unknown> {
     const resolvedAccountId = this.getAccountId();
     const resolvedConfig: Config = { ...this.config, HARNESS_ACCOUNT_ID: resolvedAccountId };
@@ -1046,6 +1056,7 @@ export class Registry {
     const pathDefaultScope = requestedScope ?? effectiveDefScope;
 
     const resolvedRoute = spec.routeResolver ? spec.routeResolver(input, resolvedConfig) : undefined;
+    if (trace && resolvedRoute) trace.path = resolvedRoute.path;
 
     // Run preflight hook (e.g. duplicate-check before create) before hitting the API.
     // Pass registry-resolved accountId so hooks do not depend on client.account,

@@ -4032,6 +4032,15 @@ describe("fme_change_request", () => {
     expect(mockRequest.mock.calls[2]![0].params).toMatchObject({ offset: 5 });
   });
 
+  it("list: an explicit limit sets the page size the offset is computed from", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], limit: 5, offset: 5, totalCount: 100 });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatch(client, "fme_change_request", "list", { org_id: "o1", project_id: "p1", page: 1, size: 20, limit: 5 });
+
+    expect(mockRequest.mock.calls[0]![0].params).toMatchObject({ offset: 5, limit: 5 });
+  });
+
   it("list: rejects page without a page size instead of returning the first page again", async () => {
     const mockRequest = vi.fn().mockResolvedValue({});
     const client = makeClient(mockRequest);
@@ -4045,7 +4054,10 @@ describe("fme_change_request", () => {
   it("approve: is destructive and its confirmation note says the change is applied", () => {
     const spec = findResource("fme_change_request").executeActions?.approve;
     expect(spec?.operationPolicy.risk).toBe("destructive");
-    expect(spec?.confirmNote).toMatch(/applies the change request/);
+    const note = spec?.confirmNote;
+    expect(typeof note).toBe("function");
+    expect((note as (i: Record<string, unknown>) => string)({ change_request_id: " cr-9 " })).toMatch(/change request "cr-9" applies it/);
+    expect((note as (i: Record<string, unknown>) => string)({})).toMatch(/applies it/);
   });
 
   it("list: include_diff=true is sent, false or absent is dropped", async () => {
