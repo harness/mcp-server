@@ -81,7 +81,8 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
           );
           return errorResult(reason);
         }
-        const bodyPreview = formatBodyPreview(args.body);
+        // Preview the body that will be sent: `params.body` overrides `body` in `input`.
+        const bodyPreview = formatBodyPreview(input.body);
         const elicit = await confirmViaElicitation({
           server,
           ctx,

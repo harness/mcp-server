@@ -228,6 +228,81 @@ describe("Registry audit emission", () => {
     expect(event.http_path).toBe("/template/api/templates/{templateIdentifier}/{versionLabel}");
   });
 
+  it("records the routeResolver path for operations that have no static path", async () => {
+    const sink = collectingSink();
+    const auditManager = new AuditManager();
+    auditManager.addSink(sink);
+
+    const config = makeConfig({ HARNESS_TOOLSETS: "feature-flags" });
+    const registry = new Registry(config as any, { auditManager });
+    const mockClient = { request: vi.fn().mockResolvedValue({ id: "cr1" }), account: "acct1" };
+
+    await registry.dispatchExecute(
+      mockClient as any,
+      "fme_change_request",
+      "approve",
+      { change_request_id: " cr 1 ", body: {} },
+      { tool: "harness_execute", confirmation: "confirmed", action: "approve", resource_id: "cr 1" },
+    );
+
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]!.outcome).toBe("success");
+    expect(sink.events[0]!.http_path).toBe("/fme/api/v4/change-requests/cr%201/approve");
+  });
+
+  it("runs a routeResolver once per dispatch and records the status of a wrapped API error", async () => {
+    const { HarnessApiError } = await import("../../src/utils/errors.js");
+    const sink = collectingSink();
+    const auditManager = new AuditManager();
+    auditManager.addSink(sink);
+
+    const config = makeConfig({ HARNESS_TOOLSETS: "feature-flags" });
+    const registry = new Registry(config as any, { auditManager });
+    const spec = registry.getResource("fme_change_request").executeActions!.approve!;
+    const resolver = vi.spyOn(spec, "routeResolver" as never);
+    const mockClient = { request: vi.fn().mockRejectedValue(new HarnessApiError("forbidden", 403)), account: "acct1" };
+
+    await expect(
+      registry.dispatchExecute(
+        mockClient as any,
+        "fme_change_request",
+        "approve",
+        { change_request_id: "cr1", body: {} },
+        { tool: "harness_execute", confirmation: "confirmed", action: "approve", resource_id: "cr1" },
+      ),
+    ).rejects.toThrow(/forbidden/);
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]!.outcome).toBe("error");
+    expect(sink.events[0]!.http_status).toBe(403);
+    expect(sink.events[0]!.http_path).toBe("/fme/api/v4/change-requests/cr1/approve");
+    resolver.mockRestore();
+  });
+
+  it("auditBlockedAttempt falls back when a routeResolver rejects the input", async () => {
+    const sink = collectingSink();
+    const auditManager = new AuditManager();
+    auditManager.addSink(sink);
+
+    const config = makeConfig({ HARNESS_TOOLSETS: "feature-flags" });
+    const registry = new Registry(config as any, { auditManager });
+
+    expect(() =>
+      registry.auditBlockedAttempt(
+        "fme_change_request",
+        "execute",
+        {}, // change_request_id intentionally not set
+        { tool: "harness_execute", confirmation: "blocked", action: "approve" },
+        "Operation declined by user (blocked)",
+      ),
+    ).not.toThrow();
+
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]!.outcome).toBe("blocked");
+    expect(sink.events[0]!.resource_type).toBe("fme_change_request");
+  });
+
   it("auditBlockedAttempt resolves the spec for execute actions", async () => {
     const sink = collectingSink();
     const auditManager = new AuditManager();
