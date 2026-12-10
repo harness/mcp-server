@@ -16,6 +16,7 @@ import { HarnessApiError } from "../utils/errors.js";
 import { toUtcDateString, parseCustomWindow } from "../utils/ccm-time.js";
 import { redactSensitiveFields } from "../utils/redact.js";
 import { buildRunStatus, buildLiveMetrics } from "./loadtest-live.js";
+import { detectPipelineYamlDialect } from "../utils/pipeline-dialect.js";
 
 /** Vibe returns unwrapped, mixed-case DTOs. Keep contract fields without forwarding internal metadata. */
 function pickVibeFields(value: unknown, fields: readonly string[]): Record<string, unknown> {
@@ -85,6 +86,28 @@ export const ngExtract = (raw: unknown): unknown => {
   if (raw === null || raw === undefined) return raw;
   const r = raw as { data?: unknown };
   return r.data ?? raw;
+};
+
+/**
+ * Add the pipeline YAML dialect when the legacy GET API omits it. Put a derived
+ * version first so serialized response previews retain it.
+ * An authoritative API version is never overwritten.
+ */
+export const pipelineGetExtract = (raw: unknown): unknown => {
+  const result = ngExtract(raw);
+  if (!isRecord(result)) return result;
+
+  const apiVersion = result.version;
+  if (apiVersion !== undefined && apiVersion !== null && String(apiVersion).trim() !== "") {
+    return result;
+  }
+
+  const dialect = detectPipelineYamlDialect(result.yamlPipeline);
+  if (!dialect) return result;
+
+  const withoutVersion = { ...result };
+  delete withoutVersion.version;
+  return { version: dialect, ...withoutVersion };
 };
 
 /**
@@ -755,6 +778,15 @@ export const harV3DataObjectUnwrap = (raw: unknown): unknown => {
 };
 
 /**
+ * HAR v3 background jobs that answer 202 with no body and no job id. The client reports an empty
+ * 2xx as `{ status: "SUCCESS", message: "No content" }`, which reads as finished; say it was queued.
+ */
+export const harV3Queued = (job: string) => (raw: unknown): unknown =>
+  isRecord(raw) && raw.status === "SUCCESS" && raw.message === "No content"
+    ? { status: "QUEUED", message: `${job} was queued and runs in the background. There is no job id to poll.` }
+    : raw;
+
+/**
  * BulkEvaluateArtifactsV3 (`POST /scans/bulk-evaluate-sync`) returns `{ data: [ArtifactScanDetailsV3] }`,
  * one entry per requested artifact. Project to `{ items, total }`; a missing or null `data` means nothing
  * was evaluated, so return an empty list rather than the raw envelope.
@@ -973,16 +1005,10 @@ export function runbookRunExtract(raw: unknown): unknown {
 export function runbookExecutionListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
   const items = Array.isArray(raw.results) ? raw.results : [];
-  const hasMore = raw.hasMoreResults === true;
   return {
     items,
     total: items.length,
-    pagination: {
-      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-      // Only emit a cursor that has a page behind it, so an agent's `while (next_cursor)` loop terminates.
-      next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
-      has_more: hasMore,
-    },
+    pagination: cursorPagination(raw, input),
   };
 }
 
@@ -2643,19 +2669,28 @@ export function projectTimelineEvent(e: unknown): unknown {
 export function timelineListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
   const items = Array.isArray(raw.results) ? raw.results.map(projectTimelineEvent) : [];
-  const hasMore = raw.hasMoreResults === true;
   return {
     items,
     total: items.length,
-    pagination: {
-      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-      // Suppressed on the terminal page: the backend echoes the last event's
-      // cursor even when hasMoreResults is false, so surfacing it unconditionally
-      // makes an agent's `while (next_cursor)` loop re-request the final page
-      // forever. Only ever emit a cursor that has a page behind it.
-      next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
-      has_more: hasMore,
-    },
+    pagination: cursorPagination(raw, input),
+  };
+}
+
+/**
+ * Pagination envelope for the AI-SRE `{ nextPageCursor, hasMoreResults }` cursor APIs.
+ * `next_cursor` is suppressed on the terminal page: the backend echoes the last item's
+ * cursor even when hasMoreResults is false, so surfacing it unconditionally makes an
+ * agent's `while (next_cursor)` loop re-request the final page forever.
+ */
+export function cursorPagination(
+  raw: Record<string, unknown>,
+  input?: Record<string, unknown>,
+): { cursor?: string; next_cursor?: string; has_more: boolean } {
+  const hasMore = raw.hasMoreResults === true;
+  return {
+    cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+    next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
+    has_more: hasMore,
   };
 }
 
@@ -3241,6 +3276,8 @@ export {
   schemaTypesExtract,
   scorecardStatsExtract,
   securityIssueListExtract,
+  transcriptGetExtract,
+  transcriptListExtract,
   unifiedSearchExecuteExtract,
   unifiedSearchListExtract,
   unifiedSearchSourcesExtract,

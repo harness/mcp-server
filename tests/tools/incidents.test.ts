@@ -962,3 +962,171 @@ describe("incident — harness_execute (root-cause theory status actions)", () =
     },
   );
 });
+
+describe("incident_transcript", () => {
+  const summary = {
+    meetingId: "m-1", incidentId: "INC-7", meetingUrl: "https://zoom.example/j/1", provider: "ZOOM",
+    state: "DONE", createdAt: 1000, updatedAt: 2000, itemCount: 120, internal: "x",
+  };
+  let server: ReturnType<typeof makeMcpServer>;
+  let registry: Registry;
+
+  beforeEach(() => {
+    server = makeMcpServer();
+    registry = new Registry(makeConfig());
+  });
+
+  it("lists a page of metadata only for an incident and forwards page/size", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ entities: [summary], totalCount: 7 });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_list", {
+      resource_type: "incident_transcript",
+      filters: { incident_id: "INC-7" },
+      page: 1,
+      size: 5,
+    });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown> };
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-7/transcripts");
+    expect(callArgs.params.page).toBe(1);
+    expect(callArgs.params.pageSize).toBe(5);
+    const data = parseResult(result) as { items: Array<Record<string, unknown>>; total: number };
+    expect(data.total).toBe(7);
+    expect(data.items[0]).toMatchObject({ meetingId: "m-1", incidentId: "INC-7", provider: "ZOOM", itemCount: 120 });
+    expect(data.items[0]).not.toHaveProperty("internal");
+  });
+
+  it("gets a page of sentences using resource_id as the meeting id and forwards cursor/size", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      transcript: summary,
+      sentences: [{ speaker: "Alex", sentence: "Rollback done.", startTime: 842.4, endTime: 846.1, extra: 1 }],
+      nextPageCursor: "846.1",
+      hasMoreResults: true,
+    });
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_get", {
+      resource_type: "incident_transcript",
+      resource_id: "m-1",
+      params: { incident_id: "INC-7", cursor: "100.5", size: 50 },
+    });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown> };
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-7/transcripts/m-1");
+    expect(callArgs.params.cursor).toBe("100.5");
+    expect(callArgs.params.pageSize).toBe(50);
+    const data = parseResult(result) as {
+      transcript: Record<string, unknown>;
+      sentences: Array<Record<string, unknown>>;
+      pagination: Record<string, unknown>;
+    };
+    expect(data.transcript.meetingId).toBe("m-1");
+    expect(data.sentences[0]).toEqual({ speaker: "Alex", sentence: "Rollback done.", startTime: 842.4, endTime: 846.1 });
+    expect(data.pagination).toMatchObject({ cursor: "100.5", next_cursor: "846.1", has_more: true });
+  });
+
+  it("omits next_cursor on the last page so a paging loop terminates", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      transcript: summary, sentences: [], nextPageCursor: "9.0", hasMoreResults: false,
+    });
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_get", {
+      resource_type: "incident_transcript", resource_id: "m-1", params: { incident_id: "INC-7" },
+    });
+    const data = parseResult(result) as { pagination: Record<string, unknown> };
+    expect(data.pagination.has_more).toBe(false);
+    expect(data.pagination.next_cursor).toBeUndefined();
+  });
+
+  it("includes projected transcript descriptors in the incident detail view", async () => {
+    const raw = { prettyId: "INC-7", title: "Outage", transcripts: [summary], transcriptCount: 101 };
+    const mockRequest = vi.fn().mockResolvedValue(raw);
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+    const result = await server.call("harness_get", { resource_type: "incident", resource_id: "INC-7" });
+    const data = parseResult(result) as { transcripts: Array<Record<string, unknown>>; transcriptCount: number };
+    expect(data.transcripts[0]).toMatchObject({ meetingId: "m-1", itemCount: 120 });
+    expect(data.transcriptCount).toBe(101);
+    expect(data.transcripts[0]).not.toHaveProperty("internal");
+  });
+
+  it("keeps an empty transcripts list distinct from a missing one in the incident detail view", async () => {
+    const mockRequest = vi.fn()
+      .mockResolvedValueOnce({ prettyId: "INC-7", title: "No calls", transcripts: [] })
+      .mockResolvedValueOnce({ prettyId: "INC-7", title: "Lookup failed", transcripts: null });
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+
+    const none = parseResult(await server.call("harness_get", { resource_type: "incident", resource_id: "INC-7" }));
+    expect(none).toHaveProperty("transcripts", []);
+    const unknown = parseResult(await server.call("harness_get", { resource_type: "incident", resource_id: "INC-7" }));
+    expect(unknown).not.toHaveProperty("transcripts");
+  });
+
+  it("fails loudly when the list response has no entities array", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_list", {
+      resource_type: "incident_transcript",
+      filters: { incident_id: "INC-7" },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("unexpected payload");
+  });
+
+  it("fails loudly when the list response has a non-numeric totalCount", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ entities: [summary], totalCount: "1" });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_list", {
+      resource_type: "incident_transcript",
+      filters: { incident_id: "INC-7" },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("unexpected payload");
+  });
+
+  it("lists an incident with no meetings as an empty page", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ entities: [], totalCount: 0 });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_list", {
+      resource_type: "incident_transcript",
+      filters: { incident_id: "INC-7" },
+    });
+    expect(result.isError).toBeUndefined();
+    expect(parseResult(result)).toEqual({ items: [], total: 0 });
+  });
+
+  it("fails loudly when the get response has no sentences array", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ transcript: summary });
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_get", {
+      resource_type: "incident_transcript", resource_id: "m-1", params: { incident_id: "INC-7" },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("unexpected payload");
+  });
+
+  it("rejects get without incident_id before calling the backend", async () => {
+    const mockRequest = vi.fn();
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.call("harness_get", { resource_type: "incident_transcript", resource_id: "m-1" });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("incident_id");
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+});

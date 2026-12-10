@@ -1,6 +1,13 @@
 import type { ToolsetDefinition, BodySchema, EndpointSpec, ParamsSchema } from "../types.js";
 import { buildBodyNormalized } from "../../utils/body-normalizer.js";
-import { addRootCauseTheoryExtract, incidentGetExtract, offsetListExtract, projectIncident } from "../extractors.js";
+import {
+  addRootCauseTheoryExtract,
+  incidentGetExtract,
+  offsetListExtract,
+  projectIncident,
+  transcriptGetExtract,
+  transcriptListExtract,
+} from "../extractors.js";
 import { MC_SCOPE } from "./scopes.js";
 import { isRecord } from "../../utils/type-guards.js";
 
@@ -164,6 +171,14 @@ const rootCauseTheoryParamsSchema: ParamsSchema = {
   ],
 };
 
+const transcriptGetParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "incident_id", required: true, description: "Incident prettyId the meeting belongs to, e.g. INC-123" },
+    { name: "cursor", required: false, description: "pagination.next_cursor from the previous page; omit for the first page" },
+    { name: "size", required: false, description: "Sentences per page; the server caps it (100 by default)" },
+  ],
+};
+
 const THEORY_EDIT_RULES =
   "Only an INVESTIGATING theory can be changed; CONFIRMED and RULED_OUT theories can't. When the caller's "
   + "credential is the project's bound Agent Account, only AI-generated theories can be changed. Theories "
@@ -224,6 +239,11 @@ export const incidentsToolset: ToolsetDefinition = {
           resourceType: "activity_timeline",
           relationship: "child",
           description: "Chronological event stream for this incident; list it with filters.activity_id = the incident prettyId",
+        },
+        {
+          resourceType: "incident_transcript",
+          relationship: "child",
+          description: "Meeting transcripts; incident get lists the newest 100 descriptors under `transcripts` ([] = no meetings) and the total under `transcriptCount`. If the field is absent, or transcriptCount exceeds the list, list them with harness_list(incident_transcript)",
         },
       ],
       listFilterFields: [
@@ -378,6 +398,57 @@ export const incidentsToolset: ToolsetDefinition = {
           "undo",
           "Return a confirmed or ruled-out root-cause theory to INVESTIGATING.",
         ),
+      },
+    },
+    {
+      resourceType: "incident_transcript",
+      displayName: "Incident Transcript",
+      description:
+        "A recorded meeting transcript attached to an incident (one per meeting); read-only, written by the meeting "
+        + "recorder. harness_list (incident_id filter) returns metadata only, newest first: meeting id, URL, "
+        + "provider, state, timestamps, sentence count. harness_get adds one page of sentences (params.cursor, params.size). "
+        + "Sentence startTime/endTime are seconds from the start of the recording, not epoch times; createdAt "
+        + "(epoch ms) + startTime*1000 approximates wall-clock time.",
+      toolset: "incidents",
+      scope: "project",
+      scopeParams: MC_SCOPE,
+      identifierFields: ["incident_id", "transcript_id"],
+      searchAliases: ["meeting transcript", "incident call transcript", "incident meeting"],
+      diagnosticHint:
+        "List transcripts with harness_list(resource_type='incident_transcript', filters={incident_id:'INC-123'}), then "
+        + "read one with harness_get(resource_type='incident_transcript', resource_id=<meetingId>, params={incident_id:'INC-123'}). "
+        + "Follow pagination.next_cursor (pass it as params.cursor) until has_more is false; the server caps "
+        + "params.size (100 by default), and a page can run slightly over it so sentences sharing a start time stay together. An unfinished meeting "
+        + "(state IN_CALL) may have a partial transcript.",
+      relatedResources: [
+        { resourceType: "incident", relationship: "parent", description: "The incident the meeting belongs to" },
+      ],
+      listFilterFields: [
+        { name: "incident_id", required: true, description: "Incident prettyId whose transcripts to list, e.g. INC-123" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/transcripts",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { incident_id: "incidentId" },
+          queryParams: { page: "page", size: "pageSize" },
+          responseExtractor: transcriptListExtract,
+          skipCompact: true,
+          description: "List an incident's meeting transcripts, metadata only, newest first (requires incident_id)",
+        },
+        get: {
+          method: "GET",
+          path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}/transcripts/{meetingId}",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { incident_id: "incidentId", transcript_id: "meetingId" },
+          queryParams: { cursor: "cursor", size: "pageSize" },
+          paramsSchema: transcriptGetParamsSchema,
+          responseExtractor: transcriptGetExtract,
+          description:
+            "Get a transcript's metadata and one page of sentences ordered by start time. Pass incident_id via "
+            + "params; use params.cursor / params.size to page.",
+        },
       },
     },
   ],

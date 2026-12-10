@@ -1,10 +1,11 @@
 import type { ToolsetDefinition } from "../types.js";
-import { harV3ListExtract, harV3DataArrayUnwrap, harV3DataObjectUnwrap } from "../extractors.js";
-import { buildIdListBody } from "../../utils/body-normalizer.js";
+import { harV3ListExtract, harV3DataArrayUnwrap, harV3DataObjectUnwrap, harV3Queued, passthrough } from "../extractors.js";
+import { buildIdListBody, requireIdParam } from "../../utils/body-normalizer.js";
 import { encodePathSegment } from "../../utils/path.js";
 import {
   V3_SCOPE_PARAMS, V3_STATS_MAX_IDS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC, statsBodySchema,
 } from "./har-common.js";
+import { metadataWriteOperations, metadataReplaceAction, type MetadataOwner } from "./har-metadata-writes.js";
 
 export { V3_SCOPE_PARAMS, V3_PACKAGE_TYPES, V3_SORT_DESC, V3_PACKAGE_TYPES_DESC };
 
@@ -79,6 +80,19 @@ const compactFileV3 = (item: Record<string, unknown>): Record<string, unknown> =
 
 const V3_PACKAGE_KINDS = ["model", "dataset", "module", "provider"];
 
+const REGISTRY_METADATA: MetadataOwner = {
+  resourceType: "registry_metadata", idField: "registry_id", noun: "registry", path: "/har/api/v3/registries/{id}/metadata",
+};
+const PACKAGE_METADATA: MetadataOwner = {
+  resourceType: "package_metadata", idField: "package_id", noun: "package", path: "/har/api/v3/packages/{id}/metadata",
+};
+const VERSION_METADATA: MetadataOwner = {
+  resourceType: "version_metadata", idField: "version_id", noun: "version", path: "/har/api/v3/versions/{id}/metadata",
+};
+const FILE_METADATA: MetadataOwner = {
+  resourceType: "file_metadata", idField: "file_id", noun: "file", path: "/har/api/v3/files/{id}/metadata",
+};
+
 // Conan revision ids are strings, or numbers such as "0"; anything else would
 // reach the path as "[object Object]", and blank ids would pass as present.
 const conanIdSegment = (input: Record<string, unknown>, field: string): string | undefined => {
@@ -128,7 +142,8 @@ export const registriesV3Toolset: ToolsetDefinition = {
   name: "registries-v3",
   displayName: "Artifact Registry Packages",
   description:
-    "Harness Artifact Registry packages, versions and files, with their metadata and metadata key/value discovery.",
+    "Harness Artifact Registry packages, versions and files, with their metadata and metadata key/value discovery. " +
+    "Includes metadata upsert/replace/delete and Terraform state rollback (account-scoped writes).",
   // Opt-in until a v3 registry list lands, so agents don't have to
   // disambiguate between v1 registries/artifacts and v3 packages/versions.
   optIn: true,
@@ -198,6 +213,25 @@ export const registriesV3Toolset: ToolsetDefinition = {
             `Download count, size and version count for one package (resource_id) or up to ${V3_STATS_MAX_IDS} (params.package_ids, comma-separated UUIDs from list).`,
           bodySchema: statsBodySchema("package_ids", "packageIds", true),
         },
+        rebuild_index: {
+          method: "POST",
+          path: "/har/api/v3/packages/rebuild-index",
+          // RebuildPackageIndexV3 takes only account_identifier.
+          scope: "account",
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          userFixableStatuses: [405],
+          bodyBuilder: (input) => ({ packageId: requireIdParam(input, "package_id", "the package UUID (resource_id)") }),
+          responseExtractor: harV3Queued("The package index rebuild"),
+          confirmNote: (input) => `Rebuilds the index of package ${String(input.package_id)} in the background.`,
+          actionDescription:
+            "Queue a rebuild of one package's index (resource_id = package UUID). Only RUBY packages keep one; others " +
+            "return 405. Returns no job id to poll.",
+          bodySchema: {
+            description: "Built from resource_id; you do not need to send a body.",
+            fields: [{ name: "packageId", type: "string", required: true, description: "Package UUID" }],
+          },
+        },
       },
     },
     {
@@ -259,6 +293,36 @@ export const registriesV3Toolset: ToolsetDefinition = {
             `Download count, size and scan status for one version (resource_id) or up to ${V3_STATS_MAX_IDS} (params.version_ids, comma-separated UUIDs from list).`,
           bodySchema: statsBodySchema("version_ids", "versionIds", true),
         },
+        copy: {
+          method: "POST",
+          path: "/har/api/v3/copy",
+          // CopyResourcesV3 takes only account_identifier; source and target registries may be in any scope.
+          scope: "account",
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          userFixableStatuses: [405, 409],
+          bodyBuilder: (input) => ({
+            source: { versionId: requireIdParam(input, "version_id", "the version UUID to copy (resource_id)") },
+            target: {
+              registryId: requireIdParam(input, "target_registry_uuid", "the target registry `uuid` from registry list/get"),
+            },
+          }),
+          responseExtractor: passthrough,
+          confirmNote: (input) =>
+            `Copies version ${String(input.version_id)} into registry ${String(input.target_registry_uuid)}, under the ` +
+            "same package name and version.",
+          actionDescription:
+            "Copy a version (resource_id) into another registry (params.target_registry_uuid: the `uuid` from registry " +
+            "list/get) under the same package name and version. Needs download permission on the source registry and " +
+            "upload on the target. Fails with 409 if the target already has that version; nothing is overwritten.",
+          bodySchema: {
+            description: "Built from resource_id and params.target_registry_uuid; you do not need to send a body.",
+            fields: [
+              { name: "source", type: "object", required: true, description: "{ versionId }: the version UUID to copy" },
+              { name: "target", type: "object", required: true, description: "{ registryId }: the target registry UUID" },
+            ],
+          },
+        },
         deployments: {
           method: "GET",
           path: "/har/api/v3/versions/{id}/deployments",
@@ -278,6 +342,25 @@ export const registriesV3Toolset: ToolsetDefinition = {
           actionDescription:
             "Environments and services where this version (resource_id) is deployed, plus prodEnvCount/nonProdEnvCount. " +
             "Docker/Helm return nothing unless params.package_tag is set. Optional: env_type (PRODUCTION|PRE_PRODUCTION), search_term, sort, page, size.",
+        },
+        terraform_rollback: {
+          method: "POST",
+          path: "/har/api/v3/versions/{id}/terraform-backend/rollback",
+          pathParams: { version_id: "id" },
+          // RollbackTerraformBackendV3 takes only account_identifier.
+          scope: "account",
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          // 423 means the workspace is locked; the backend's message says who holds the lock.
+          userFixableStatuses: [423],
+          responseExtractor: passthrough,
+          confirmNote:
+            "This state version becomes the workspace's current Terraform state, written as a new serial. " +
+            "The next plan or apply runs against it.",
+          actionDescription:
+            "Terraform Backend state versions only: make this version (resource_id) the workspace's current state by " +
+            "copying it forward as a new serial; earlier serials are kept. Fails with 423 while the workspace is locked.",
+          bodySchema: { description: "No body. Pass resource_id = version_id of the state to restore.", fields: [] },
         },
       },
     },
@@ -327,14 +410,16 @@ export const registriesV3Toolset: ToolsetDefinition = {
         },
       },
     },
-    // Metadata GETs (registry/package/version/file) are ACCOUNT-scoped in the
-    // v3 spec — Get*MetadataV3 declares only AccountIdentifierV3, not org/project.
-    // Responses are `{ data: [{ id, key, type, value }] }` which we unwrap to
-    // `{ items: [...] }` so the tool boundary matches every other v3 list.
+    // Metadata (registry/package/version/file) is ACCOUNT-scoped in the spec:
+    // every *MetadataV3 operation declares only AccountIdentifierV3, and the backend
+    // finds the owning scope from the entity. Responses are `{ data: [{ id, key, type, value }] }`,
+    // unwrapped to `{ items: [...] }`. Writes and their checks are in `./har-metadata-writes.js`.
     {
       resourceType: "registry_metadata",
       displayName: "Registry Metadata",
-      description: "Metadata key-value pairs attached to a registry.",
+      description:
+        "Metadata key-value pairs on a registry, manual (MANUAL) or system-generated (AUTO). " +
+        "harness_create adds or overwrites keys, the replace action sets the full manual list, harness_delete removes one entry.",
       toolset: "registries-v3",
       scope: "account",
       scopeParams: V3_SCOPE_PARAMS,
@@ -342,18 +427,24 @@ export const registriesV3Toolset: ToolsetDefinition = {
       operations: {
         get: {
           method: "GET",
-          path: "/har/api/v3/registries/{id}/metadata",
+          path: REGISTRY_METADATA.path,
           pathParams: { registry_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a registry",
+          description: "Get the metadata entries of a registry, with each entry id and type",
         },
+        ...metadataWriteOperations(REGISTRY_METADATA),
+      },
+      executeActions: {
+        replace: metadataReplaceAction(REGISTRY_METADATA),
       },
     },
     {
       resourceType: "package_metadata",
       displayName: "Package Metadata",
-      description: "Metadata key-value pairs attached to a package.",
+      description:
+        "Metadata key-value pairs on a package, manual (MANUAL) or system-generated (AUTO). " +
+        "harness_create adds or overwrites keys, the replace action sets the full manual list, harness_delete removes one entry.",
       toolset: "registries-v3",
       scope: "account",
       scopeParams: V3_SCOPE_PARAMS,
@@ -361,18 +452,24 @@ export const registriesV3Toolset: ToolsetDefinition = {
       operations: {
         get: {
           method: "GET",
-          path: "/har/api/v3/packages/{id}/metadata",
+          path: PACKAGE_METADATA.path,
           pathParams: { package_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a package",
+          description: "Get the metadata entries of a package, with each entry id and type",
         },
+        ...metadataWriteOperations(PACKAGE_METADATA),
+      },
+      executeActions: {
+        replace: metadataReplaceAction(PACKAGE_METADATA),
       },
     },
     {
       resourceType: "version_metadata",
       displayName: "Version Metadata",
-      description: "Metadata key-value pairs attached to a version.",
+      description:
+        "Metadata key-value pairs on a version, manual (MANUAL) or system-generated (AUTO). " +
+        "harness_create adds or overwrites keys, the replace action sets the full manual list, harness_delete removes one entry.",
       toolset: "registries-v3",
       scope: "account",
       scopeParams: V3_SCOPE_PARAMS,
@@ -380,18 +477,24 @@ export const registriesV3Toolset: ToolsetDefinition = {
       operations: {
         get: {
           method: "GET",
-          path: "/har/api/v3/versions/{id}/metadata",
+          path: VERSION_METADATA.path,
           pathParams: { version_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a version",
+          description: "Get the metadata entries of a version, with each entry id and type",
         },
+        ...metadataWriteOperations(VERSION_METADATA),
+      },
+      executeActions: {
+        replace: metadataReplaceAction(VERSION_METADATA),
       },
     },
     {
       resourceType: "file_metadata",
       displayName: "File Metadata",
-      description: "Metadata key-value pairs attached to a file.",
+      description:
+        "Metadata key-value pairs on a file, manual (MANUAL) or system-generated (AUTO). " +
+        "harness_create adds or overwrites keys, the replace action sets the full manual list, harness_delete removes one entry.",
       toolset: "registries-v3",
       scope: "account",
       scopeParams: V3_SCOPE_PARAMS,
@@ -399,12 +502,16 @@ export const registriesV3Toolset: ToolsetDefinition = {
       operations: {
         get: {
           method: "GET",
-          path: "/har/api/v3/files/{id}/metadata",
+          path: FILE_METADATA.path,
           pathParams: { file_id: "id" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: harV3DataArrayUnwrap,
-          description: "Get metadata for a file",
+          description: "Get the metadata entries of a file, with each entry id and type",
         },
+        ...metadataWriteOperations(FILE_METADATA),
+      },
+      executeActions: {
+        replace: metadataReplaceAction(FILE_METADATA),
       },
     },
     {

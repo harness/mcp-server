@@ -78,6 +78,19 @@ describe("activity_timeline resource definition", () => {
   const registry = new Registry(makeConfig());
   const def = registry.getResource("activity_timeline");
 
+  it("is where colloquial add-to-incident requests land, even with the incident resource loaded", () => {
+    expect(def.searchAliases).toEqual(expect.arrayContaining([
+      "add to incident",
+      "incident message",
+      "incident note",
+      "incident comment",
+      "comment on incident",
+    ]));
+    expect(def.executeHint).toContain("action='post_message'");
+    const withIncidents = new Registry(makeConfig({ HARNESS_TOOLSETS: "incidents,timelines" }));
+    expect(withIncidents.searchResources("add to incident")[0]?.type).toBe("activity_timeline");
+  });
+
   it("requires the activity_id filter and offers no get operation", () => {
     const activityId = def.listFilterFields?.find((f) => f.name === "activity_id");
     expect(activityId?.required).toBe(true);
