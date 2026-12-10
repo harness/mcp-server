@@ -564,6 +564,23 @@ describe("template openInHarness deep links", () => {
     );
   });
 
+  it("template (v0) create omits the link when the response has no identifier", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: { templateResponseDTO: { templateEntityType: "Step" } },
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "template", "create", {
+      org_id: "PROD",
+      project_id: "Traceable",
+      store_type: "INLINE",
+      body: "template:\n  identifier: New_Step\n  versionLabel: v1\n  type: Step\n",
+    })) as Record<string, unknown>;
+
+    expect(result.openInHarness).toBeUndefined();
+  });
+
   it("template (v0) update resolves the entity type from templateResponseDTO", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
     const mockRequest = vi.fn().mockResolvedValue({

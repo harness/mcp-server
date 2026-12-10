@@ -467,6 +467,8 @@ const templateDeepLinkPrefix =
 
 const templateDeepLink = `${templateDeepLinkPrefix}/{templateIdentifier}/template-studio/{templateEntityType}/`;
 
+const requireTemplateIdentifier = requireLinkParams("templateIdentifier");
+
 async function resolveTemplateDeepLinkParams({
   result,
   linkParams,
@@ -480,15 +482,23 @@ async function resolveTemplateDeepLinkParams({
         (typeof (item as Record<string, unknown>).templateEntityType === "string" &&
           (item as Record<string, unknown>).templateEntityType !== ""),
     );
-    return allItemsHaveType ? requireLinkParams("templateIdentifier")({ result, linkParams }) : null;
+    return allItemsHaveType ? requireTemplateIdentifier({ result, linkParams }) : null;
   }
-  if (linkParams.templateEntityType) return undefined;
-  const response = result.templateResponseDTO;
-  if (response && typeof response === "object" && !Array.isArray(response)) {
+
+  let resolved: Record<string, string> | undefined;
+  if (!linkParams.templateEntityType) {
+    const response = result.templateResponseDTO;
+    if (!response || typeof response !== "object" || Array.isArray(response)) return null;
     const templateEntityType = (response as Record<string, unknown>).templateEntityType;
-    if (typeof templateEntityType === "string" && templateEntityType) return { templateEntityType };
+    if (typeof templateEntityType !== "string" || !templateEntityType) return null;
+    resolved = { templateEntityType };
   }
-  return null;
+
+  const identifierResult = await requireTemplateIdentifier({
+    result,
+    linkParams: { ...linkParams, ...resolved },
+  });
+  return identifierResult === null ? null : resolved;
 }
 
 // v1 operations build their paths with pathBuilder, so the registry never sees a
