@@ -1312,6 +1312,38 @@ describe("iacm_provider create/update via MCP tools", () => {
     expect(callArgs.body).toEqual({ description: "AWS provider" });
   });
 
+  it("harness_create creates a managed_infra chaos_loadtest through the real MCP tool-entry path", async () => {
+    const created = { identity: "k6managed", name: "k6-managed", managedInfra: true, targetType: "kubernetes" };
+    const cfg = makeConfig({ HARNESS_TOOLSETS: "chaos" });
+    const registry = new Registry(cfg);
+    const mockRequest = vi.fn().mockResolvedValue(created);
+    const client = makeClient(mockRequest);
+    const server = makeMcpServer("accept");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    registerCreateTool(server, registry, client, cfg);
+
+    const result = await server.call("harness_create", {
+      resource_type: "chaos_loadtest",
+      body: {
+        name: "k6-managed",
+        tool_type: "K6",
+        managed_infra: true,
+        target_url: "https://api.example.com",
+        script: "export default function () {}",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(parseResult(result)).toMatchObject({ identity: "k6managed", managedInfra: true });
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: Record<string, unknown> };
+    expect(callArgs.method).toBe("POST");
+    expect(callArgs.path).toBe("/loadTest/manager/api/v1/load-tests");
+    expect(callArgs.body.managedInfra).toBe(true);
+    expect(callArgs.body.targetType).toBe("kubernetes");
+    expect(callArgs.body.environmentIdentifier).toBeUndefined();
+    expect(callArgs.body.infraIdentifier).toBeUndefined();
+  });
+
   it("harness_update creates a provider version when params.version is omitted", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "iacm" }));
     const mockRequest = vi.fn().mockResolvedValue({ status: "SUCCESS", message: "No content" });

@@ -135,7 +135,7 @@ import {
   descExperimentId, descInfraStatus,
   descLoadtestName, descLoadtestType,
   descLoadtestIdentity, descLoadtestDescription, descLoadtestTags,
-  descLoadtestEnvId, descLoadtestInfraId, descLoadtestTargetType,
+  descLoadtestEnvId, descLoadtestInfraId, descLoadtestManagedInfra, descLoadtestManagedInfraUpdate, descLoadtestTargetType,
   descLoadtestTargetUrl, descLoadtestScript, descLoadtestUsers,
   descLoadtestDurationSec, descLoadtestRampUpSec, descLoadtestWorkerCount,
   descLoadtestScriptSource, descLoadtestScriptImage,
@@ -284,7 +284,7 @@ function compactLoadTest(item: Record<string, unknown>): Record<string, unknown>
   const slim: Record<string, unknown> = {};
   for (const key of [
     "loadtestId", "uniqueId", "identity", "name", "description", "tags",
-    "environmentIdentifier", "infraIdentifier", "infraType", "targetType",
+    "environmentIdentifier", "infraIdentifier", "infraType", "targetType", "managedInfra",
     "toolType", "scriptSource", "cleanupPolicy", "latestRevisionIdentifier",
     "createdAt", "updatedAt", "openInHarness",
   ]) {
@@ -300,7 +300,8 @@ function compactLoadTestRun(item: Record<string, unknown>): Record<string, unkno
   for (const key of [
     "run_id", "uniqueId", "identity", "name", "runSequence",
     "loadTestIdentity", "loadTestName", "toolType", "targetType",
-    "status", "thresholdVerdict", "isAIUsed", "aiInsights",
+    "status", "managedInfra", "infraPreparation", "errorCode", "errorMessage",
+    "thresholdVerdict", "isAIUsed", "aiInsights",
     "targetUsers", "durationSeconds", "workerCount",
     "startedAt", "finishedAt", "createdAt", "updatedAt", "openInHarness",
   ]) {
@@ -1620,6 +1621,50 @@ function buildLocustToolConfig(
   return toolConfig;
 }
 
+function parseOptionalManagedInfra(b: Record<string, unknown>): boolean | undefined {
+  const snake = b.managed_infra;
+  const camel = b.managedInfra;
+  if (snake !== undefined && camel !== undefined && snake !== camel) {
+    throw new Error("Conflicting 'managed_infra' and 'managedInfra' values.");
+  }
+  const raw = snake !== undefined ? snake : camel;
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "boolean") {
+    throw new Error("'managed_infra' must be a boolean (true or false).");
+  }
+  return raw;
+}
+
+function hasNonEmptyServiceReferences(value: unknown): boolean {
+  if (value == null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "string") return value.trim() !== "";
+  return true;
+}
+
+function assertManagedInfraInputs(args: {
+  rawTargetType: string | undefined;
+  environmentIdentifier: string | undefined;
+  infraIdentifier: string | undefined;
+  rawServiceRefs: unknown;
+}): void {
+  if (args.rawTargetType !== undefined && args.rawTargetType !== "kubernetes") {
+    throw new Error(
+      "managed_infra=true requires target_type='kubernetes' (Harness-managed infrastructure is Kubernetes-only).",
+    );
+  }
+  if (args.environmentIdentifier !== undefined || args.infraIdentifier !== undefined) {
+    throw new Error(
+      "environment_id and infra_id must be omitted when managed_infra is true (Harness provides the infrastructure).",
+    );
+  }
+  if (hasNonEmptyServiceReferences(args.rawServiceRefs)) {
+    throw new Error(
+      "service_references cannot be set when managed_infra is true (Harness-managed load tests do not link chaos_service references).",
+    );
+  }
+}
+
 /**
  * Build the canonical LoadTest YAML manifest. Mirrors the studio's
  * formDataToManifest shape (kind: LoadTest, apiVersion: v1alpha1, spec.{...}).
@@ -1637,8 +1682,9 @@ function buildLoadtestYamlManifest(args: {
   toolType: "Locust" | "K6" | "JMeter";
   targetType: string;
   toolBlock: Record<string, unknown>;
-  environmentIdentifier: string;
-  infraIdentifier: string;
+  environmentIdentifier?: string;
+  infraIdentifier?: string;
+  managedInfra?: boolean;
   cleanupPolicy?: string;
   resources?: Record<string, unknown>;
 }): string {
@@ -1647,7 +1693,7 @@ function buildLoadtestYamlManifest(args: {
   const metadata: Record<string, unknown> = { name: args.name };
   if (args.description) metadata.description = args.description;
   if (args.tags && args.tags.length) metadata.tags = args.tags;
-  if (args.serviceReferences && args.serviceReferences.length) {
+  if (!args.managedInfra && args.serviceReferences && args.serviceReferences.length) {
     metadata.serviceReferences = args.serviceReferences;
   }
 
@@ -1680,8 +1726,12 @@ function buildLoadtestYamlManifest(args: {
     cleanupPolicy: args.cleanupPolicy ?? "delete",
   };
   if (args.resources != null) spec.resources = args.resources;
-  spec.infraId = args.infraIdentifier;
-  spec.envId = args.environmentIdentifier;
+  if (args.managedInfra) {
+    spec.managedInfra = true;
+  } else {
+    if (args.infraIdentifier) spec.infraId = args.infraIdentifier;
+    if (args.environmentIdentifier) spec.envId = args.environmentIdentifier;
+  }
   spec.toolConfig = { [args.toolType.toLowerCase()]: yamlToolBlock };
   manifest.spec = spec;
 
@@ -3204,19 +3254,19 @@ export const chaosToolset: ToolsetDefinition = {
           resourceType: "chaos_infrastructure",
           relationship: "prerequisite",
           description:
-            "Linux VM load-runner infrastructure. When the load test targets Linux VM (target_type='machine-chaos-linux', the default), its 'environmentID' supplies environment_id and its 'infraID' supplies infra_id. Only loadEnabled + ACTIVE infras are usable. In MCP, Linux VM supports tool_type Locust only -- K6 (a genuine backend restriction) and JMeter (an MCP/UI-parity restriction; the backend itself allows Linux JMeter) with a Linux target_type are rejected by MCP.",
+            "Linux VM load-runner infrastructure (user-owned only; skip when managed_infra=true). When the load test targets Linux VM (target_type='machine-chaos-linux', the default for user-owned tests), its 'environmentID' supplies environment_id and its 'infraID' supplies infra_id. Only loadEnabled + ACTIVE infras are usable. In MCP, Linux VM supports tool_type Locust only -- K6 (a genuine backend restriction) and JMeter (an MCP/UI-parity restriction; the backend itself allows Linux JMeter) with a Linux target_type are rejected by MCP.",
         },
         {
           resourceType: "chaos_enabled_infrastructure",
           relationship: "prerequisite",
           description:
-            "Kubernetes load-runner infrastructure. When the load test targets Kubernetes, filter this list by infra_type='KubernetesV2'; its 'environmentID' supplies environment_id and its 'infraID' supplies infra_id. Kubernetes infra supports tool_type Locust, K6, or JMeter. IMPORTANT: target_type MUST be explicitly set to 'kubernetes' -- it is not auto-derived from which infra list you picked from; omitting it defaults to Linux naming and dispatches wrong.",
+            "Customer Kubernetes load-runner infrastructure (user-owned only; skip when managed_infra=true). When the load test targets customer Kubernetes, filter this list by infra_type='KubernetesV2'; its 'environmentID' supplies environment_id and its 'infraID' supplies infra_id. Kubernetes infra supports tool_type Locust, K6, or JMeter. IMPORTANT: target_type MUST be explicitly set to 'kubernetes' -- it is not auto-derived from which infra list you picked from; omitting it defaults to Linux naming and dispatches wrong.",
         },
         {
           resourceType: "chaos_service",
           relationship: "prerequisite",
           description:
-            "Resilience Testing Services attached to a load test. List with infrastructure_ids='<environment_id>/<infra_id>' to see services already onboarded on the chosen load-runner infra. A user may pick one or more identities from the list, OR onboard a brand-new service via chaos_service's create flow (see chaos_service.relatedResources for the discovered_agent/discovered_service chain) regardless of whether the list is empty -- creating a new service is a user-intent decision, not gated on list length. The chosen identity/identities are passed on the load test as service_references (required when the account has CHAOS_RISK_SERVICES_ENABLED on).",
+            "Resilience Testing Services attached to a user-owned load test (skip when managed_infra=true — managed tests cannot link chaos services). List with infrastructure_ids='<environment_id>/<infra_id>' to see services already onboarded on the chosen load-runner infra. A user may pick one or more identities from the list, OR onboard a brand-new service via chaos_service's create flow (see chaos_service.relatedResources for the discovered_agent/discovered_service chain) regardless of whether the list is empty -- creating a new service is a user-intent decision, not gated on list length. The chosen identity/identities are passed on the load test as service_references (required when the account has CHAOS_RISK_SERVICES_ENABLED on).",
         },
         {
           resourceType: "chaos_loadtest_run",
@@ -3285,15 +3335,31 @@ export const chaosToolset: ToolsetDefinition = {
               throw new Error(`tool_type '${toolType}' must be 'Locust', 'K6', or 'JMeter'.`);
             }
 
-            const targetType = (b.target_type as string) ?? "machine-chaos-linux";
+            const managedInfra = parseOptionalManagedInfra(b);
+            const rawTargetType = optionalText(b.target_type ?? b.targetType);
+            const environmentIdentifier = optionalText(b.environment_id ?? b.environmentIdentifier);
+            const infraIdentifier = optionalText(b.infra_id ?? b.infraIdentifier);
+            const rawServiceRefs = b.service_references ?? b.serviceReferences;
+
+            if (managedInfra === true) {
+              assertManagedInfraInputs({ rawTargetType, environmentIdentifier, infraIdentifier, rawServiceRefs });
+            } else {
+              const missing = [
+                !environmentIdentifier ? "environment_id" : "",
+                !infraIdentifier ? "infra_id" : "",
+              ].filter(Boolean);
+              if (missing.length > 0) {
+                throw new Error(
+                  `${missing.join(" and ")} required when managed_infra is false or omitted. Omit them only when managed_infra=true.`,
+                );
+              }
+            }
+
+            const targetType = managedInfra === true ? "kubernetes" : (rawTargetType ?? "machine-chaos-linux");
             if ((toolType === "K6" || toolType === "JMeter") && targetType !== "kubernetes") {
               throw new Error(`${toolType} load tests require target_type='kubernetes'.`);
             }
 
-            const environmentIdentifier = (b.environment_id ?? b.environmentIdentifier) as
-              | string
-              | undefined;
-            const infraIdentifier = (b.infra_id ?? b.infraIdentifier) as string | undefined;
             const targetUrl = (b.target_url ?? b.targetUrl) as string | undefined;
             const script = b.script as string | undefined;
             const scriptImage = (b.script_image ?? b.scriptImage) as string | undefined;
@@ -3335,15 +3401,20 @@ export const chaosToolset: ToolsetDefinition = {
               name,
               description: (b.description as string) ?? "",
               tags,
-              environmentIdentifier,
-              infraIdentifier,
               targetType,
               toolType,
               toolConfig,
             };
+            if (managedInfra !== undefined) {
+              body.managedInfra = managedInfra;
+            }
+            if (!managedInfra) {
+              body.environmentIdentifier = environmentIdentifier;
+              body.infraIdentifier = infraIdentifier;
+            }
 
             // Optional pass-through fields.
-            if (b.service_references != null) body.serviceReferences = b.service_references;
+            if (!managedInfra && rawServiceRefs != null) body.serviceReferences = rawServiceRefs;
             if (b.cleanup_policy != null) body.cleanupPolicy = b.cleanup_policy;
             if (b.max_duration_sec != null) body.maxDurationSec = b.max_duration_sec;
             if (b.resources != null) body.resources = b.resources;
@@ -3359,8 +3430,9 @@ export const chaosToolset: ToolsetDefinition = {
               toolType,
               targetType,
               toolBlock,
-              environmentIdentifier: environmentIdentifier as string,
-              infraIdentifier: infraIdentifier as string,
+              environmentIdentifier,
+              infraIdentifier,
+              managedInfra,
               cleanupPolicy: body.cleanupPolicy as string | undefined,
               resources: body.resources as Record<string, unknown> | undefined,
             });
@@ -3368,8 +3440,10 @@ export const chaosToolset: ToolsetDefinition = {
 
             // Snake-case aliases for the registry's required-field validator (which
             // checks the built body against the snake_case bodySchema field names).
-            if (environmentIdentifier != null) body.environment_id = environmentIdentifier;
-            if (infraIdentifier != null) body.infra_id = infraIdentifier;
+            if (!managedInfra) {
+              if (environmentIdentifier != null) body.environment_id = environmentIdentifier;
+              if (infraIdentifier != null) body.infra_id = infraIdentifier;
+            }
 
             return body;
           },
@@ -3379,8 +3453,9 @@ export const chaosToolset: ToolsetDefinition = {
             description: descBodyLoadtestDefinition,
             fields: [
               { name: "name", type: "string", required: true, description: descLoadtestName },
-              { name: "environment_id", type: "string", required: true, description: descLoadtestEnvId },
-              { name: "infra_id", type: "string", required: true, description: descLoadtestInfraId },
+              { name: "managed_infra", type: "boolean", required: false, description: descLoadtestManagedInfra },
+              { name: "environment_id", type: "string", required: false, description: descLoadtestEnvId },
+              { name: "infra_id", type: "string", required: false, description: descLoadtestInfraId },
               { name: "identity", type: "string", required: false, description: descLoadtestIdentity },
               { name: "description", type: "string", required: false, description: descLoadtestDescription },
               { name: "tags", type: "array", required: false, description: descLoadtestTags },
@@ -3423,13 +3498,27 @@ export const chaosToolset: ToolsetDefinition = {
             const b = coerceBody(input);
             rejectLegacyLoadtestFields(b);
             const body: Record<string, unknown> = {};
+            const managedInfra = parseOptionalManagedInfra(b);
+            const rawTargetType = optionalText(b.target_type ?? b.targetType);
+            const environmentIdentifier = optionalText(b.environment_id ?? b.environmentIdentifier);
+            const infraIdentifier = optionalText(b.infra_id ?? b.infraIdentifier);
+            const rawServiceRefs = b.service_references ?? b.serviceReferences;
+
+            if (managedInfra === true) {
+              assertManagedInfraInputs({ rawTargetType, environmentIdentifier, infraIdentifier, rawServiceRefs });
+              body.managedInfra = true;
+              body.targetType = "kubernetes";
+            } else {
+              if (managedInfra === false) body.managedInfra = false;
+              if (rawServiceRefs != null) body.serviceReferences = rawServiceRefs;
+              if (environmentIdentifier != null) body.environmentIdentifier = environmentIdentifier;
+              if (infraIdentifier != null) body.infraIdentifier = infraIdentifier;
+              if (rawTargetType != null) body.targetType = rawTargetType;
+            }
+
             if (b.name != null) body.name = b.name;
             if (b.description != null) body.description = b.description;
             if (b.tags != null) body.tags = b.tags;
-            if (b.service_references != null) body.serviceReferences = b.service_references;
-            if (b.environment_id != null) body.environmentIdentifier = b.environment_id;
-            if (b.infra_id != null) body.infraIdentifier = b.infra_id;
-            if (b.target_type != null) body.targetType = b.target_type;
             if (b.max_duration_sec != null) body.maxDurationSec = b.max_duration_sec;
             if (b.cleanup_policy != null) body.cleanupPolicy = b.cleanup_policy;
             if (b.resources != null) body.resources = b.resources;
@@ -3509,6 +3598,7 @@ export const chaosToolset: ToolsetDefinition = {
               { name: "name", type: "string", required: false, description: descLoadtestName },
               { name: "description", type: "string", required: false, description: descLoadtestDescription },
               { name: "tags", type: "array", required: false, description: descLoadtestTags },
+              { name: "managed_infra", type: "boolean", required: false, description: descLoadtestManagedInfraUpdate },
               { name: "service_references", type: "array", required: false, description: "chaosService identity strings; a non-null slice must be non-empty." },
               { name: "environment_id", type: "string", required: false, description: descLoadtestEnvId },
               { name: "infra_id", type: "string", required: false, description: descLoadtestInfraId },
@@ -3698,7 +3788,7 @@ export const chaosToolset: ToolsetDefinition = {
       identifierFields: ["run_id"],
       compactItem: compactLoadTestRun,
       diagnosticHint:
-        "generate_ai_insights 409s mean one of: insights already Ready (read them via ai_insights instead of retrying), insights already Generating (poll ai_insights instead of retrying), or the run has not finished (Pending/Running/Stopping -- Finished/Stopped/Failed all count as finished). A 501 means AI insights are not enabled for this deployment at all; do not retry either.",
+        "generate_ai_insights 409s mean one of: insights already Ready (read them via ai_insights instead of retrying), insights already Generating (poll ai_insights instead of retrying), or the run has not finished (PreparingInfra/Pending/Running/Stopping -- Finished/Stopped/Failed all count as finished). A 501 means AI insights are not enabled for this deployment at all; do not retry either.",
       relatedResources: [
         {
           resourceType: "chaos_loadtest",
@@ -3712,7 +3802,7 @@ export const chaosToolset: ToolsetDefinition = {
         {
           name: "status",
           description: descRunStatusFilter,
-          enum: ["Pending", "Running", "Stopping", "Stopped", "Finished", "Failed"],
+          enum: ["PreparingInfra", "Pending", "Running", "Stopping", "Stopped", "Finished", "Failed"],
         },
         { name: "search", description: descRunSearch },
         {

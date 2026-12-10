@@ -1762,6 +1762,7 @@ export const chaosLoadTestExtract = (raw: unknown): unknown => {
     infraIdentifier: t.infraIdentifier,
     infraType: t.infraType,
     targetType: t.targetType,
+    managedInfra: Boolean(t.managedInfra),
     toolType: t.toolType,
     scriptSource: t.scriptSource,
     importType: t.importType,
