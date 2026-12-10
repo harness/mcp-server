@@ -1,4 +1,4 @@
-import { LIST_ARRAY_KEYS } from "../../utils/deep-links.js";
+import { LIST_ARRAY_KEYS, requireLinkParams } from "../../utils/deep-links.js";
 import { encodePathSegment } from "../../utils/path.js";
 import YAML from "yaml";
 import type { BodySchema, DeepLinkParamResolverContext, ParamsSchema, PathBuilderConfig, ToolsetDefinition } from "../types.js";
@@ -473,15 +473,14 @@ async function resolveTemplateDeepLinkParams({
 }: DeepLinkParamResolverContext): Promise<Record<string, string> | null | undefined> {
   const list = LIST_ARRAY_KEYS.map((key) => result[key]).find(Array.isArray);
   if (list) {
-    return list.every(
+    const allItemsHaveType = list.every(
       (item) =>
         typeof item !== "object" ||
         item === null ||
         (typeof (item as Record<string, unknown>).templateEntityType === "string" &&
           (item as Record<string, unknown>).templateEntityType !== ""),
-    )
-      ? undefined
-      : null;
+    );
+    return allItemsHaveType ? requireLinkParams("templateIdentifier")({ result, linkParams }) : null;
   }
   if (linkParams.templateEntityType) return undefined;
   const response = result.templateResponseDTO;

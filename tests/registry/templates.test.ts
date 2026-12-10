@@ -742,4 +742,22 @@ describe("template openInHarness deep links", () => {
 
     expect(result.items.map((item) => item.openInHarness)).toEqual([undefined, undefined]);
   });
+
+  it("template (v0) list omits links when any item has no identifier", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: {
+        content: [{ identifier: "Step_A", templateEntityType: "Step" }, { templateEntityType: "Step" }],
+        totalElements: 2,
+      },
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "template", "list", {
+      org_id: "PROD",
+      project_id: "Traceable",
+    })) as { items: Array<Record<string, unknown>> };
+
+    expect(result.items.map((item) => item.openInHarness)).toEqual([undefined, undefined]);
+  });
 });
