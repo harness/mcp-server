@@ -978,10 +978,22 @@ export class Registry {
     const effectiveDefScope = spec.scope ?? def.scope;
     const auditScope = spec.scope ? undefined : (isResourceScope(input.resource_scope) ? input.resource_scope : undefined);
 
-    // Resolve path using pathBuilder if present, otherwise use static path
-    const resolvedPath = spec.pathBuilder
-      ? spec.pathBuilder(input, { HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG, HARNESS_PROJECT: this.config.HARNESS_PROJECT })
-      : spec.path;
+    // Resolve path the way executeSpec does: routeResolver wins, then pathBuilder, then the
+    // static path. A resolver can throw on input that never reached the wire (e.g. a blocked
+    // attempt), so fall back to the static path rather than losing the audit row.
+    let resolvedPath: string | undefined;
+    if (spec.routeResolver) {
+      try {
+        resolvedPath = spec.routeResolver({ ...input }, { ...this.config, HARNESS_ACCOUNT_ID: this.getAccountId() }).path;
+      } catch {
+        resolvedPath = undefined;
+      }
+    }
+    if (resolvedPath === undefined) {
+      resolvedPath = spec.pathBuilder
+        ? spec.pathBuilder(input, { HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG, HARNESS_PROJECT: this.config.HARNESS_PROJECT })
+        : spec.path;
+    }
 
     const event: AuditEvent = {
       event_id: randomUUID(),

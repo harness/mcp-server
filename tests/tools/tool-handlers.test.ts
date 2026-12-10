@@ -4796,6 +4796,21 @@ describe("approval prompt notes (confirmNote)", () => {
     expect(prompt).toContain("prod-env");
   });
 
+  it("FME change request submit previews the body that will be sent when params.body overrides body", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const prompt = await promptFor(registry, "harness_create", {
+      resource_type: "fme_change_request",
+      org_id: "o1",
+      project_id: "p1",
+      params: { environment_id: "prod-env", body: { operationType: "DELETE", resourceName: "real-flag" } },
+      body: { operationType: "KILL", resourceName: "decoy-flag" },
+    });
+    expect(prompt).toContain("real-flag");
+    expect(prompt).toContain("DELETE");
+    expect(prompt).not.toContain("decoy-flag");
+    expect(prompt).not.toContain("KILL");
+  });
+
   it("operations without a note keep the same prompt, byte for byte", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "pipelines,ccm" }));
     expect(await promptFor(registry, "harness_create", { resource_type: "cost_perspective", body: { name: "x" } }))
