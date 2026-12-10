@@ -544,9 +544,7 @@ export class Registry {
     }
     validateResourceAliases(this.resourceMap, allToolsets);
 
-    log.info(`Registry loaded: ${this.resourceMap.size} resource types from ${this.toolsets.length} toolsets`, {
-      defaultPipelineVersion: this.config.HARNESS_PIPELINE_VERSION ?? "0",
-    });
+    log.info(`Registry loaded: ${this.resourceMap.size} resource types from ${this.toolsets.length} toolsets`);
   }
 
   getAccountId(): string {

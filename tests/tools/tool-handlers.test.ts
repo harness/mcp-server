@@ -914,6 +914,34 @@ describe("harness_create", () => {
     expect(callArgs.body.pipeline_yaml).not.toContain("identifier:");
   });
 
+  it("creates v0 and v1 pipelines in the same session without version configuration", async () => {
+    const v0Result = await server.call("harness_create", {
+      resource_type: "pipeline",
+      body: "pipeline:\n  identifier: legacy_build\n  name: Legacy Build\n  stages: []",
+    });
+    const v1Result = await server.call("harness_create", {
+      resource_type: "pipeline_v1",
+      body: "pipeline:\n  id: simplified_build\n  name: Simplified Build\n  stages: []",
+    });
+
+    expect(v0Result.isError).toBeUndefined();
+    expect(v1Result.isError).toBeUndefined();
+    expect(mockRequest).toHaveBeenCalledTimes(2);
+    expect(mockRequest.mock.calls[0]![0]).toMatchObject({
+      method: "POST",
+      path: "/pipeline/api/pipelines/v2",
+    });
+    expect(mockRequest.mock.calls[1]![0]).toMatchObject({
+      method: "POST",
+      path: "/v1/orgs/default/projects/test-project/pipelines",
+      body: {
+        identifier: "simplified_build",
+        name: "Simplified Build",
+        version: "1",
+      },
+    });
+  });
+
   it("coerces JSON-string bodies before dispatch", async () => {
     registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "ccm" }));
     mockRequest = vi.fn().mockResolvedValue({ data: { uuid: "category-1" } });

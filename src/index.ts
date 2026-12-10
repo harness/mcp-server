@@ -59,7 +59,6 @@ function registryFor(config: Config, auditManager: AuditManager): Registry {
   const key = [
     config.HARNESS_TOOLSETS ?? "",
     config.HARNESS_SCHEMA_MODE,
-    config.HARNESS_PIPELINE_VERSION ?? "",
     String(config.HARNESS_READ_ONLY),
     config.HARNESS_ORG ?? "",
     config.HARNESS_PROJECT ?? "",
@@ -156,9 +155,8 @@ export function createHarnessServer(
         "ENTITY SELECTION: When the user references an ordinal ('first repo', 'second artifact', 'latest execution'), pick the item at that index from the list response (0 = first, -1 = last). Do NOT substitute a different item or pick by name unless the user asks by name. If the list is empty, say so — never guess an ID.",
         "",
         "PR RESOURCES: pull_request, pr_activity, pr_reviewer, pr_check for reads; pr_comment for comment writes including resolve/unresolve. All accept URL or explicit repo_id + pr_number. To add a reviewer, pass body.reviewer_email from harness_list(user).",
-        ...(config.HARNESS_PIPELINE_VERSION === "1"
-          ? ["", "PIPELINES: Both v0 ('pipeline') and v1 ('pipeline_v1') are available. Default to v1. Use harness_describe for version detection hints."]
-          : ["", "PIPELINES: Both v0 ('pipeline') and v1 ('pipeline_v1') are available. Default to v0 unless user explicitly requests v1 or 'agent pipeline'. Use harness_describe for version detection hints."]),
+        "",
+        "PIPELINES: Both v0 ('pipeline') and v1 ('pipeline_v1') are available in every session. Use pipeline_v1 when the user explicitly requests v1 or provides v1 YAML; otherwise default to pipeline (v0). Use harness_describe for version detection hints.",
       ].join("\n"),
     },
   );
@@ -367,6 +365,8 @@ async function startHttp(config: Config, port: number): Promise<void> {
     );
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    // Keep accepting the legacy pipeline-version header during CORS preflight;
+    // it is ignored because pipeline selection is now per resource_type.
     res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, mcp-session-id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, x-harness-api-key, x-harness-appsec-api-key, x-harness-account-id, x-harness-org, x-harness-project, x-harness-pipeline-version, x-harness-auto-approve-risk");
     res.setHeader("Access-Control-Expose-Headers", "mcp-session-id");
     next();

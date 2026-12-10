@@ -22,7 +22,6 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     HARNESS_MCP_ALLOWED_HOSTS: undefined,
     HARNESS_FME_BASE_URL: "https://api.split.io",
     HARNESS_LOG_UNSAFE_BODIES: false,
-    HARNESS_PIPELINE_VERSION: "0",
     HARNESS_AUDIT_FILE: undefined,
     HARNESS_AUDIT_WEBHOOK_URL: undefined,
     HARNESS_AUDIT_WEBHOOK_TOKEN: undefined,
