@@ -4757,3 +4757,61 @@ describe("approval prompt notes (confirmNote)", () => {
     );
   });
 });
+
+describe("harness_execute fme_experiment_result summary", () => {
+  const input = {
+    resource_type: "fme_experiment_result",
+    action: "summary",
+    org_id: "o1",
+    project_id: "p1",
+    resource_id: "e1",
+  };
+  let server: ReturnType<typeof makeMcpServer>;
+  let mockRequest: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    server = makeMcpServer("accept");
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    mockRequest = vi.fn();
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerExecuteTool(server, registry, makeClient(mockRequest), makeConfig());
+  });
+
+  it("reads the experiment GET and returns only {sampleCounts, calculatedAt}", async () => {
+    const summary = {
+      sampleCounts: [
+        { treatment: "off", count: 10, srmState: null },
+        { treatment: "on", count: 12, srmState: "BALANCED" },
+      ],
+      calculatedAt: "2025-06-10T08:00:00Z",
+    };
+    mockRequest.mockResolvedValueOnce({ id: "e1", name: "exp", summary });
+
+    const result = await server.call("harness_execute", input);
+
+    expect(result.isError).toBeUndefined();
+    expect(parseResult(result)).toEqual(summary);
+    const req = mockRequest.mock.calls[0]![0] as { method: string; path: string };
+    expect(req.method).toBe("GET");
+    expect(req.path).toBe("/fme/api/v4/experiments/e1");
+  });
+
+  it.each([400, 404])("returns a tool error for API %i", async (status) => {
+    mockRequest.mockRejectedValueOnce(new HarnessApiError("api said no", status));
+    const result = await server.call("harness_execute", input);
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("api said no") });
+  });
+
+  it("throws for API 403, which is not user-fixable", async () => {
+    mockRequest.mockRejectedValueOnce(new HarnessApiError("forbidden", 403));
+    await expect(server.call("harness_execute", input)).rejects.toThrow();
+  });
+
+  it("returns a tool error naming the backend gap when the response has no summary", async () => {
+    mockRequest.mockResolvedValueOnce({ id: "e1", name: "exp" });
+    const result = await server.call("harness_execute", input);
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("backend may not return summary") });
+  });
+});

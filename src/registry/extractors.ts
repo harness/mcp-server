@@ -2025,8 +2025,16 @@ export const fmeExperimentSummaryExtract = (raw: unknown): unknown => {
     raw !== null && typeof raw === "object" && !Array.isArray(raw)
       ? (raw as Record<string, unknown>).summary
       : undefined;
-  if (summary === null || typeof summary !== "object" || Array.isArray(summary)) {
-    throw new Error("Experiment response did not include a summary object.");
+  if (
+    summary === null ||
+    typeof summary !== "object" ||
+    Array.isArray(summary) ||
+    !Array.isArray((summary as Record<string, unknown>).sampleCounts)
+  ) {
+    throw new Error(
+      "Experiment response did not include a summary with sampleCounts. The Harness FME backend may not return " +
+        "summary on GET /fme/api/v4/experiments/{id} yet.",
+    );
   }
   const s = summary as Record<string, unknown>;
   return { sampleCounts: s.sampleCounts, calculatedAt: s.calculatedAt ?? null };

@@ -6,6 +6,7 @@ import { Registry } from "../../src/registry/index.js";
 import { featureFlagsToolset } from "../../src/registry/toolsets/feature-flags.js";
 import type { EndpointSpec, ResourceDefinition } from "../../src/registry/types.js";
 import { compactItems } from "../../src/utils/compact.js";
+import { HarnessApiError } from "../../src/utils/errors.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -3778,6 +3779,9 @@ describe("fme_experiment_result", () => {
     ["missing", { id: "e1" }],
     ["null", { id: "e1", summary: null }],
     ["an array", { id: "e1", summary: [] }],
+    ["missing sampleCounts", { id: "e1", summary: { calculatedAt: null } }],
+    ["a non-object response", "not an experiment"],
+    ["a null response", null],
   ])("execute summary: throws when the experiment response's summary is %s", async (_label, response) => {
     const mockRequest = vi.fn().mockResolvedValue(response);
     const client = makeClient(mockRequest);
@@ -3788,14 +3792,15 @@ describe("fme_experiment_result", () => {
         project_id: "p1",
         experiment_id: "e1",
       }),
-    ).rejects.toThrow("Experiment response did not include a summary object.");
+    ).rejects.toThrow("Experiment response did not include a summary with sampleCounts.");
   });
 
   it.each([
+    [400, "validation error"],
     [403, "forbidden"],
     [404, "experiment not found"],
-  ])("execute summary: propagates API %i errors unchanged", async (status, message) => {
-    const apiError = Object.assign(new Error(message), { status });
+  ])("execute summary: propagates HarnessApiError %i unchanged", async (status, message) => {
+    const apiError = new HarnessApiError(message, status);
     const mockRequest = vi.fn().mockRejectedValue(apiError);
     const client = makeClient(mockRequest);
 

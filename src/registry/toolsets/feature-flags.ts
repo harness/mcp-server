@@ -2515,9 +2515,8 @@ export const featureFlagsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: fmeExperimentSummaryExtract,
           actionDescription:
-            "Get the experiment's overall summary: {sampleCounts: [{treatment, count, srmState}], calculatedAt}. Read from " +
-            "the summary field of the single-experiment GET, so it needs Experiment VIEW only (not metric VIEW). Requires " +
-            "org_id, project_id, experiment_id. srmState is null for the baseline. If the experiment has never been " +
+            "Get the experiment's overall summary: {sampleCounts: [{treatment, count, srmState}], calculatedAt}. Needs " +
+            "Experiment VIEW only, not metric VIEW. Requires org_id, project_id, experiment_id. srmState is null for the baseline. If the experiment has never been " +
             "calculated, returns 200 with zero counts, srmState INSUFFICIENT_DATA per comparison treatment, and calculatedAt null.",
         },
       },
