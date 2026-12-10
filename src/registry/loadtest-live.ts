@@ -167,6 +167,7 @@ function table(headers: string[], rows: string[][]): string {
 }
 
 const PHASE_LABEL: Record<string, string> = {
+  preparing_infra: "preparing managed infrastructure",
   pending: "pending (provisioning workers)",
   starting: "starting (no metrics yet)",
   ramping_up: "ramping up",
@@ -200,12 +201,23 @@ interface Worker {
   users: number | null;
 }
 
+interface InfraPreparation {
+  state: string;
+  stage: string | null;
+  requested_at: string | null;
+  ready_at: string | null;
+  error_code: string | null;
+  error_message: string | null;
+}
+
 interface RunContext {
   now: number;
   run: Rec;
   runId: string | null;
   status: string;
   isTerminal: boolean;
+  managedInfra: boolean;
+  infraPreparation: InfraPreparation | null;
   snapshot: Rec | null;
   snapshotMs: number | null;
   hasMetrics: boolean;
@@ -246,6 +258,20 @@ function buildWorkers(snapshot: Rec | null): Worker[] {
   });
 }
 
+function buildInfraPreparation(raw: unknown): InfraPreparation | null {
+  if (!isRec(raw)) return null;
+  const requestedMs = parseMs(raw.requestedAt);
+  const readyMs = parseMs(raw.readyAt);
+  return {
+    state: str(raw.state) ?? "UNKNOWN",
+    stage: str(raw.stage),
+    requested_at: requestedMs !== null ? new Date(requestedMs).toISOString() : str(raw.requestedAt),
+    ready_at: readyMs !== null ? new Date(readyMs).toISOString() : str(raw.readyAt),
+    error_code: str(raw.errorCode),
+    error_message: str(raw.errorMessage),
+  };
+}
+
 function buildContext(rawRun: unknown, now: number): RunContext {
   if (!isRec(rawRun)) {
     throw new Error("Unexpected run response from loadTestManager: expected a JSON object.");
@@ -253,6 +279,8 @@ function buildContext(rawRun: unknown, now: number): RunContext {
   const run = rawRun;
   const status = str(run.status) ?? "Unknown";
   const isTerminal = TERMINAL_STATUSES.has(status);
+  const infraPreparation = buildInfraPreparation(run.infraPreparation);
+  const managedInfra = Boolean(run.managedInfra || infraPreparation);
   const snapshot = isRec(run.lastMetrics) ? run.lastMetrics : null;
   const snapshotMs = parseMs(snapshot?.timestamp);
 
@@ -277,6 +305,9 @@ function buildContext(rawRun: unknown, now: number): RunContext {
 
   let phase: string;
   switch (status) {
+    case "PreparingInfra":
+      phase = "preparing_infra";
+      break;
     case "Pending":
       phase = "pending";
       break;
@@ -308,6 +339,8 @@ function buildContext(rawRun: unknown, now: number): RunContext {
     runId: str(run.identity) ?? str(run.run_id) ?? str(run.uniqueId),
     status,
     isTerminal,
+    managedInfra,
+    infraPreparation,
     snapshot,
     snapshotMs,
     hasMetrics,
@@ -330,8 +363,18 @@ function buildContext(rawRun: unknown, now: number): RunContext {
 
 function runWarnings(c: RunContext): Warning[] {
   const out: Warning[] = [];
-  const live = !c.isTerminal && c.status !== "Pending";
+  const live = !c.isTerminal && c.status !== "Pending" && c.status !== "PreparingInfra";
 
+  if (c.phase === "preparing_infra") {
+    const prep = c.infraPreparation;
+    const progress = prep
+      ? ` (${prep.state}${prep.stage ? `: ${prep.stage}` : ""})`
+      : "";
+    out.push({
+      code: "preparing_infra",
+      message: `Run is PreparingInfra${progress}: Harness is provisioning managed Kubernetes infrastructure. First-time account/project setup can take several minutes (900s timeout); poll again shortly.`,
+    });
+  }
   if (c.phase === "pending") {
     out.push({ code: "run_pending", message: "Run is Pending: workers are being provisioned. No load or metrics yet." });
   }
@@ -342,8 +385,8 @@ function runWarnings(c: RunContext): Warning[] {
     });
   }
   if (c.status === "Failed") {
-    const code = str(c.run.errorCode);
-    const msg = str(c.run.errorMessage);
+    const code = str(c.run.errorCode) ?? c.infraPreparation?.error_code ?? null;
+    const msg = str(c.run.errorMessage) ?? c.infraPreparation?.error_message ?? null;
     out.push({ code: "run_failed", message: `Run failed${code ? ` (${code})` : ""}${msg ? `: ${msg}` : "."}` });
   }
   if (c.phase === "ramping_up" && c.hasMetrics) {
@@ -441,6 +484,8 @@ function statusFields(c: RunContext) {
     status: c.status,
     phase: c.phase,
     is_terminal: c.isTerminal,
+    managed_infra: c.managedInfra,
+    infra_preparation: c.infraPreparation,
     started_at: c.startedMs !== null ? new Date(c.startedMs).toISOString() : null,
     finished_at: c.finishedMs !== null ? new Date(c.finishedMs).toISOString() : null,
     elapsed_sec: round(c.elapsedSec, 0),
@@ -500,15 +545,27 @@ function statusRows(f: ReturnType<typeof statusFields>): string[][] {
     w.active === null && w.configured === null
       ? DASH
       : `${w.active ?? DASH} active${w.configured !== null ? ` of ${w.configured} configured` : ""}`;
-  return [
+  const rows: string[][] = [
     ["Status", f.status],
     ["Terminal", f.is_terminal ? "yes — stop polling" : "no"],
+  ];
+  if (f.infra_preparation && (f.phase === "preparing_infra" || f.infra_preparation.state === "FAILED")) {
+    const prep = f.infra_preparation;
+    const base = prep.stage ? `${prep.state} (${prep.stage})` : prep.state;
+    const errDetail =
+      prep.state === "FAILED" && (prep.error_code || prep.error_message)
+        ? ` — ${[prep.error_code, prep.error_message].filter(Boolean).join(": ")}`
+        : "";
+    rows.push(["Infra preparation", `${base}${errDetail}`]);
+  }
+  rows.push(
     ["Elapsed / total", timing],
     ["Remaining", f.remaining_sec === null ? DASH : fmtDuration(f.remaining_sec)],
     ["Users (current / target)", usersTxt],
     ["Workers", workersTxt],
     ["Thresholds", f.threshold_verdict ?? DASH],
-  ];
+  );
+  return rows;
 }
 
 function warningsMd(warnings: Warning[]): string {
@@ -728,7 +785,8 @@ export function buildLiveMetrics(rawRun: unknown, input: Rec, now: number = Date
       message: `Time-series points could not be fetched (${series.error}). The snapshot below is still current.`,
     });
   }
-  if (since !== undefined && fresh.length === 0 && !c.isTerminal && series.error === null) {
+  const live = !c.isTerminal && c.status !== "Pending" && c.status !== "PreparingInfra";
+  if (since !== undefined && fresh.length === 0 && live && series.error === null) {
     warnings.push({
       code: "no_new_data",
       message: `No metrics points newer than ${new Date(since).toISOString()}. Normal if you poll faster than metrics are pushed; persistent silence means workers stopped reporting.`,

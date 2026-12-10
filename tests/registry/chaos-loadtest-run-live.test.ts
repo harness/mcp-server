@@ -491,4 +491,100 @@ describe("chaos_loadtest_run status / live_metrics via Registry", () => {
       ro.dispatchExecute(makeClient(mockRequest), "chaos_loadtest_run", "status", { org_id: "o", project_id: "p", run_id: "run-1" }),
     ).resolves.toBeTruthy();
   });
+
+  it("handles PreparingInfra in status and live_metrics, surfacing infraPreparation.state/stage", async () => {
+    const preparingRun = {
+      identity: "run-prep",
+      name: "managed-k6 #1",
+      loadTestIdentity: "lt-managed",
+      toolType: "K6",
+      status: "PreparingInfra",
+      managedInfra: true,
+      infraPreparation: {
+        state: "PROVISIONING",
+        stage: "DELEGATE_PENDING",
+        requestedAt: iso(-20),
+      },
+      targetUsers: 100,
+      durationSeconds: 300,
+      workerCount: 2,
+    };
+    const mockRequest = vi.fn().mockImplementation(async (opts: { path: string }) => {
+      if (opts.path.endsWith("/metrics/timeseries")) return series([]);
+      return preparingRun;
+    });
+    const client = makeClient(mockRequest);
+
+    const statusOut = (await registry.dispatchExecute(client, "chaos_loadtest_run", "status", {
+      org_id: "o", project_id: "p", run_id: "run-prep",
+    })) as any;
+    expect(statusOut.status).toBe("PreparingInfra");
+    expect(statusOut.phase).toBe("preparing_infra");
+    expect(statusOut.is_terminal).toBe(false);
+    expect(statusOut.managed_infra).toBe(true);
+    expect(statusOut.infra_preparation).toMatchObject({
+      state: "PROVISIONING",
+      stage: "DELEGATE_PENDING",
+    });
+    expect(statusOut.warnings.map((w: any) => w.code)).toEqual(["preparing_infra"]);
+    expect(statusOut.poll.stop_polling).toBe(false);
+    expect(statusOut.markdown).toContain("PreparingInfra");
+    expect(statusOut.markdown).toContain("PROVISIONING (DELEGATE_PENDING)");
+
+    const liveOut = (await registry.dispatchExecute(client, "chaos_loadtest_run", "live_metrics", {
+      org_id: "o", project_id: "p", run_id: "run-prep", since: iso(-10),
+    })) as any;
+    expect(liveOut.phase).toBe("preparing_infra");
+    expect(liveOut.data_available).toBe(false);
+    expect(liveOut.infra_preparation.stage).toBe("DELEGATE_PENDING");
+    expect(liveOut.warnings.map((w: any) => w.code)).toEqual(["preparing_infra"]);
+  });
+
+  it("surfaces failed infraPreparation alongside E2019 run_failed warning and falls back to infraPreparation errors", () => {
+    const failedPrep = buildRunStatus(
+      {
+        identity: "run-fail",
+        status: "Failed",
+        managedInfra: true,
+        errorCode: "E2019: MANAGED_INFRA_LIMIT_REACHED",
+        errorMessage: "account worker quota exceeded",
+        infraPreparation: {
+          state: "FAILED",
+          stage: "PROJECT_PENDING",
+          errorCode: "QUOTA_REACHED",
+          errorMessage: "account worker quota exceeded",
+        },
+        finishedAt: iso(-5),
+      },
+      NOW,
+    ) as any;
+    expect(failedPrep.is_terminal).toBe(true);
+    expect(failedPrep.infra_preparation).toMatchObject({
+      state: "FAILED",
+      stage: "PROJECT_PENDING",
+      error_code: "QUOTA_REACHED",
+    });
+    expect(failedPrep.warnings.map((w: any) => w.code)).toContain("run_failed");
+    expect(failedPrep.markdown).toContain("FAILED (PROJECT_PENDING) — QUOTA_REACHED: account worker quota exceeded");
+
+    const prepOnlyError = buildRunStatus(
+      {
+        identity: "run-prep-only-err",
+        status: "Failed",
+        managedInfra: true,
+        infraPreparation: {
+          state: "FAILED",
+          stage: "DELEGATE_PENDING",
+          errorCode: "E2018",
+          errorMessage: "managed delegate did not connect",
+        },
+        finishedAt: iso(-3),
+      },
+      NOW,
+    ) as any;
+    expect(prepOnlyError.warnings.find((w: any) => w.code === "run_failed")?.message).toContain(
+      "Run failed (E2018): managed delegate did not connect",
+    );
+    expect(prepOnlyError.markdown).toContain("FAILED (DELEGATE_PENDING) — E2018: managed delegate did not connect");
+  });
 });
