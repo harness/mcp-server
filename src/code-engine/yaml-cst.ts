@@ -132,6 +132,14 @@ function getFirstScalarStr(map: YAMLMap, keys: readonly string[]): string | unde
   return undefined;
 }
 
+function getWrappedItemMap(item: YAMLMap, keyField: string): { key: string; map: YAMLMap } | undefined {
+  if (item.items.length !== 1) return undefined;
+  const pair = item.items[0]!;
+  if (!isPair(pair) || !isScalar(pair.key) || !pair.value || !isMap(pair.value)) return undefined;
+  if (getScalarStr(pair.value, keyField) === undefined) return undefined;
+  return { key: String(pair.key.value), map: pair.value };
+}
+
 function resolveDottedChild(
   startMap: YAMLMap,
   dottedPath: string,
@@ -1208,14 +1216,20 @@ export function applyYamlPatches(params: {
       }
       const targetSeq = seqHit as YAMLSeq<YamlAstNode>;
 
-      const matchIndices: number[] = [];
+      const matches: Array<{ index: number; map: YAMLMap; wrapperKey?: string }> = [];
       targetSeq.items.forEach((el, idx) => {
-        if (isMap(el) && getScalarStr(el, op.key_field!) === op.key_value) {
-          matchIndices.push(idx);
+        if (!isMap(el)) return;
+        if (getScalarStr(el, op.key_field!) === op.key_value) {
+          matches.push({ index: idx, map: el });
+          return;
+        }
+        const wrapped = getWrappedItemMap(el, op.key_field!);
+        if (wrapped && getScalarStr(wrapped.map, op.key_field!) === op.key_value) {
+          matches.push({ index: idx, map: wrapped.map, wrapperKey: wrapped.key });
         }
       });
-      if (matchIndices.length > 1) {
-        throw new CodeEngineError("TARGET_AMBIGUOUS", `Sequence "${op.field}" has ${matchIndices.length} items with ${op.key_field}="${op.key_value}".`);
+      if (matches.length > 1) {
+        throw new CodeEngineError("TARGET_AMBIGUOUS", `Sequence "${op.field}" has ${matches.length} items with ${op.key_field}="${op.key_value}".`);
       }
 
       if (op.op === "upsert_item") {
@@ -1223,11 +1237,13 @@ export function applyYamlPatches(params: {
           throw new CodeEngineError("INVALID_PATCH_OPERATION", `Operation #${i + 1} (upsert_item) requires an object "value".`);
         }
         const nextVal = { ...(op.value as Record<string, unknown>), [op.key_field]: op.key_value };
-        if (matchIndices.length === 1) {
-          const idx = matchIndices[0]!;
-          const prevJson = (targetSeq.items[idx] as YAMLMap).toJSON();
+        if (matches.length === 1) {
+          const match = matches[0]!;
+          const prevJson = match.map.toJSON();
           if (JSON.stringify(prevJson) === JSON.stringify(nextVal)) continue;
-          targetSeq.items[idx] = doc.createNode(nextVal);
+          targetSeq.items[match.index] = doc.createNode(
+            match.wrapperKey ? { [match.wrapperKey]: nextVal } : nextVal,
+          );
           changes.push({
             target: targetNode.selector,
             field: `${op.field}[${op.key_field}=${op.key_value}]`,
@@ -1237,7 +1253,18 @@ export function applyYamlPatches(params: {
             source: "authored",
           });
         } else {
-          targetSeq.add(doc.createNode(nextVal));
+          const wrapperKeys = new Set<string>();
+          let hasUnwrappedKeyedItem = false;
+          for (const item of targetSeq.items) {
+            if (!isMap(item)) continue;
+            if (getScalarStr(item, op.key_field) !== undefined) hasUnwrappedKeyedItem = true;
+            const wrapped = getWrappedItemMap(item, op.key_field);
+            if (wrapped) wrapperKeys.add(wrapped.key);
+          }
+          const wrapperKey = !hasUnwrappedKeyedItem && wrapperKeys.size === 1
+            ? [...wrapperKeys][0]!
+            : undefined;
+          targetSeq.add(doc.createNode(wrapperKey ? { [wrapperKey]: nextVal } : nextVal));
           changes.push({
             target: targetNode.selector,
             field: `${op.field}[${op.key_field}=${op.key_value}]`,
@@ -1249,10 +1276,10 @@ export function applyYamlPatches(params: {
         }
         allowedDiffRoots.push(seqPath);
       } else {
-        if (matchIndices.length === 0) continue;
-        const idx = matchIndices[0]!;
-        const prevJson = (targetSeq.items[idx] as YAMLMap).toJSON();
-        targetSeq.items.splice(idx, 1);
+        if (matches.length === 0) continue;
+        const match = matches[0]!;
+        const prevJson = match.map.toJSON();
+        targetSeq.items.splice(match.index, 1);
         changes.push({
           target: targetNode.selector,
           field: `${op.field}[${op.key_field}=${op.key_value}]`,

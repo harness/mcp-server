@@ -6,6 +6,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import YAML from "yaml";
 import { clearIdempotencyStoreForTests } from "../../src/code-engine/index.js";
+import { inspectAntlr4Grammar, inspectRegoDocument, validateRegoSyntax } from "../../src/code-engine/dsl-text.js";
+import { applyJsonPatches } from "../../src/code-engine/json-tree.js";
+import { applyYamlPatches } from "../../src/code-engine/yaml-cst.js";
 import type { Config } from "../../src/config.js";
 import { createHarnessServer } from "../../src/index.js";
 
@@ -451,7 +454,7 @@ describe("Resource-as-Code (harness_get + harness_update)", () => {
     } finally {
       await session.close();
     }
-  });
+  }, 20_000); // Full v0 pipeline schema validation is CPU-heavy under parallel CI.
 
   it("enforces TARGET_AMBIGUOUS, DYNAMIC_VALUE_REPLACEMENT_REQUIRED, FIELD_OWNED_BY_TEMPLATE, MATRIX_INSTANCE_UNSUPPORTED, ALIAS_TARGET_UNSAFE, VALIDATION_FAILED, and REVISION_CONFLICT with zero writes", async () => {
     let activeYaml = COMPLEX_V0_PIPELINE_YAML;
@@ -821,5 +824,142 @@ describe("Resource-as-Code (harness_get + harness_update)", () => {
     } finally {
       await session.close();
     }
+  });
+});
+
+describe("Resource-as-Code codec regressions", () => {
+  it("rejects prototype-polluting JSON field and target paths", () => {
+    const pollutionKey = "resourceAsCodePolluted";
+    const attempts = [
+      () => applyJsonPatches({
+        doc: {},
+        codeSpec: { format: "json" },
+        revPrefix: "deadbeef",
+        operations: [{ op: "set", target: "root", field: `__proto__.${pollutionKey}`, value: true }],
+      }),
+      () => applyJsonPatches({
+        doc: {},
+        codeSpec: { format: "json" },
+        revPrefix: "deadbeef",
+        operations: [{ op: "set", target: "__proto__", field: pollutionKey, value: true }],
+      }),
+      () => applyJsonPatches({
+        doc: {},
+        codeSpec: { format: "json" },
+        revPrefix: "deadbeef",
+        operations: [{
+          op: "upsert_item",
+          target: "root",
+          field: `__proto__.${pollutionKey}`,
+          key_field: "identifier",
+          key_value: "bad",
+          value: { identifier: "bad" },
+        }],
+      }),
+    ];
+
+    for (const attempt of attempts) {
+      try {
+        expect(attempt).toThrow(/INVALID_PATCH_OPERATION/);
+        expect((Object.prototype as Record<string, unknown>)[pollutionKey]).toBeUndefined();
+      } finally {
+        delete (Object.prototype as Record<string, unknown>)[pollutionKey];
+      }
+    }
+  });
+
+  it("matches and preserves wrapped Harness v0 YAML sequence items", () => {
+    const source = `pipeline:
+  identifier: wrapped
+  stages:
+    - stage:
+        identifier: CI
+        name: Build
+        type: Custom
+`;
+    const codeSpec = {
+      format: "yaml",
+      treeGrammar: { rootWrapperKey: "pipeline", containers: [] },
+    } as const;
+
+    const updated = applyYamlPatches({
+      source,
+      codeSpec,
+      revPrefix: "deadbeef",
+      operations: [{
+        op: "upsert_item",
+        target: "root",
+        field: "stages",
+        key_field: "identifier",
+        key_value: "CI",
+        value: { identifier: "CI", name: "Updated Build", type: "Custom" },
+      }],
+    });
+    expect(YAML.parse(updated.patchedSource).pipeline.stages).toEqual([
+      { stage: { identifier: "CI", name: "Updated Build", type: "Custom" } },
+    ]);
+
+    const appended = applyYamlPatches({
+      source,
+      codeSpec,
+      revPrefix: "deadbeef",
+      operations: [{
+        op: "upsert_item",
+        target: "root",
+        field: "stages",
+        key_field: "identifier",
+        key_value: "Deploy",
+        value: { identifier: "Deploy", name: "Deploy", type: "Custom" },
+      }],
+    });
+    expect(YAML.parse(appended.patchedSource).pipeline.stages[1]).toEqual({
+      stage: { identifier: "Deploy", name: "Deploy", type: "Custom" },
+    });
+
+    const removed = applyYamlPatches({
+      source,
+      codeSpec,
+      revPrefix: "deadbeef",
+      operations: [{
+        op: "remove_item",
+        target: "root",
+        field: "stages",
+        key_field: "identifier",
+        key_value: "CI",
+      }],
+    });
+    expect(YAML.parse(removed.patchedSource).pipeline.stages).toEqual([]);
+  });
+
+  it("ignores delimiters inside Rego raw strings", () => {
+    const source = "package authz\n\nallow {\n  msg := `}`\n}\n\ndeny {\n  false\n}\n";
+    expect(validateRegoSyntax(source)).toEqual([]);
+
+    const inspected = inspectRegoDocument({
+      source,
+      revPrefix: "deadbeef",
+      view: "select",
+      select: "rule:allow",
+    });
+    expect(inspected.nodes).toHaveLength(1);
+    expect(inspected.nodes[0]!.block?.source).toBe("allow {\n  msg := `}`\n}");
+  });
+
+  it("does not treat comment markers inside ANTLR literals as comments", () => {
+    const source = "grammar HQL;\n\nquery: url EOF;\n\nurl: 'http://' IDENTIFIER;\n\nIDENTIFIER: [a-z]+;\n";
+    const outline = inspectAntlr4Grammar({
+      source,
+      revPrefix: "deadbeef",
+      view: "outline",
+    });
+    expect(outline.nodes[0]!.fields?.parser_rule_count.value).toBe(2);
+
+    const selected = inspectAntlr4Grammar({
+      source,
+      revPrefix: "deadbeef",
+      view: "select",
+      select: "rule:url",
+    });
+    expect(selected.nodes[0]!.block?.source).toBe("url: 'http://' IDENTIFIER;");
   });
 });

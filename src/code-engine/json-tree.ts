@@ -35,6 +35,22 @@ const JSON_SUPPORTED_OPS: readonly PatchOpName[] = [
 ];
 
 const COMMON_KEY_FIELDS = ["identifier", "id", "uuid", "name", "key", "tileId", "ruleId"] as const;
+const UNSAFE_PATH_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
+
+function assertSafePathSegment(segment: string, path: string): void {
+  if (UNSAFE_PATH_SEGMENTS.has(segment)) {
+    throw new CodeEngineError(
+      "INVALID_PATCH_OPERATION",
+      `Path "${path}" contains unsafe segment "${segment}".`,
+    );
+  }
+}
+
+function safePathParts(path: string): string[] {
+  const parts = path.split(".").filter(Boolean);
+  for (const part of parts) assertSafePathSegment(part, path);
+  return parts;
+}
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
@@ -260,6 +276,8 @@ function resolveJsonTarget(
         ok = false;
         break;
       }
+      assertSafePathSegment(m[1]!, raw);
+      if (m[2]) assertSafePathSegment(m[2], raw);
       cur = cur[m[1]!];
       curPath.push(m[1]!);
       if (m[2] && m[3] !== undefined) {
@@ -335,7 +353,7 @@ export function applyJsonPatches(params: {
       if (!op.field) {
         throw new CodeEngineError("INVALID_PATCH_OPERATION", `Operation #${i + 1} (${op.op}) requires "field".`);
       }
-      const parts = op.field.split(".").filter(Boolean);
+      const parts = safePathParts(op.field);
       const fullPath = [...targetNode.rootPath, ...parts];
       const canonical = fullPath.map(String).join(".");
       if (touched.has(canonical)) {
@@ -410,7 +428,8 @@ export function applyJsonPatches(params: {
           `Operation #${i + 1} (${op.op}) requires "field", "key_field", and "key_value".`,
         );
       }
-      const parts = op.field.split(".").filter(Boolean);
+      assertSafePathSegment(op.key_field, op.field);
+      const parts = safePathParts(op.field);
       const arrPath = [...targetNode.rootPath, ...parts];
       const lockKey = `${arrPath.join(".")}[${op.key_field}=${op.key_value}]`;
       if (touched.has(lockKey)) {

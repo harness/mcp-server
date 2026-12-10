@@ -55,6 +55,7 @@ function parseRegoBlocks(source: string): RegoBlock[] {
 
   const blocks: RegoBlock[] = [];
   const nameCounts = new Map<string, number>();
+  const stringState: RegoStringState = {};
 
   let i = 0;
   while (i < lines.length) {
@@ -110,10 +111,10 @@ function parseRegoBlocks(source: string): RegoBlock[] {
       const isDefault = Boolean(m[1]);
       const baseName = (m[2] ?? m[3])!;
       const start = i;
-      let braceDepth = countBracesOutsideStrings(lines[i]!);
+      let braceDepth = countBracesOutsideStrings(lines[i]!, stringState);
       while (braceDepth > 0 && i + 1 < lines.length) {
         i++;
-        braceDepth += countBracesOutsideStrings(lines[i]!);
+        braceDepth += countBracesOutsideStrings(lines[i]!, stringState);
       }
       const count = (nameCounts.get(baseName) ?? 0) + 1;
       nameCounts.set(baseName, count);
@@ -143,17 +144,27 @@ function parseRegoBlocks(source: string): RegoBlock[] {
   return blocks;
 }
 
-function countBracesOutsideStrings(line: string): number {
+interface RegoStringState {
+  delimiter?: '"' | '`';
+}
+
+function countBracesOutsideStrings(line: string, state: RegoStringState = {}): number {
   let depth = 0;
-  let inStr = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
-    if (ch === "#" && !inStr) break;
-    if (ch === '"' && line[i - 1] !== "\\") {
-      inStr = !inStr;
+    if (state.delimiter) {
+      if (state.delimiter === '"' && ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === state.delimiter) state.delimiter = undefined;
       continue;
     }
-    if (inStr) continue;
+    if (ch === "#") break;
+    if (ch === '"' || ch === "`") {
+      state.delimiter = ch;
+      continue;
+    }
     if (ch === "{" || ch === "[" || ch === "(") depth++;
     else if (ch === "}" || ch === "]" || ch === ")") depth--;
   }
@@ -171,9 +182,10 @@ export function validateRegoSyntax(source: string): CodeDiagnostic[] {
     });
   }
   const lines = source.split("\n");
+  const stringState: RegoStringState = {};
   let depth = 0;
   for (let idx = 0; idx < lines.length; idx++) {
-    depth += countBracesOutsideStrings(lines[idx]!);
+    depth += countBracesOutsideStrings(lines[idx]!, stringState);
     if (depth < 0) {
       diagnostics.push({
         code: "VALIDATION_FAILED",
@@ -409,10 +421,10 @@ function parseAntlr4Grammar(source: string): { grammarName?: string; rules: Antl
   // Mask comments, @header/@members action blocks, and single-quoted literals while preserving
   // exact byte offsets and newlines so `;` inside comments/literals/headers never splits a rule.
   const scanSafe = source
+    .replace(/'(?:\\.|[^'\\\n])*'/g, blankPreservingNewlines)
     .replace(/\/\*[\s\S]*?\*\//g, blankPreservingNewlines)
     .replace(/\/\/[^\n]*/g, blankPreservingNewlines)
-    .replace(/@[A-Za-z_][A-Za-z0-9_]*\s*\{[\s\S]*?\}/g, blankPreservingNewlines)
-    .replace(/'(?:\\.|[^'\\\n])*'/g, blankPreservingNewlines);
+    .replace(/@[A-Za-z_][A-Za-z0-9_]*\s*\{[\s\S]*?\}/g, blankPreservingNewlines);
 
   const rules: AntlrRule[] = [];
   const ruleRe = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]*?)\s*;/gm;
