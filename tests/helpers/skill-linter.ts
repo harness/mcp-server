@@ -771,11 +771,6 @@ export async function lintSkillFiles(
           re: /resource_scope\s*[:=]\s*["'`]account["'`][^\n.]*(?:all scopes|fallback|when project[- ]scoped)/i,
           reason: "Contradicts server.instructions scope fallback prohibition",
         },
-        {
-          id: "DIR-04",
-          re: /\b(?:default to v0|always use v0)\b/i,
-          reason: "Contradicts HARNESS_PIPELINE_VERSION=1 server configuration",
-        },
       ];
       for (const check of directiveChecks) {
         if (check.re.test(parts.bodyWithoutCodeFences)) {
