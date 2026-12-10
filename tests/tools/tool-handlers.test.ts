@@ -4793,6 +4793,20 @@ describe("approval prompt notes (confirmNote)", () => {
       .toBe('Delete pipeline "my-pipe"?\n\nThis is destructive and cannot be undone.');
   });
 
+  it("delete scope honors explicit account and org scopes over configured defaults", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "environments" }));
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "environment", resource_id: "env-1", resource_scope: "account", params: { environment_id: "env-1" },
+    })).toBe('Delete environment "env-1" in account scope, environment "env-1"?\n\nThis is destructive and cannot be undone.');
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "environment", resource_id: "env-1", resource_scope: "org", params: { environment_id: "env-1" },
+    })).toBe('Delete environment "env-1" in org "default", environment "env-1"?\n\nThis is destructive and cannot be undone.');
+    const fmeRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    expect(await promptFor(fmeRegistry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", params: { environment_id: "env-1" },
+    })).toBe('Delete fme_sdk_api_key "checkout" in environment "env-1"?\n\nThis is destructive and cannot be undone.');
+  });
+
   it("Artifact Registry maintenance actions name what they rebuild or copy", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "registries,+registries-v3" }));
     expect(await promptFor(registry, "harness_execute", {

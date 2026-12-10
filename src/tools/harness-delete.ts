@@ -14,6 +14,24 @@ import { fieldCopy } from "./field-copy.js";
 import { deleteOutputSchema, compactOutputSchema } from "./output-schemas.js";
 import { canonicalizeResourceTypes } from "../utils/canonical-resource-type.js";
 
+function deleteScopeSuffix(input: Record<string, unknown>, config: Config, scopeOptional: boolean): string {
+  const environment = asString(input.environment_id);
+  if (!environment) return "";
+  const requestedScope = asString(input.resource_scope);
+  if (requestedScope === "account") {
+    return ` in account scope, environment ${JSON.stringify(environment)}`;
+  }
+  const parts = [`environment ${JSON.stringify(environment)}`];
+  const useConfigDefaults = !scopeOptional || requestedScope !== undefined;
+  const project = requestedScope === "org"
+    ? undefined
+    : asString(input.project_id) ?? (useConfigDefaults ? config.HARNESS_PROJECT : undefined);
+  const org = asString(input.org_id) ?? (useConfigDefaults ? config.HARNESS_ORG : undefined);
+  if (project) parts.unshift(`project ${JSON.stringify(project)}`);
+  if (org) parts.unshift(`org ${JSON.stringify(org)}`);
+  return ` in ${parts.join(", ")}`;
+}
+
 export function registerDeleteTool(server: McpServer, registry: Registry, client: HarnessClient, config: Config): void {
   const deletableTypes = registry.getTypesForOperation("delete");
 
@@ -98,7 +116,7 @@ export function registerDeleteTool(server: McpServer, registry: Registry, client
         const risk = def.operations.delete!.operationPolicy.risk;
         // Same layout as create/update/execute: the note is the line under the title. It replaces the
         // generic warning because it already says what the delete does (e.g. archives, not erases).
-        const deleteTitle = `Delete ${args.resource_type} "${resolvedResourceId}"?`;
+        const deleteTitle = `Delete ${args.resource_type} "${resolvedResourceId}"${deleteScopeSuffix(input, config, def.scopeOptional === true)}?`;
         const elicit = await confirmViaElicitation({
           server,
           ctx,
