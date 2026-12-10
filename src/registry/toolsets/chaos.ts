@@ -1,7 +1,7 @@
 import { encodePathSegment } from "../../utils/path.js";
 import { randomUUID } from "node:crypto";
 import YAML from "yaml";
-import type { ToolsetDefinition, ParamsSchema, EndpointSpec, BodySchema, BodyFieldSpec } from "../types.js";
+import type { ToolsetDefinition, ParamsSchema, EndpointSpec, BodySchema, BodyFieldSpec, PreflightContext } from "../types.js";
 import {
   passthrough,
   ngExtract,
@@ -1635,34 +1635,116 @@ function parseOptionalManagedInfra(b: Record<string, unknown>): boolean | undefi
   return raw;
 }
 
-function hasNonEmptyServiceReferences(value: unknown): boolean {
-  if (value == null) return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === "string") return value.trim() !== "";
-  return true;
+interface ParsedLoadtestStringField {
+  provided: boolean;
+  value: string | undefined;
+}
+
+function parseOptionalLoadtestStringField(
+  b: Record<string, unknown>,
+  snakeKey: string,
+  camelKey: string,
+): ParsedLoadtestStringField {
+  const hasSnake = b[snakeKey] !== undefined;
+  const hasCamel = b[camelKey] !== undefined;
+  if (hasSnake && hasCamel && b[snakeKey] !== b[camelKey]) {
+    throw new Error(`Conflicting '${snakeKey}' and '${camelKey}' values.`);
+  }
+  if (!hasSnake && !hasCamel) {
+    return { provided: false, value: undefined };
+  }
+  const raw = hasSnake ? b[snakeKey] : b[camelKey];
+  if (raw === null) {
+    return { provided: false, value: undefined };
+  }
+  if (typeof raw !== "string") {
+    throw new Error(`'${snakeKey}' must be a string.`);
+  }
+  const trimmed = raw.trim();
+  return { provided: true, value: trimmed === "" ? undefined : trimmed };
 }
 
 function assertManagedInfraInputs(args: {
-  rawTargetType: string | undefined;
-  environmentIdentifier: string | undefined;
-  infraIdentifier: string | undefined;
+  targetTypeField: ParsedLoadtestStringField;
+  envField: ParsedLoadtestStringField;
+  infraField: ParsedLoadtestStringField;
   rawServiceRefs: unknown;
 }): void {
-  if (args.rawTargetType !== undefined && args.rawTargetType !== "kubernetes") {
+  if (args.targetTypeField.provided && args.targetTypeField.value !== "kubernetes") {
     throw new Error(
       "managed_infra=true requires target_type='kubernetes' (Harness-managed infrastructure is Kubernetes-only).",
     );
   }
-  if (args.environmentIdentifier !== undefined || args.infraIdentifier !== undefined) {
+  if (args.envField.provided || args.infraField.provided) {
     throw new Error(
       "environment_id and infra_id must be omitted when managed_infra is true (Harness provides the infrastructure).",
     );
   }
-  if (hasNonEmptyServiceReferences(args.rawServiceRefs)) {
+  if (args.rawServiceRefs != null) {
     throw new Error(
       "service_references cannot be set when managed_infra is true (Harness-managed load tests do not link chaos_service references).",
     );
   }
+}
+
+const PREFETCHED_MANAGED_SWITCH = "_prefetched_loadtest_managed_switch";
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sanitizePromptToken(value: unknown, maxLen = 64): string {
+  const oneLine = String(value).replace(/[\r\n\t]+/g, " ").trim();
+  return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen)}…` : oneLine;
+}
+
+async function prefetchLoadtestManagedSwitch(ctx: PreflightContext): Promise<void> {
+  delete ctx.input[PREFETCHED_MANAGED_SWITCH];
+  const b = coerceBody(ctx.input);
+  if (!isPlainObject(b) || (b.managed_infra !== true && b.managedInfra !== true)) return;
+  const rawId = ctx.input.loadtest_id ?? ctx.input.resource_id;
+  if (typeof rawId !== "string" || rawId.trim() === "") return;
+  const getInput: Record<string, unknown> = { loadtest_id: rawId.trim() };
+  if (ctx.input.org_id !== undefined) getInput.org_id = ctx.input.org_id;
+  if (ctx.input.project_id !== undefined) getInput.project_id = ctx.input.project_id;
+  const existing = await ctx.registry.dispatch(ctx.client, "chaos_loadtest", "get", getInput, ctx.signal);
+  if (!isPlainObject(existing)) return;
+  const cleared: string[] = [];
+  if (typeof existing.environmentIdentifier === "string" && existing.environmentIdentifier.trim() !== "") {
+    cleared.push(`environment_id=${sanitizePromptToken(existing.environmentIdentifier)}`);
+  }
+  if (typeof existing.infraIdentifier === "string" && existing.infraIdentifier.trim() !== "") {
+    cleared.push(`infra_id=${sanitizePromptToken(existing.infraIdentifier)}`);
+  }
+  if (Array.isArray(existing.serviceReferences) && existing.serviceReferences.length > 0) {
+    const shown = existing.serviceReferences.slice(0, 5).map((s) => sanitizePromptToken(s));
+    const more = existing.serviceReferences.length > 5 ? ` (+${existing.serviceReferences.length - 5} more)` : "";
+    cleared.push(`service_references=[${shown.join(", ")}]${more}`);
+  }
+  if (typeof existing.targetType === "string" && existing.targetType.trim() !== "" && existing.targetType !== "kubernetes") {
+    cleared.push(`target_type=${sanitizePromptToken(existing.targetType)} -> kubernetes`);
+  }
+  ctx.input[PREFETCHED_MANAGED_SWITCH] = {
+    alreadyManaged: existing.managedInfra === true,
+    cleared,
+  };
+}
+
+function buildLoadtestUpdateConfirmNote(input: Record<string, unknown>): string | undefined {
+  const b = coerceBody(input);
+  if (!isPlainObject(b) || (b.managed_infra !== true && b.managedInfra !== true)) return undefined;
+  const prefetched = input[PREFETCHED_MANAGED_SWITCH];
+  if (isPlainObject(prefetched)) {
+    const cleared = Array.isArray(prefetched.cleared) ? (prefetched.cleared as string[]) : [];
+    if (cleared.length > 0) {
+      return `Switches to Harness-managed Kubernetes infrastructure and clears stored ${cleared.join(", ")}.`;
+    }
+    if (prefetched.alreadyManaged === true) {
+      return "Keeps Harness-managed Kubernetes infrastructure (target_type='kubernetes').";
+    }
+    return "Switches to Harness-managed Kubernetes infrastructure (target_type='kubernetes'; no stored environment/infra/service references to clear).";
+  }
+  return "Switches to Harness-managed Kubernetes infrastructure (target_type='kubernetes') and clears any stored environment_id, infra_id, and service_references.";
 }
 
 /**
@@ -3336,17 +3418,20 @@ export const chaosToolset: ToolsetDefinition = {
             }
 
             const managedInfra = parseOptionalManagedInfra(b);
-            const rawTargetType = optionalText(b.target_type ?? b.targetType);
-            const environmentIdentifier = optionalText(b.environment_id ?? b.environmentIdentifier);
-            const infraIdentifier = optionalText(b.infra_id ?? b.infraIdentifier);
+            const targetTypeField = parseOptionalLoadtestStringField(b, "target_type", "targetType");
+            const envField = parseOptionalLoadtestStringField(b, "environment_id", "environmentIdentifier");
+            const infraField = parseOptionalLoadtestStringField(b, "infra_id", "infraIdentifier");
             const rawServiceRefs = b.service_references ?? b.serviceReferences;
 
             if (managedInfra === true) {
-              assertManagedInfraInputs({ rawTargetType, environmentIdentifier, infraIdentifier, rawServiceRefs });
+              assertManagedInfraInputs({ targetTypeField, envField, infraField, rawServiceRefs });
             } else {
+              if (targetTypeField.provided && !targetTypeField.value) {
+                throw new Error("'target_type' cannot be empty.");
+              }
               const missing = [
-                !environmentIdentifier ? "environment_id" : "",
-                !infraIdentifier ? "infra_id" : "",
+                !envField.value ? "environment_id" : "",
+                !infraField.value ? "infra_id" : "",
               ].filter(Boolean);
               if (missing.length > 0) {
                 throw new Error(
@@ -3355,7 +3440,9 @@ export const chaosToolset: ToolsetDefinition = {
               }
             }
 
-            const targetType = managedInfra === true ? "kubernetes" : (rawTargetType ?? "machine-chaos-linux");
+            const environmentIdentifier = envField.value;
+            const infraIdentifier = infraField.value;
+            const targetType = managedInfra === true ? "kubernetes" : (targetTypeField.value ?? "machine-chaos-linux");
             if ((toolType === "K6" || toolType === "JMeter") && targetType !== "kubernetes") {
               throw new Error(`${toolType} load tests require target_type='kubernetes'.`);
             }
@@ -3491,29 +3578,40 @@ export const chaosToolset: ToolsetDefinition = {
         update: {
           method: "PUT",
           path: `${CHAOS_LOADTEST}/v1/load-tests/{loadtestId}`,
-          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           pathParams: { loadtest_id: "loadtestId" },
           skipScopeBodyInjection: true,
+          confirmPrefetch: prefetchLoadtestManagedSwitch,
+          confirmNote: buildLoadtestUpdateConfirmNote,
           bodyBuilder: (input) => {
             const b = coerceBody(input);
             rejectLegacyLoadtestFields(b);
             const body: Record<string, unknown> = {};
             const managedInfra = parseOptionalManagedInfra(b);
-            const rawTargetType = optionalText(b.target_type ?? b.targetType);
-            const environmentIdentifier = optionalText(b.environment_id ?? b.environmentIdentifier);
-            const infraIdentifier = optionalText(b.infra_id ?? b.infraIdentifier);
+            const targetTypeField = parseOptionalLoadtestStringField(b, "target_type", "targetType");
+            const envField = parseOptionalLoadtestStringField(b, "environment_id", "environmentIdentifier");
+            const infraField = parseOptionalLoadtestStringField(b, "infra_id", "infraIdentifier");
             const rawServiceRefs = b.service_references ?? b.serviceReferences;
 
             if (managedInfra === true) {
-              assertManagedInfraInputs({ rawTargetType, environmentIdentifier, infraIdentifier, rawServiceRefs });
+              assertManagedInfraInputs({ targetTypeField, envField, infraField, rawServiceRefs });
               body.managedInfra = true;
               body.targetType = "kubernetes";
             } else {
+              if (envField.provided && !envField.value) {
+                throw new Error("'environment_id' cannot be empty.");
+              }
+              if (infraField.provided && !infraField.value) {
+                throw new Error("'infra_id' cannot be empty.");
+              }
+              if (targetTypeField.provided && !targetTypeField.value) {
+                throw new Error("'target_type' cannot be empty.");
+              }
               if (managedInfra === false) body.managedInfra = false;
               if (rawServiceRefs != null) body.serviceReferences = rawServiceRefs;
-              if (environmentIdentifier != null) body.environmentIdentifier = environmentIdentifier;
-              if (infraIdentifier != null) body.infraIdentifier = infraIdentifier;
-              if (rawTargetType != null) body.targetType = rawTargetType;
+              if (envField.value != null) body.environmentIdentifier = envField.value;
+              if (infraField.value != null) body.infraIdentifier = infraField.value;
+              if (targetTypeField.value != null) body.targetType = targetTypeField.value;
             }
 
             if (b.name != null) body.name = b.name;

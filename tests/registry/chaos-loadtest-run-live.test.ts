@@ -532,7 +532,7 @@ describe("chaos_loadtest_run status / live_metrics via Registry", () => {
     expect(statusOut.markdown).toContain("PROVISIONING (DELEGATE_PENDING)");
 
     const liveOut = (await registry.dispatchExecute(client, "chaos_loadtest_run", "live_metrics", {
-      org_id: "o", project_id: "p", run_id: "run-prep",
+      org_id: "o", project_id: "p", run_id: "run-prep", since: iso(-10),
     })) as any;
     expect(liveOut.phase).toBe("preparing_infra");
     expect(liveOut.data_available).toBe(false);
@@ -540,7 +540,7 @@ describe("chaos_loadtest_run status / live_metrics via Registry", () => {
     expect(liveOut.warnings.map((w: any) => w.code)).toEqual(["preparing_infra"]);
   });
 
-  it("surfaces failed infraPreparation alongside E2019 run_failed warning", () => {
+  it("surfaces failed infraPreparation alongside E2019 run_failed warning and falls back to infraPreparation errors", () => {
     const failedPrep = buildRunStatus(
       {
         identity: "run-fail",
@@ -565,6 +565,26 @@ describe("chaos_loadtest_run status / live_metrics via Registry", () => {
       error_code: "QUOTA_REACHED",
     });
     expect(failedPrep.warnings.map((w: any) => w.code)).toContain("run_failed");
-    expect(failedPrep.markdown).toContain("FAILED (PROJECT_PENDING)");
+    expect(failedPrep.markdown).toContain("FAILED (PROJECT_PENDING) — QUOTA_REACHED: account worker quota exceeded");
+
+    const prepOnlyError = buildRunStatus(
+      {
+        identity: "run-prep-only-err",
+        status: "Failed",
+        managedInfra: true,
+        infraPreparation: {
+          state: "FAILED",
+          stage: "DELEGATE_PENDING",
+          errorCode: "E2018",
+          errorMessage: "managed delegate did not connect",
+        },
+        finishedAt: iso(-3),
+      },
+      NOW,
+    ) as any;
+    expect(prepOnlyError.warnings.find((w: any) => w.code === "run_failed")?.message).toContain(
+      "Run failed (E2018): managed delegate did not connect",
+    );
+    expect(prepOnlyError.markdown).toContain("FAILED (DELEGATE_PENDING) — E2018: managed delegate did not connect");
   });
 });

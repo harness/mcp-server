@@ -385,8 +385,8 @@ function runWarnings(c: RunContext): Warning[] {
     });
   }
   if (c.status === "Failed") {
-    const code = str(c.run.errorCode);
-    const msg = str(c.run.errorMessage);
+    const code = str(c.run.errorCode) ?? c.infraPreparation?.error_code ?? null;
+    const msg = str(c.run.errorMessage) ?? c.infraPreparation?.error_message ?? null;
     out.push({ code: "run_failed", message: `Run failed${code ? ` (${code})` : ""}${msg ? `: ${msg}` : "."}` });
   }
   if (c.phase === "ramping_up" && c.hasMetrics) {
@@ -551,7 +551,12 @@ function statusRows(f: ReturnType<typeof statusFields>): string[][] {
   ];
   if (f.infra_preparation && (f.phase === "preparing_infra" || f.infra_preparation.state === "FAILED")) {
     const prep = f.infra_preparation;
-    rows.push(["Infra preparation", prep.stage ? `${prep.state} (${prep.stage})` : prep.state]);
+    const base = prep.stage ? `${prep.state} (${prep.stage})` : prep.state;
+    const errDetail =
+      prep.state === "FAILED" && (prep.error_code || prep.error_message)
+        ? ` — ${[prep.error_code, prep.error_message].filter(Boolean).join(": ")}`
+        : "";
+    rows.push(["Infra preparation", `${base}${errDetail}`]);
   }
   rows.push(
     ["Elapsed / total", timing],
@@ -780,7 +785,8 @@ export function buildLiveMetrics(rawRun: unknown, input: Rec, now: number = Date
       message: `Time-series points could not be fetched (${series.error}). The snapshot below is still current.`,
     });
   }
-  if (since !== undefined && fresh.length === 0 && !c.isTerminal && series.error === null) {
+  const live = !c.isTerminal && c.status !== "Pending" && c.status !== "PreparingInfra";
+  if (since !== undefined && fresh.length === 0 && live && series.error === null) {
     warnings.push({
       code: "no_new_data",
       message: `No metrics points newer than ${new Date(since).toISOString()}. Normal if you poll faster than metrics are pushed; persistent silence means workers stopped reporting.`,
