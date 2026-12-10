@@ -36,13 +36,14 @@ export function registerFeatureFlagRolloutPrompt(server: McpServer): void {
 Steps:
 1. **Get flag details**: Call harness_get with resource_type="fme_feature_flag", feature_flag_name="${featureFlagName}", ${scopeArgs} to see the current flag state
 2. **List environments**: Call harness_list with resource_type="fme_environment", ${scopeArgs} to see available environments
-3. **Get flag definition per environment**: For each environment, call harness_get with resource_type="fme_feature_flag_definition", feature_flag_name="${featureFlagName}", ${scopeArgs}, environment_id=<env_id> to see treatments and rules
+3. **Get flag definition per environment**: For each environment, call harness_get with resource_type="fme_feature_flag_definition", feature_flag_name="${featureFlagName}", ${scopeArgs}, environment_id=<env_id> to see treatments, rules and prerequisites (parent flags that must serve an accepted treatment first)
 4. **Check rollout statuses**: Call harness_list with resource_type="fme_rollout_status", ${scopeArgs} for rollout status context
 5. **Propose rollout plan**: Recommend a progressive rollout strategy:
    - Phase 1: Restore flag in dev/test environments
    - Phase 2: Restore in staging, verify treatments
    - Phase 3: Restore in production
    - Phase 4: Full production rollout
+   - If the flag has prerequisites, make sure each parent serves an accepted treatment in that environment before this phase; on supported SDKs this flag otherwise serves its default treatment (older SDKs without prerequisite support evaluate targeting directly)
 6. **Safety gates**: Identify metrics or health checks between each phase
 7. **Rollback plan**: Use kill action to immediately turn off the flag if issues arise
 

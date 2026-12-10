@@ -45,15 +45,17 @@ function nonEmptyString(value: unknown): string | undefined {
 }
 
 /**
- * FME API 422 responses are RFC 7807 `application/problem+json`:
+ * FME API 400 and 422 responses are RFC 7807 `application/problem+json`:
  * `{ title, detail, errors: [{ title, detail }] }` with no `message` field.
- * For governance failures, `errors[]` holds the policy name and deny message.
+ * For governance failures, `errors[]` holds the policy name and deny message. For 400s
+ * (e.g. request body validation) it holds per-field detail such as an invalid or
+ * unknown reference.
  * `body.message` is intentionally not read: the client already vets it (HTML/JS junk
  * check) and only uses this parser's message when it has no usable one.
  */
 export const fmeUnprocessableEntityParser: ErrorParser = {
   name: "fme-422",
-  match: ({ path, status }) => path.startsWith("/fme/") && status === 422,
+  match: ({ path, status }) => path.startsWith("/fme/") && (status === 400 || status === 422),
   parse(body) {
     const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
     const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
@@ -66,7 +68,12 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
       } else if (isRecord(entry)) {
         const title = nonEmptyString(entry.title);
         const text = nonEmptyString(entry.detail) ?? nonEmptyString(entry.message);
-        const line = title && text && title !== text ? `${title}: ${text}` : title ?? text;
+        const desc = title && text && title !== text ? `${title}: ${text}` : title ?? text;
+        const field = nonEmptyString(entry.field);
+        const line =
+          field && desc && !desc.toLowerCase().startsWith(field.toLowerCase())
+            ? `${field}: ${desc}`
+            : desc ?? field;
         if (line) lines.push(line);
       }
     }
