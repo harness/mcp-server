@@ -324,7 +324,7 @@ const fmeSdkApiKeyCreateSchema: BodySchema = {
   description: "Create a server-side or client-side SDK API key in one environment. environment_id is required outside the body. The generated key is returned only by this create operation.",
   fields: [
     { name: "name", type: "string", required: true, description: "Non-blank key name. Path-unsafe names are rejected." },
-    { name: "type", type: "string", required: true, description: "Required. server_side or client_side." },
+    { name: "type", type: "string", required: true, description: "Required. SERVER_SIDE or CLIENT_SIDE." },
     { name: "title", type: "string", required: false, description: "Optional short title for the change" },
     { name: "comment", type: "string", required: false, description: "Optional comment explaining the change" },
   ],
@@ -1623,6 +1623,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
       product: "fme",
       listFilterFields: [
         { name: "environment_id", description: "Filter to one environment. Required for create and delete." },
+        { name: "type", description: "Optional key-type filter: SERVER_SIDE | CLIENT_SIDE. Omit to return both.", enum: ["SERVER_SIDE", "CLIENT_SIDE"] },
         { name: "offset", description: "Pagination offset (default 0). If omitted, harness_list page maps to page × limit.", type: "number" },
         { name: "limit", description: "Page size (default 20, max 100)", type: "number" },
       ],
@@ -1633,9 +1634,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
           routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "list", { collection: true, environmentRequired: false }),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           inputNormalizer: applyFmeSdkApiKeyListPaging,
-          queryParams: { environment_id: "environment_id", offset: "offset", size: "limit", limit: "limit" },
+          queryParams: { environment_id: "environment_id", type: "type", offset: "offset", size: "limit", limit: "limit" },
           responseExtractor: fmeV4PaginatedListExtract,
-          description: "List server-side and client-side SDK API keys with non-sensitive metadata. Optional environment_id, offset, and limit.",
+          description: "List server-side and client-side SDK API keys with non-sensitive metadata. Optional environment_id, type, offset, and limit.",
         },
         create: {
           method: "POST",
@@ -1655,7 +1656,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: fmeV4EntityExtract,
           bodySchema: fmeSdkApiKeyCreateSchema,
-          description: "Create an SDK API key in environment_id. Body requires name and type (server_side or client_side). Returns the generated credential only once.",
+          description: "Create an SDK API key in environment_id. Body requires name and type (SERVER_SIDE or CLIENT_SIDE). Returns the generated credential only once.",
         },
         delete: {
           method: "DELETE",

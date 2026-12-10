@@ -72,11 +72,15 @@ describe("fme_sdk_api_key", () => {
     registry = new Registry(makeConfig());
   });
 
-  it("lists both key types with native scope and optional environment filter", async () => {
+  it("lists both key types with native scope and optional environment and type filters", async () => {
     const mockRequest = vi.fn().mockResolvedValue({ data: [], totalCount: 0 });
     const client = makeClient(mockRequest);
 
-    await registry.dispatch(client, "fme_sdk_api_key", "list", { ...nativeScope, environment_id: environmentId });
+    await registry.dispatch(client, "fme_sdk_api_key", "list", {
+      ...nativeScope,
+      environment_id: environmentId,
+      type: "CLIENT_SIDE",
+    });
 
     const request = firstRequest(mockRequest);
     expect(request.method).toBe("GET");
@@ -86,6 +90,7 @@ describe("fme_sdk_api_key", () => {
       organization_identifier: "o1",
       project_identifier: "p1",
       environment_id: environmentId,
+      type: "CLIENT_SIDE",
     });
   });
 
@@ -104,7 +109,7 @@ describe("fme_sdk_api_key", () => {
     const mockRequest = vi.fn().mockResolvedValue({
       entity: {
         name: "checkout",
-        type: "client_side",
+        type: "CLIENT_SIDE",
         environmentId,
         createdAt: "2026-01-01T00:00:00Z",
         key: "created-key-value",
@@ -116,21 +121,21 @@ describe("fme_sdk_api_key", () => {
     const result = await registry.dispatch(client, "fme_sdk_api_key", "create", {
       ...nativeScope,
       environment_id: environmentId,
-      body: { name: "checkout", type: "client_side", title: "Provision", comment: "Automation", extra: "ignored" },
+      body: { name: "checkout", type: "CLIENT_SIDE", title: "Provision", comment: "Automation", extra: "ignored" },
     });
 
     const request = firstRequest(mockRequest);
     expect(request.method).toBe("POST");
     expect(request.path).toBe("/fme/api/v4/sdk-api-keys");
     expect(request.params).toMatchObject({ environment_id: environmentId });
-    expect(request.body).toEqual({ name: "checkout", type: "client_side", title: "Provision", comment: "Automation" });
-    expect(result).toMatchObject({ name: "checkout", type: "client_side", key: "created-key-value" });
+    expect(request.body).toEqual({ name: "checkout", type: "CLIENT_SIDE", title: "Provision", comment: "Automation" });
+    expect(result).toMatchObject({ name: "checkout", type: "CLIENT_SIDE", key: "created-key-value" });
   });
 
   it("create requires environment_id", async () => {
     await expect(registry.dispatch(makeClient(), "fme_sdk_api_key", "create", {
       ...nativeScope,
-      body: { name: "checkout", type: "server_side" },
+      body: { name: "checkout", type: "SERVER_SIDE" },
     })).rejects.toThrow(/environment_id/);
   });
 
@@ -169,7 +174,7 @@ describe("fme_sdk_api_key", () => {
       workspace_id: "ws1",
       environment_id: environmentId,
       sdk_api_key_name: "checkout",
-      body: { name: "checkout", type: "server_side" },
+      body: { name: "checkout", type: "SERVER_SIDE" },
     })).rejects.toThrow(/requires org_id and project_id/);
   });
 
@@ -178,8 +183,8 @@ describe("fme_sdk_api_key", () => {
     expect(resource.operations.create?.operationPolicy).toEqual({ risk: "low_write", retryPolicy: "do_not_retry" });
     expect(resource.operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
     expect(resource.listFilterFields?.find((field) => field.name === "limit")?.description).toContain("default 20");
-    expect(resource.compactItem?.({ name: "checkout", type: "server_side", environmentId, key: "must-not-leak" }))
-      .toEqual({ name: "checkout", type: "server_side", environmentId });
+    expect(resource.compactItem?.({ name: "checkout", type: "SERVER_SIDE", environmentId, key: "must-not-leak" }))
+      .toEqual({ name: "checkout", type: "SERVER_SIDE", environmentId });
   });
 });
 
@@ -279,7 +284,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
       ...nativeScope,
       page: 2,
       size: 10,
-      filters: { environment_id: environmentId },
+      filters: { environment_id: environmentId, type: "client_side" },
     };
     expect(server.tool("harness_list").schema.inputSchema.safeParse(listArgs).success).toBe(true);
     await server.call("harness_list", listArgs);
@@ -287,6 +292,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
       organization_identifier: "o1",
       project_identifier: "p1",
       environment_id: environmentId,
+      type: "CLIENT_SIDE",
       offset: 20,
       limit: 10,
     });

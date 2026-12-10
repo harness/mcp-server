@@ -26,11 +26,11 @@ describe("redactSensitiveFields", () => {
   });
 
   it("redacts bare credential key fields", () => {
-    const input = { entity: { name: "checkout", key: "created-key-value", type: "client_side" } };
+    const input = { entity: { name: "checkout", key: "created-key-value", type: "CLIENT_SIDE" } };
     const result = redactSensitiveFields(input) as { entity: Record<string, unknown> };
     expect(result.entity.key).toBe("[REDACTED]");
     expect(result.entity.name).toBe("checkout");
-    expect(result.entity.type).toBe("client_side");
+    expect(result.entity.type).toBe("CLIENT_SIDE");
   });
 
   it("redacts credentials key entirely", () => {
