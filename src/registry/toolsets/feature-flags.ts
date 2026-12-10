@@ -192,9 +192,19 @@ function requireFmeChangeRequestProjectScope(input: Record<string, unknown>, con
   );
 }
 
+/** Rejects missing, blank and non-string ids, and trims an accepted one in place so the request carries the trimmed value. */
+function requireFmeChangeRequestId(input: Record<string, unknown>, field: string): string {
+  const value = input[field];
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`fme_change_request: "${field}" is required and must be a non-empty string.`);
+  }
+  input[field] = value.trim();
+  return value.trim();
+}
+
 function resolveFmeChangeRequestRoute(input: Record<string, unknown>, config: PathBuilderConfig, suffix = ""): { path: string } {
   requireFmeChangeRequestProjectScope(input, config);
-  const id = encodePathSegment(requireFmeIdentifier(input, "change_request_id", "fme_change_request"));
+  const id = encodePathSegment(requireFmeChangeRequestId(input, "change_request_id"));
   return { path: `/fme/api/v4/change-requests/${id}${suffix}` };
 }
 
@@ -203,7 +213,7 @@ const FME_CHANGE_REQUEST_OPERATIONS_WITH_CHANGE: readonly string[] = ["CREATE", 
 
 function resolveFmeChangeRequestCreateRoute(input: Record<string, unknown>, config: PathBuilderConfig): { path: string } {
   requireFmeChangeRequestProjectScope(input, config);
-  requireFmeIdentifier(input, "environment_id", "fme_change_request");
+  requireFmeChangeRequestId(input, "environment_id");
   return { path: "/fme/api/v4/change-requests" };
 }
 
@@ -283,6 +293,20 @@ const fmeChangeRequestCreateSchema: BodySchema = {
   ],
 };
 
+function fmeChangeRequestCreateNote(input: Record<string, unknown>): string | undefined {
+  const body = input.body as Record<string, unknown> | undefined;
+  const environmentId = typeof input.environment_id === "string" ? input.environment_id.trim() : "";
+  if (!body || typeof body.operationType !== "string" || typeof body.resourceName !== "string" || !environmentId) return undefined;
+  return (
+    `Submits a ${body.operationType} change request for feature flag "${body.resourceName}" in environment ` +
+    `${environmentId}. Where the environment has no approval gate it is applied at once (a DELETE removes the flag).`
+  );
+}
+
+const FME_CHANGE_REQUEST_APPROVE_NOTE =
+  "Approving applies the change request to its environment, including a flag DELETE, KILL or RESTORE. Check the " +
+  "request with harness_get first.";
+
 function fmeChangeRequestActionBody(input: Record<string, unknown>): Record<string, unknown> {
   const body = (input.body as Record<string, unknown> | undefined) ?? {};
   return typeof body.comment === "string" ? { comment: body.comment } : {};
@@ -306,6 +330,15 @@ function applyFmeChangeRequestListQuery(input: Record<string, unknown>): void {
   const environmentIds = toFmeQueryList(input.environment_id);
   if (environmentIds) input.environment_id = environmentIds;
   else delete input.environment_id;
+  // The API pages by offset; harness_list sends page (0-indexed) and size.
+  const page = Number(input.page);
+  if (input.offset === undefined && Number.isInteger(page) && page > 0) {
+    const pageSize = Number(input.size ?? input.limit);
+    if (!Number.isInteger(pageSize) || pageSize < 1) {
+      throw new Error("fme_change_request.list: pass size (or limit) together with page, or pass offset directly.");
+    }
+    input.offset = page * pageSize;
+  }
   // include_diff defaults to false server-side; send it only when true.
   if (input.include_diff === true || input.include_diff === "true") input.include_diff = true;
   else delete input.include_diff;
@@ -2759,7 +2792,10 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           scope: "project",
           routeResolver: (input, config) => resolveFmeChangeRequestCreateRoute(input, config),
-          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          // A DELETE submitted where no approval gate applies removes the flag at once, like fme_feature_flag_definition delete.
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          confirmNote: fmeChangeRequestCreateNote,
+          userFixableStatuses: [403, 409, 422],
           queryParams: { environment_id: "environment_id" },
           bodyBuilder: fmeChangeRequestCreateBody,
           bodySchema: fmeChangeRequestCreateSchema,
@@ -2792,7 +2828,10 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           scope: "project",
           routeResolver: (input, config) => resolveFmeChangeRequestRoute(input, config, "/approve"),
-          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          // Approving can apply a pending flag DELETE.
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          confirmNote: FME_CHANGE_REQUEST_APPROVE_NOTE,
+          userFixableStatuses: [403, 409, 422],
           bodyBuilder: fmeChangeRequestActionBody,
           responseExtractor: passthrough,
           actionDescription:
@@ -2808,6 +2847,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           scope: "project",
           routeResolver: (input, config) => resolveFmeChangeRequestRoute(input, config, "/reject"),
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          userFixableStatuses: [403, 409, 422],
           bodyBuilder: fmeChangeRequestActionBody,
           responseExtractor: passthrough,
           actionDescription:
@@ -2822,6 +2862,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           scope: "project",
           routeResolver: (input, config) => resolveFmeChangeRequestRoute(input, config, "/withdraw"),
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          userFixableStatuses: [403, 409, 422],
           bodyBuilder: fmeChangeRequestActionBody,
           responseExtractor: passthrough,
           actionDescription:

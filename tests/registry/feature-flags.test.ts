@@ -3838,7 +3838,7 @@ describe("fme_change_request", () => {
   });
 
   it.each([
-    { action: "approve", risk: "high_write" },
+    { action: "approve", risk: "destructive" },
     { action: "reject", risk: "high_write" },
     { action: "withdraw", risk: "medium_write" },
   ])("$action: POSTs to /fme/api/v4/change-requests/{id}/$action with only the comment", async ({ action, risk }) => {
@@ -3974,17 +3974,78 @@ describe("fme_change_request", () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
-  it("actions: propagate API errors such as 403 instead of swallowing them", async () => {
-    const mockRequest = vi.fn().mockRejectedValue(new HarnessApiError("HTTP 403 forbidden: not an approver", 403));
+  it.each(["approve", "reject", "withdraw"])("%s: returns documented 403/409/422 as a plain Error the tool layer reports as a tool error", async (action) => {
+    const input = { org_id: "o1", project_id: "p1", change_request_id: "cr1" };
+    for (const status of [403, 409, 422]) {
+      const client = makeClient(vi.fn().mockRejectedValue(new HarnessApiError(`HTTP ${status} problem`, status)));
+      const err = await registry.dispatchExecute(client, "fme_change_request", action, input).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(HarnessApiError);
+      expect((err as Error).message).toBe(`HTTP ${status} problem`);
+    }
+  });
+
+  it("actions: still propagate undocumented API errors such as 500 as API errors", async () => {
+    const client = makeClient(vi.fn().mockRejectedValue(new HarnessApiError("HTTP 500 boom", 500)));
+
+    await expect(
+      registry.dispatchExecute(client, "fme_change_request", "approve", { org_id: "o1", project_id: "p1", change_request_id: "cr1" }),
+    ).rejects.toMatchObject({ statusCode: 500, message: "HTTP 500 boom" });
+  });
+
+  it.each([
+    { name: "blank", value: "   " },
+    { name: "numeric", value: 123 },
+    { name: "object", value: { id: "cr1" } },
+  ])("actions and get: reject a $name change_request_id without HTTP", async ({ value }) => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+    const input = { org_id: "o1", project_id: "p1", change_request_id: value };
+
+    await expect(registry.dispatch(client, "fme_change_request", "get", input)).rejects.toThrow(/change_request_id.*non-empty string/);
+    await expect(registry.dispatchExecute(client, "fme_change_request", "approve", { ...input })).rejects.toThrow(
+      /change_request_id.*non-empty string/,
+    );
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("actions and get: trim a padded change_request_id before building the path", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ id: "cr1" });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatch(client, "fme_change_request", "get", { org_id: "o1", project_id: "p1", change_request_id: " cr1 " });
+
+    expect(firstRequest(mockRequest).path).toBe("/fme/api/v4/change-requests/cr1");
+  });
+
+  it("list: turns page and size into an offset, and an explicit offset wins", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], limit: 20, offset: 40, totalCount: 100 });
+    const client = makeClient(mockRequest);
+    const scope = { org_id: "o1", project_id: "p1" };
+
+    await registry.dispatch(client, "fme_change_request", "list", { ...scope, page: 2, size: 20 });
+    await registry.dispatch(client, "fme_change_request", "list", { ...scope, page: 0, size: 20 });
+    await registry.dispatch(client, "fme_change_request", "list", { ...scope, page: 2, size: 20, offset: 5 });
+
+    expect(mockRequest.mock.calls[0]![0].params).toMatchObject({ offset: 40, limit: 20 });
+    expect(mockRequest.mock.calls[1]![0].params).not.toHaveProperty("offset");
+    expect(mockRequest.mock.calls[2]![0].params).toMatchObject({ offset: 5 });
+  });
+
+  it("list: rejects page without a page size instead of returning the first page again", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
     const client = makeClient(mockRequest);
 
     await expect(
-      registry.dispatchExecute(client, "fme_change_request", "approve", {
-        org_id: "o1",
-        project_id: "p1",
-        change_request_id: "cr1",
-      }),
-    ).rejects.toMatchObject({ statusCode: 403, message: "HTTP 403 forbidden: not an approver" });
+      registry.dispatch(client, "fme_change_request", "list", { org_id: "o1", project_id: "p1", page: 1 }),
+    ).rejects.toThrow(/pass size/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("approve: is destructive and its confirmation note says the change is applied", () => {
+    const spec = findResource("fme_change_request").executeActions?.approve;
+    expect(spec?.operationPolicy.risk).toBe("destructive");
+    expect(spec?.confirmNote).toMatch(/applies the change request/);
   });
 
   it("list: include_diff=true is sent, false or absent is dropped", async () => {
@@ -4093,9 +4154,9 @@ describe("fme_change_request", () => {
       expect(mockRequest).not.toHaveBeenCalled();
     });
 
-    it("is high_write, never retried, and exposes the body schema", () => {
+    it("is destructive (a DELETE can apply at once), never retried, and exposes the body schema", () => {
       const spec = getOperation("fme_change_request", "create");
-      expect(spec.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
+      expect(spec.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
       expect(spec.bodySchema?.fields.map((f) => f.name)).toEqual([
         "operationType",
         "resourceName",
@@ -4129,6 +4190,41 @@ describe("fme_change_request", () => {
       const client = makeClient(mockRequest);
 
       await expect(registry.dispatch(client, "fme_change_request", "create", { ...scope, body })).rejects.toThrow(error);
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("confirmNote names the operation, flag and environment from the effective input", () => {
+      const note = getOperation("fme_change_request", "create").confirmNote;
+      expect(typeof note).toBe("function");
+      const text = (note as (i: Record<string, unknown>) => string | undefined)({
+        environment_id: "prod-env",
+        body: { operationType: "DELETE", resourceName: "my-flag" },
+      });
+      expect(text).toContain("DELETE");
+      expect(text).toContain('"my-flag"');
+      expect(text).toContain("prod-env");
+      expect((note as (i: Record<string, unknown>) => string | undefined)({ body: {} })).toBeUndefined();
+    });
+
+    it("returns documented 403/409/422 as a plain Error the tool layer reports as a tool error", async () => {
+      for (const status of [403, 409, 422]) {
+        const client = makeClient(vi.fn().mockRejectedValue(new HarnessApiError(`HTTP ${status} problem`, status)));
+        const err = await registry.dispatch(client, "fme_change_request", "create", { ...scope, body: kill }).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(Error);
+        expect(err).not.toBeInstanceOf(HarnessApiError);
+      }
+    });
+
+    it.each([
+      { name: "blank", value: "  " },
+      { name: "numeric", value: 5 },
+    ])("rejects a $name environment_id without HTTP", async ({ value }) => {
+      const mockRequest = vi.fn().mockResolvedValue({});
+      const client = makeClient(mockRequest);
+
+      await expect(
+        registry.dispatch(client, "fme_change_request", "create", { org_id: "o1", project_id: "p1", environment_id: value, body: kill }),
+      ).rejects.toThrow(/environment_id.*non-empty string/);
       expect(mockRequest).not.toHaveBeenCalled();
     });
 
@@ -4170,16 +4266,25 @@ describe("fme_change_request", () => {
 
       const result = await harnessCreate({
         resource_type: "fme_change_request",
-        ...scope,
+        org_id: "o1",
+        project_id: "p1",
+        params: { environment_id: "env1" },
         body: kill,
       });
       expect(result.isError).toBeFalsy();
       expect(firstRequest(mockRequest).path).toBe("/fme/api/v4/change-requests");
+      expect(firstRequest(mockRequest).params).toMatchObject({ environment_id: "env1" });
 
       mockRequest.mockClear();
       const readOnly = makeConfig({ HARNESS_READ_ONLY: true });
       const blocked = publicTool((server) => registerCreateTool(server, new Registry(readOnly), client, readOnly));
-      const blockedResult = await blocked({ resource_type: "fme_change_request", ...scope, body: kill });
+      const blockedResult = await blocked({
+        resource_type: "fme_change_request",
+        org_id: "o1",
+        project_id: "p1",
+        params: { environment_id: "env1" },
+        body: kill,
+      });
       expect(blockedResult.isError).toBe(true);
       expect(mockRequest).not.toHaveBeenCalled();
     });

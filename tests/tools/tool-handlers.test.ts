@@ -4751,7 +4751,7 @@ describe("approval prompt notes (confirmNote)", () => {
     return confirmationMessage(result);
   }
 
-  it("only the AI Code Review, Cost Governance, Chaos load-test managed switch, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
+  it("only the AI Code Review, Cost Governance, Chaos load-test managed switch, FME change request, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
     const { ALL_TOOLSET_NAMES } = await import("../../src/registry/index.js");
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: ALL_TOOLSET_NAMES.join(",") }));
     const withNote: string[] = [];
@@ -4771,6 +4771,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
+      "fme_change_request.approve", "fme_change_request.create",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
       "package.rebuild_index",
       "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
@@ -4779,6 +4780,20 @@ describe("approval prompt notes (confirmNote)", () => {
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
+  });
+
+  it("FME change request submit names the operation, flag and environment it will touch", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const prompt = await promptFor(registry, "harness_create", {
+      resource_type: "fme_change_request",
+      org_id: "o1",
+      project_id: "p1",
+      params: { environment_id: "prod-env" },
+      body: { operationType: "DELETE", resourceName: "checkout-flag" },
+    });
+    expect(prompt).toContain("Submits a DELETE change request");
+    expect(prompt).toContain('"checkout-flag"');
+    expect(prompt).toContain("prod-env");
   });
 
   it("operations without a note keep the same prompt, byte for byte", async () => {
