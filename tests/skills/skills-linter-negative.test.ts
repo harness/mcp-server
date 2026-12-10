@@ -244,7 +244,7 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
       },
       "L3_SCHEMA_VALIDATION",
     );
-  });
+  }, 20_000); // Ajv compiles the large pipeline schema; allow for CI CPU contention.
 
   it("L4: rejects duplicate owns_resources, pipeline v0/v1 dialect leaks, and _shared drift", async () => {
     await expectRule(

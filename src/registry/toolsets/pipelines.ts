@@ -1,6 +1,6 @@
 import { encodePathSegment } from "../../utils/path.js";
 import type { ToolsetDefinition, BodySchema, ParamsSchema, PreflightContext } from "../types.js";
-import { ngExtract, pageExtract, passthrough, v1ListExtract, runtimeInputExtract, runtimeInputV1Extract, runtimeInputTemplatePreflight, pipelineResolvedYamlExtract, executionInputsExtract, dynamicExecutionExtract, triggerListExtract } from "../extractors.js";
+import { ngExtract, pipelineGetExtract, pageExtract, passthrough, v1ListExtract, runtimeInputExtract, runtimeInputV1Extract, runtimeInputTemplatePreflight, pipelineResolvedYamlExtract, executionInputsExtract, dynamicExecutionExtract, triggerListExtract } from "../extractors.js";
 import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
@@ -591,9 +591,9 @@ export const pipelinesToolset: ToolsetDefinition = {
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { pipeline_id: "pipelineIdentifier" },
           queryParams: { ...PIPELINE_V0_PIPELINE_GET_QUERY_PARAMS },
-          responseExtractor: ngExtract,
+          responseExtractor: pipelineGetExtract,
           paramsSchema: PIPELINE_V0_PIPELINE_GET_PARAMS,
-          description: "Get pipeline details including YAML definition. Requires pipeline_id (or resource_id). For remote/git-backed pipelines, pass branch (or branch_name). Optional: store_type, connector_ref, repo_name, load_from_fallback_branch, is_harness_code_repo.",
+          description: "Get pipeline details including YAML definition and dialect version ('0' or '1', derived from the YAML when the API omits it). Requires pipeline_id (or resource_id). For remote/git-backed pipelines, pass branch (or branch_name). Optional: store_type, connector_ref, repo_name, load_from_fallback_branch, is_harness_code_repo.",
         },
         create: {
           method: "POST",

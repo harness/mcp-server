@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Request, Response } from "express";
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from "@modelcontextprotocol/node";
@@ -881,8 +881,19 @@ async function main(): Promise<void> {
   }
 }
 
-const entryArg = process.argv[1];
-if (entryArg && import.meta.url === pathToFileURL(entryArg).href) {
+// Run main() only when this file is the process entrypoint. argv[1] is a symlink
+// when launched via npx / npm bin shims, so resolve it before comparing.
+function isEntrypoint(): boolean {
+  const entryArg = process.argv[1];
+  if (!entryArg) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(entryArg)).href;
+  } catch {
+    return import.meta.url === pathToFileURL(entryArg).href;
+  }
+}
+
+if (isEntrypoint()) {
   main().catch((err) => {
     console.error("Fatal error:", err);
     process.exit(1);

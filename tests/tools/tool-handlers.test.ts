@@ -4641,7 +4641,7 @@ describe("approval prompt notes (confirmNote)", () => {
     return confirmationMessage(result);
   }
 
-  it("only the AI Code Review and lifecycle rule writes set a note, across every toolset", async () => {
+  it("only the AI Code Review, Cost Governance, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
     const { ALL_TOOLSET_NAMES } = await import("../../src/registry/index.js");
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: ALL_TOOLSET_NAMES.join(",") }));
     const withNote: string[] = [];
@@ -4657,7 +4657,16 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_repository.disable", "aicr_repository.enable", "aicr_review.request_review",
       "aicr_rule.create", "aicr_rule.delete", "aicr_rule.override", "aicr_rule.update",
       "aicr_setting.set",
+      "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
+      "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
+      "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
+      "package.rebuild_index",
+      "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
+      "package_version.copy", "package_version.terraform_rollback",
+      "registry.rebuild_index", "registry.rebuild_metadata",
+      "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
+      "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
   });
 
@@ -4671,6 +4680,25 @@ describe("approval prompt notes (confirmNote)", () => {
       .toBe('Execute "run" on pipeline "my-pipe"?');
     expect(await promptFor(registry, "harness_delete", { resource_type: "pipeline", resource_id: "my-pipe" }))
       .toBe('Delete pipeline "my-pipe"?\n\nThis is destructive and cannot be undone.');
+  });
+
+  it("Artifact Registry maintenance actions name what they rebuild or copy", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "registries,+registries-v3" }));
+    expect(await promptFor(registry, "harness_execute", {
+      resource_type: "registry", action: "rebuild_index", params: { registry_uuid: "reg-uuid" },
+    })).toBe('Execute "rebuild_index" on registry?\nRebuilds the index of registry reg-uuid in the background.');
+    expect(await promptFor(registry, "harness_execute", {
+      resource_type: "registry", action: "rebuild_metadata", params: { registry_uuid: "reg-uuid" },
+    })).toBe('Execute "rebuild_metadata" on registry?\nRebuilds the metadata of every version in registry reg-uuid in the background.');
+    expect(await promptFor(registry, "harness_execute", {
+      resource_type: "package", action: "rebuild_index", resource_id: "pkg-uuid",
+    })).toBe('Execute "rebuild_index" on package "pkg-uuid"?\nRebuilds the index of package pkg-uuid in the background.');
+    expect(await promptFor(registry, "harness_execute", {
+      resource_type: "package_version", action: "copy", resource_id: "ver-uuid", params: { target_registry_uuid: "reg-target" },
+    })).toBe(
+      'Execute "copy" on package_version "ver-uuid"?\n' +
+      "Copies version ver-uuid into registry reg-target, under the same package name and version.",
+    );
   });
 
   it("AI Code Review writes say what changes and where, in one line under the title", async () => {

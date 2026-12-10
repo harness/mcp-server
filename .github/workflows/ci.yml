@@ -65,6 +65,28 @@ jobs:
           HARNESS_TOOLSETS: ${{ matrix.toolsets }}
           HARNESS_READ_ONLY: ${{ matrix.read_only }}
 
+  pack-smoke-test:
+    # Installs the packed tarball and starts it through the npm bin shim (a
+    # symlink), the way `npx harness-mcp-v2` does. Catches startup failures that
+    # only appear in the published artifact, in both stdio and HTTP mode.
+    needs: build-and-test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node-version: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm smoke:pack
+
   container-build:
     runs-on: ubuntu-latest
     steps:

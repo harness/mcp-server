@@ -24,6 +24,31 @@ export function buildDeepLink(
   return `${base}${url}`;
 }
 
+/** Result keys whose array value marks a list result; list items get their own links. */
+export const LIST_ARRAY_KEYS = ["items", "features", "content", "data", "objects"];
+
+/**
+ * deepLinkParamResolver that omits a single-item link unless every named placeholder resolved. Use on
+ * resources whose execute actions return job status rather than the entity, so nothing fills the link.
+ * List results keep their links only when every item can resolve its own.
+ */
+export function requireLinkParams(...keys: string[]) {
+  return async (ctx: { result: Record<string, unknown>; linkParams: Readonly<Record<string, string>> }): Promise<null | undefined> => {
+    const list = LIST_ARRAY_KEYS.map((key) => ctx.result[key]).find(Array.isArray);
+    if (list) {
+      // Each list item resolves its own link from identifier or name. Items without either (stats
+      // rows, for example) would get a link with the placeholder left in, so drop every link.
+      const resolvable = (item: unknown): boolean => {
+        if (typeof item !== "object" || item === null) return true;
+        const record = item as Record<string, unknown>;
+        return keys.every((key) => [record[key], record.identifier, record.name].some((v) => typeof v === "string" && v !== ""));
+      };
+      return list.every(resolvable) ? undefined : null;
+    }
+    return keys.every((key) => typeof ctx.linkParams[key] === "string" && ctx.linkParams[key] !== "") ? undefined : null;
+  };
+}
+
 /**
  * Append storeType query param to a deep link if the record has one.
  * Harness UI requires ?storeType=INLINE or ?storeType=REMOTE to resolve correctly.
