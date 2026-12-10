@@ -2125,9 +2125,89 @@ export const fileContentGetExtract = (raw: unknown): unknown => {
 };
 
 /**
+ * Code's `GET /repos/{repo}/paths` has no page or limit — it returns the whole
+ * tree. harness_list still advertises `size` 1–100 (default 20). Slice here so
+ * that bound is the response the agent sees. `total` stays the filtered count
+ * so a later page can be requested. The raw `files` / `directories` arrays are
+ * not copied onto the result; they duplicate `items` and would ignore `size`.
+ */
+const FILE_CONTENT_LIST_DEFAULT_SIZE = 20;
+const FILE_CONTENT_LIST_MAX_SIZE = 100;
+
+function fileContentListWindow(input?: Record<string, unknown>): { page: number; size: number } {
+  const requestedSize = input?.size;
+  if (
+    requestedSize !== undefined &&
+    (typeof requestedSize !== "number" || !Number.isInteger(requestedSize) || requestedSize < 1 || requestedSize > FILE_CONTENT_LIST_MAX_SIZE)
+  ) {
+    throw new Error(
+      `file_content list size must be an integer from 1 to ${FILE_CONTENT_LIST_MAX_SIZE}. Received ${JSON.stringify(requestedSize)}.`,
+    );
+  }
+  const requestedPage = input?.page;
+  if (
+    requestedPage !== undefined &&
+    (typeof requestedPage !== "number" || !Number.isInteger(requestedPage) || requestedPage < 0)
+  ) {
+    throw new Error(
+      `file_content list page must be an integer >= 0. Received ${JSON.stringify(requestedPage)}.`,
+    );
+  }
+  return {
+    page: requestedPage === undefined ? 0 : requestedPage,
+    size: requestedSize === undefined ? FILE_CONTENT_LIST_DEFAULT_SIZE : requestedSize,
+  };
+}
+
+/** Directory prefix: `src` matches `src` and `src/index.ts`, not `src-old`. */
+function fileContentPathPrefix(input?: Record<string, unknown>): string {
+  const raw = input?.path;
+  if (typeof raw !== "string") return "";
+  const normalized = raw.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return normalized === "." ? "" : normalized;
+}
+
+function fileContentPathMatches(path: string, prefix: string, term: string): boolean {
+  if (prefix && path !== prefix && !path.startsWith(`${prefix}/`)) return false;
+  if (term && !path.toLowerCase().includes(term)) return false;
+  return true;
+}
+
+function fileContentListNextHint(
+  input: Record<string, unknown> | undefined,
+  page: number,
+  size: number,
+): string {
+  const params: Record<string, unknown> = {};
+  if (typeof input?.repo_id === "string" && input.repo_id) params.repo_id = input.repo_id;
+  const filters: Record<string, unknown> = {};
+  if (typeof input?.git_ref === "string" && input.git_ref) filters.git_ref = input.git_ref;
+  const prefix = fileContentPathPrefix(input);
+  if (prefix) filters.path = prefix;
+  if (input?.include_directories === true || input?.include_directories === "true") {
+    filters.include_directories = true;
+  }
+  const search = typeof input?.search_term === "string" ? input.search_term.trim() : "";
+  const searchArg = search ? ` search_term=${JSON.stringify(search)}` : "";
+  const scopeArg = (name: string, value: unknown) =>
+    typeof value === "string" && value ? ` ${name}=${JSON.stringify(value)}` : "";
+  const scopeArgs =
+    scopeArg("resource_scope", input?.resource_scope) +
+    scopeArg("org_id", input?.org_id) +
+    scopeArg("project_id", input?.project_id);
+  return (
+    `More paths remain. Next page: harness_list resource_type="file_content"${scopeArgs} page=${page + 1} size=${size}` +
+    `${searchArg} params=${JSON.stringify(params)} filters=${JSON.stringify(filters)}. ` +
+    "Keep size, search_term, filters, resource_scope, org_id, and project_id unchanged."
+  );
+}
+
+/**
  * File-path listings return `{ files, directories }`. Normalize to
- * `{ items: [{ path, filePath, type, git_ref? }], total }` so harness_list
- * compact/search work and deep-link `{filePath}` / `{git_ref}` placeholders resolve.
+ * `{ items: [{ path, filePath, type, git_ref? }], total, page, size }` so
+ * harness_list compact/search work and deep-link `{filePath}` / `{git_ref}`
+ * placeholders resolve. `page` and `size` are applied after `path` and
+ * `search_term`.
  */
 export function fileContentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
@@ -2138,6 +2218,8 @@ export function fileContentListExtract(raw: unknown, input?: Record<string, unkn
     ? raw.directories.filter((value): value is string => typeof value === "string")
     : [];
   const gitRef = typeof input?.git_ref === "string" && input.git_ref ? input.git_ref : undefined;
+  const prefix = fileContentPathPrefix(input);
+  const term = typeof input?.search_term === "string" ? input.search_term.trim().toLowerCase() : "";
   const toItem = (path: string, type: "file" | "directory") => ({
     path,
     filePath: path,
@@ -2147,8 +2229,18 @@ export function fileContentListExtract(raw: unknown, input?: Record<string, unkn
   const items = [
     ...files.map((path) => toItem(path, "file")),
     ...directories.map((path) => toItem(path, "directory")),
-  ];
-  return { items, total: items.length, files, directories };
+  ].filter((item) => fileContentPathMatches(item.path, prefix, term));
+  const { page, size } = fileContentListWindow(input);
+  const start = page * size;
+  const pageItems = items.slice(start, start + size);
+  const hasMore = start + pageItems.length < items.length;
+  return {
+    items: pageItems,
+    total: items.length,
+    page,
+    size,
+    ...(hasMore ? { _truncated: true, _nextPageHint: fileContentListNextHint(input, page, size) } : {}),
+  };
 }
 
 // ── Release Management (RMG) ──────────────────────────────────────────────

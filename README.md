@@ -1442,7 +1442,7 @@ Both pipeline YAML resource types are available when the pipelines toolset is en
 
 `commit` creation commits one or more file actions directly through the Harness Code API without cloning. Pass `body.title`, `body.branch`, and `body.actions`; each action is `CREATE`, `UPDATE`, `DELETE`, or `MOVE`, and `UPDATE` requires the current blob SHA.
 
-`file_content` list returns every path at a ref; get returns file or directory content (omit or pass empty `path` for the repo root; nested paths keep slashes). Omit `git_ref` to use the repository default branch — do not guess `main`.
+`file_content` list returns one page of paths at a ref (`page` / `size`, default 20, max 100; `path` is a directory prefix and `search_term` filters the path). **Breaking:** the raw `files` and `directories` arrays are no longer returned — use `items`. get returns file or directory content (omit or pass empty `path` for the repo root; nested paths keep slashes). Omit `git_ref` to use the repository default branch — do not guess `main`.
 
 
 ### Artifact Registries

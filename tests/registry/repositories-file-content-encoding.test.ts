@@ -296,6 +296,60 @@ describe("file_content list — Code GET /paths", () => {
     expect(result.items[1]).toEqual(expect.objectContaining({
       openInHarness: expect.stringContaining("/repos/my-repo/files/main/~/src%2Findex.ts"),
     }));
+    expect(result).not.toHaveProperty("files");
+    expect(result).not.toHaveProperty("directories");
+  });
+
+  it("bounds the response to size and page and does not send size to Code", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "repositories" }));
+    const files = Array.from({ length: 25 }, (_, i) => `f${String(i).padStart(2, "0")}.ts`);
+    const mockRequest = vi.fn().mockResolvedValue({ files, directories: ["src"] });
+    const client = makeClient(mockRequest);
+
+    const page = (await registry.dispatch(client, "file_content", "list", {
+      repo_id: "my-repo",
+      size: 10,
+      page: 1,
+      search_term: "f",
+    })) as {
+      items: Array<{ path: string }>;
+      total: number;
+      page: number;
+      size: number;
+      files?: unknown;
+      _truncated?: boolean;
+    };
+
+    const sent = mockRequest.mock.calls[0]![0] as { params: Record<string, unknown> };
+    expect(sent.params).not.toHaveProperty("size");
+    expect(sent.params).not.toHaveProperty("limit");
+    expect(sent.params).not.toHaveProperty("page");
+    expect(sent.params).not.toHaveProperty("search_term");
+    expect(sent.params).not.toHaveProperty("path");
+    expect(page.total).toBe(25);
+    expect(page.page).toBe(1);
+    expect(page.size).toBe(10);
+    expect(page.items.map((item) => item.path)).toEqual([
+      "f10.ts", "f11.ts", "f12.ts", "f13.ts", "f14.ts",
+      "f15.ts", "f16.ts", "f17.ts", "f18.ts", "f19.ts",
+    ]);
+    expect(page.files).toBeUndefined();
+    expect(page._truncated).toBe(true);
+  });
+
+  it("defaults to 20 items when size is omitted", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "repositories" }));
+    const files = Array.from({ length: 30 }, (_, i) => `p${i}.txt`);
+    const client = makeClient(vi.fn().mockResolvedValue({ files }));
+
+    const result = (await registry.dispatch(client, "file_content", "list", {
+      repo_id: "my-repo",
+    })) as { items: unknown[]; total: number; size: number; _truncated?: boolean };
+
+    expect(result.size).toBe(20);
+    expect(result.items).toHaveLength(20);
+    expect(result.total).toBe(30);
+    expect(result._truncated).toBe(true);
   });
 
   it("fileContentListExtract ignores non-string entries", () => {
@@ -305,9 +359,57 @@ describe("file_content list — Code GET /paths", () => {
         { path: "src", filePath: "src", type: "directory" },
       ],
       total: 2,
-      files: ["a.ts"],
-      directories: ["src"],
+      page: 0,
+      size: 20,
     });
+  });
+
+  it("fileContentListExtract applies path prefix and search_term before size", () => {
+    const raw = {
+      files: ["src/a.ts", "src/b.ts", "src-old/a.ts", "README.md"],
+      directories: ["src", "src-old"],
+    };
+    const prefixed = fileContentListExtract(raw, { path: "/src/", size: 10 }) as {
+      items: Array<{ path: string }>;
+      total: number;
+    };
+    expect(prefixed.total).toBe(3);
+    expect(prefixed.items.map((item) => item.path)).toEqual(["src/a.ts", "src/b.ts", "src"]);
+    expect((fileContentListExtract(raw, { path: "." }) as { total: number }).total).toBe(6);
+
+    const searched = fileContentListExtract(raw, { search_term: "A.TS", size: 1 }) as {
+      items: Array<{ path: string }>;
+      total: number;
+      _nextPageHint?: string;
+    };
+    expect(searched.total).toBe(2);
+    expect(searched.items).toEqual([expect.objectContaining({ path: "src/a.ts" })]);
+    expect(searched._nextPageHint).toContain("page=1");
+    expect(searched._nextPageHint).toContain("size=1");
+  });
+
+  it("rejects negative, fractional, and out-of-range pagination instead of clamping", () => {
+    const raw = { files: ["a.ts"] };
+    expect(() => fileContentListExtract(raw, { page: -1 })).toThrow(/page must be an integer >= 0/);
+    expect(() => fileContentListExtract(raw, { page: 1.5 })).toThrow(/page must be an integer >= 0/);
+    expect(() => fileContentListExtract(raw, { size: 0 })).toThrow(/size must be an integer from 1 to 100/);
+    expect(() => fileContentListExtract(raw, { size: 101 })).toThrow(/size must be an integer from 1 to 100/);
+    expect(() => fileContentListExtract(raw, { size: 10.5 })).toThrow(/size must be an integer from 1 to 100/);
+  });
+
+  it("repeats resource scope on the next-page hint", () => {
+    const files = ["a.ts", "b.ts"];
+    const result = fileContentListExtract({ files }, {
+      size: 1,
+      repo_id: "datalake-ingestion",
+      resource_scope: "project",
+      org_id: "PROD",
+      project_id: "Traceable",
+    }) as { _nextPageHint?: string };
+    expect(result._nextPageHint).toContain('resource_scope="project"');
+    expect(result._nextPageHint).toContain('org_id="PROD"');
+    expect(result._nextPageHint).toContain('project_id="Traceable"');
+    expect(result._nextPageHint).toContain('"repo_id":"datalake-ingestion"');
   });
 });
 
@@ -718,8 +820,9 @@ describe("file_content describe metadata", () => {
     );
     expect(def.diagnosticHint).toMatch(/omit git_ref/i);
     expect(def.listFilterFields?.map((f) => f.name)).toEqual(
-      expect.arrayContaining(["git_ref", "include_directories"]),
+      expect.arrayContaining(["git_ref", "include_directories", "path", "search_term"]),
     );
+    expect(def.operations.list?.description).toMatch(/size/);
   });
 });
 
@@ -800,5 +903,65 @@ describe("file_content list compact", () => {
       openInHarness: expect.stringContaining("/repos/my-repo/files/main/~/src%2Findex.ts"),
     }));
     expect(payload.items[0]?.filePath).toBeUndefined();
+  });
+
+  it("honors harness_list size and drops the full path arrays", async () => {
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    const tools = new Map<string, (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>>();
+    const server = {
+      registerTool: (_name: string, _schema: unknown, handler: (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>) => {
+        tools.set("harness_list", handler);
+      },
+    };
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "repositories" }));
+    const files = Array.from({ length: 5 }, (_, i) => `dir/file-${i}.txt`);
+    registerListTool(server as never, registry, makeClient(vi.fn().mockResolvedValue({ files, directories: ["dir"] })));
+
+    const result = await tools.get("harness_list")!({
+      resource_type: "file_content",
+      params: { repo_id: "datalake-ingestion" },
+      size: 2,
+    });
+    const payload = JSON.parse(result.content[0]!.text) as {
+      items: Array<{ path: string }>;
+      total: number;
+      size: number;
+      files?: unknown;
+      directories?: unknown;
+    };
+    expect(payload.size).toBe(2);
+    expect(payload.total).toBe(6);
+    expect(payload.items.map((item) => item.path)).toEqual(["dir/file-0.txt", "dir/file-1.txt"]);
+    expect(payload.files).toBeUndefined();
+    expect(payload.directories).toBeUndefined();
+  });
+
+  it("keeps org and project scope in the harness_list next-page hint", async () => {
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    const tools = new Map<string, (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>>();
+    const server = {
+      registerTool: (_name: string, _schema: unknown, handler: (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>) => {
+        tools.set("harness_list", handler);
+      },
+    };
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "repositories" }));
+    registerListTool(
+      server as never,
+      registry,
+      makeClient(vi.fn().mockResolvedValue({ files: ["a.ts", "b.ts"], directories: [] })),
+    );
+
+    const result = await tools.get("harness_list")!({
+      resource_type: "file_content",
+      org_id: "PROD",
+      project_id: "Traceable",
+      params: { repo_id: "datalake-ingestion" },
+      size: 1,
+    });
+    const payload = JSON.parse(result.content[0]!.text) as { _nextPageHint?: string; error?: string };
+    expect(payload.error).toBeUndefined();
+    expect(payload._nextPageHint).toContain('org_id="PROD"');
+    expect(payload._nextPageHint).toContain('project_id="Traceable"');
+    expect(payload._nextPageHint).toContain("page=1");
   });
 });
