@@ -336,6 +336,8 @@ function applyFmeChangeRequestListQuery(input: Record<string, unknown>): void {
   else delete input.environment_id;
   // The API pages by offset; harness_list sends page (0-indexed) and size.
   // `limit` and `size` both map to the limit query param and `limit` wins, so it sets the page size.
+  // The registry omits empty query values, so an empty limit must not shadow size.
+  if (input.limit === "" || input.limit === null) delete input.limit;
   const page = Number(input.page);
   if (input.offset === undefined && Number.isInteger(page) && page > 0) {
     const pageSize = Number(input.limit ?? input.size);
