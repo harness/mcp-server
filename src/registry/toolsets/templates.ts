@@ -1,6 +1,6 @@
 import { encodePathSegment } from "../../utils/path.js";
 import YAML from "yaml";
-import type { BodySchema, ParamsSchema, PathBuilderConfig, ToolsetDefinition } from "../types.js";
+import type { BodySchema, DeepLinkParamResolverContext, ParamsSchema, PathBuilderConfig, ToolsetDefinition } from "../types.js";
 import { ngExtract, pageExtract, passthrough, v1ListExtract } from "../extractors.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import { SCOPE_BEHAVIOR_DOC, templateV1BasePathFromScope } from "../scope-utils.js";
@@ -466,6 +466,19 @@ const templateDeepLinkPrefix =
 
 const templateDeepLink = `${templateDeepLinkPrefix}/{templateIdentifier}/template-studio/{templateEntityType}/`;
 
+async function resolveTemplateDeepLinkParams({
+  result,
+  linkParams,
+}: DeepLinkParamResolverContext): Promise<Record<string, string> | undefined> {
+  if (linkParams.templateEntityType) return undefined;
+  const response = result.templateResponseDTO;
+  if (!response || typeof response !== "object" || Array.isArray(response)) return undefined;
+  const templateEntityType = (response as Record<string, unknown>).templateEntityType;
+  return typeof templateEntityType === "string" && templateEntityType
+    ? { templateEntityType }
+    : undefined;
+}
+
 // v1 operations build their paths with pathBuilder, so the registry never sees a
 // `templateIdentifier` path param and resolves the identifier under the input
 // field name instead.
@@ -489,6 +502,7 @@ export const templatesToolset: ToolsetDefinition = {
       searchAliases: ["v0 template", "classic template", "step template", "stage template"],
       listFilterFields: templateListFilterFields,
       deepLinkTemplate: templateDeepLink,
+      deepLinkParamResolver: resolveTemplateDeepLinkParams,
       operations: {
         list: {
           method: "POST",
