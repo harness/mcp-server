@@ -185,14 +185,94 @@ function toFmeQueryList(raw: unknown): string[] | undefined {
   return parts.length > 0 ? parts : undefined;
 }
 
-function resolveFmeChangeRequestRoute(input: Record<string, unknown>, config: PathBuilderConfig, suffix = ""): { path: string } {
+function requireFmeChangeRequestProjectScope(input: Record<string, unknown>, config: PathBuilderConfig): void {
   requireHarnessNativeSegmentScope(
     { ...input, org_id: input.org_id || config.HARNESS_ORG, project_id: input.project_id || config.HARNESS_PROJECT },
     "fme_change_request",
   );
+}
+
+function resolveFmeChangeRequestRoute(input: Record<string, unknown>, config: PathBuilderConfig, suffix = ""): { path: string } {
+  requireFmeChangeRequestProjectScope(input, config);
   const id = encodePathSegment(requireFmeIdentifier(input, "change_request_id", "fme_change_request"));
   return { path: `/fme/api/v4/change-requests/${id}${suffix}` };
 }
+
+const FME_CHANGE_REQUEST_OPERATION_TYPES = ["CREATE", "UPDATE", "DELETE", "KILL", "RESTORE"] as const;
+const FME_CHANGE_REQUEST_OPERATIONS_WITH_CHANGE: readonly string[] = ["CREATE", "UPDATE"];
+
+function resolveFmeChangeRequestCreateRoute(input: Record<string, unknown>, config: PathBuilderConfig): { path: string } {
+  requireFmeChangeRequestProjectScope(input, config);
+  requireFmeIdentifier(input, "environment_id", "fme_change_request");
+  return { path: "/fme/api/v4/change-requests" };
+}
+
+function fmeChangeRequestCreateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = (input.body as Record<string, unknown> | undefined) ?? {};
+  const operationType = body.operationType;
+  if (typeof operationType !== "string" || !(FME_CHANGE_REQUEST_OPERATION_TYPES as readonly string[]).includes(operationType)) {
+    throw new Error(`fme_change_request.create: body.operationType is required (${FME_CHANGE_REQUEST_OPERATION_TYPES.join(" | ")}).`);
+  }
+  const resourceType = body.resourceType ?? "FEATURE_FLAG";
+  if (resourceType !== "FEATURE_FLAG") {
+    throw new Error("fme_change_request.create: only resourceType FEATURE_FLAG is supported.");
+  }
+  if (typeof body.resourceName !== "string" || body.resourceName.length === 0) {
+    throw new Error("fme_change_request.create: body.resourceName (the flag name) is required.");
+  }
+  const hasChange = body.change !== undefined && body.change !== null;
+  if (FME_CHANGE_REQUEST_OPERATIONS_WITH_CHANGE.includes(operationType) && !hasChange) {
+    throw new Error(`fme_change_request.create: body.change is required for operationType ${operationType}.`);
+  }
+  if (!FME_CHANGE_REQUEST_OPERATIONS_WITH_CHANGE.includes(operationType) && hasChange) {
+    throw new Error(`fme_change_request.create: body.change must not be sent for operationType ${operationType}.`);
+  }
+  if (hasChange && typeof body.change === "object") {
+    const change = body.change as Record<string, unknown>;
+    if ("title" in change || "comment" in change) {
+      throw new Error("fme_change_request.create: put title/comment on body, not inside body.change.");
+    }
+  }
+  return {
+    resourceType,
+    operationType,
+    resourceName: body.resourceName,
+    ...(hasChange ? { change: body.change } : {}),
+    ...(body.approvers !== undefined ? { approvers: body.approvers } : {}),
+    ...(body.title !== undefined ? { title: body.title } : {}),
+    ...(body.comment !== undefined ? { comment: body.comment } : {}),
+  };
+}
+
+const fmeChangeRequestCreateSchema: BodySchema = {
+  description:
+    "Submit a change to a feature flag definition in one environment. Pass environment_id as a param. The environment's " +
+    "approval settings decide whether it is applied at once (PUBLISHED) or waits (REQUESTED).",
+  fields: [
+    { name: "operationType", type: "string", required: true, description: "CREATE | UPDATE | DELETE | KILL | RESTORE" },
+    { name: "resourceName", type: "string", required: true, description: "Feature flag name (not an id)" },
+    { name: "resourceType", type: "string", required: false, description: "FEATURE_FLAG (default; the only supported value)" },
+    {
+      name: "change",
+      type: "object",
+      required: false,
+      description:
+        "CREATE: the full definition, as in fme_feature_flag_definition create. UPDATE: a JSON Merge Patch, as in " +
+        "fme_feature_flag_definition update. Must be omitted for DELETE, KILL and RESTORE. No title/comment inside.",
+    },
+    {
+      name: "approvers",
+      type: "array",
+      required: false,
+      description:
+        "USER ({type:'USER', email|id}) or GROUP ({type:'GROUP', identifier}) approvers. Required when the environment " +
+        "requires approval; ignored when no gate applies; not allowed (422) under a pipeline gate.",
+      itemType: "object",
+    },
+    { name: "title", type: "string", required: false, description: "Optional short title" },
+    { name: "comment", type: "string", required: false, description: "Optional comment" },
+  ],
+};
 
 function fmeChangeRequestActionBody(input: Record<string, unknown>): Record<string, unknown> {
   const body = (input.body as Record<string, unknown> | undefined) ?? {};
@@ -217,6 +297,9 @@ function applyFmeChangeRequestListQuery(input: Record<string, unknown>): void {
   const environmentIds = toFmeQueryList(input.environment_id);
   if (environmentIds) input.environment_id = environmentIds;
   else delete input.environment_id;
+  // include_diff defaults to false server-side; send it only when true.
+  if (input.include_diff === true || input.include_diff === "true") input.include_diff = true;
+  else delete input.include_diff;
 
   if (input.entity_type === "SEGMENT" && !input.segment_type) {
     throw new Error(
@@ -2583,11 +2666,10 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_change_request",
       displayName: "FME Change Request",
       description:
-        "Change requests (approval workflow items) for feature flag and segment changes. Harness-native only. list is " +
-        "project-scoped by default; pass resource_scope='account' to list across the account. It defaults to pending " +
-        "(REQUESTED); filter=APPROVALS: the caller is an approver; SUBMISSIONS: the caller's own. get and the " +
-        "approve/reject/withdraw actions need org_id + project_id + change_request_id. The API checks the caller's " +
-        "permission (403) and that the status is REQUESTED (409).",
+        "Change requests (approval workflow items) for feature flag and segment changes. Harness-native only. list defaults " +
+        "to pending (REQUESTED) and is project-scoped (resource_scope='account' lists the account). create submits a flag " +
+        "change; get/approve/reject/withdraw take change_request_id. All but list need org_id + project_id. The API checks " +
+        "permission (403) and status (409).",
       toolset: "feature-flags",
       scope: "project",
       supportedScopes: ["account", "project"],
@@ -2622,6 +2704,12 @@ export const featureFlagsToolset: ToolsetDefinition = {
           description: "Segment kind. Required when entity_type=SEGMENT; not allowed otherwise.",
           enum: [...FME_SEGMENT_KINDS],
         },
+        {
+          name: "include_diff",
+          description:
+            "true adds diff {after, changes} to each item. Off by default: for flags diff.after is a full definition, so items can be as large as a flag definition.",
+          type: "boolean",
+        },
         { name: "offset", description: "Pagination offset (default 0)", type: "number" },
         { name: "limit", description: "Page size (1-100, default 100)", type: "number" },
       ],
@@ -2640,6 +2728,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
             environment_id: "environment_id",
             entity_type: "resource_type",
             segment_type: "segment_type",
+            include_diff: "include_diff",
             offset: "offset",
             size: "limit",
             limit: "limit",
@@ -2651,8 +2740,28 @@ export const featureFlagsToolset: ToolsetDefinition = {
           description:
             "List change requests (harness_list size maps to limit; pass offset directly via filters). Defaults to pending " +
             "(REQUESTED) only. Each item has id, status, resourceType, resourceName, resourceId, segmentType (segments " +
-            "only), environment {id, name}, approvalConfig.approvers, title, comment, createdBy, createdAt, modifiedAt; " +
-            "null fields are omitted. Use environment_id values from fme_environment.",
+            "only), operationType, environment {id, name}, approvalConfig {approvers[] with per-approver status, " +
+            "reviewedBy, reviewedAt, comment}, title, comment, createdBy, createdAt, modifiedAt, publishedAt, " +
+            "publishedMetadata; null fields are omitted. diff only with include_diff=true. Use environment_id values " +
+            "from fme_environment.",
+        },
+        create: {
+          method: "POST",
+          path: "",
+          scope: "project",
+          routeResolver: (input, config) => resolveFmeChangeRequestCreateRoute(input, config),
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          queryParams: { environment_id: "environment_id" },
+          bodyBuilder: fmeChangeRequestCreateBody,
+          bodySchema: fmeChangeRequestCreateSchema,
+          responseExtractor: passthrough,
+          description:
+            "Submit a change request for a feature flag definition (org_id + project_id + environment_id required). " +
+            "Returns 201 with status REQUESTED (waits for approval or a pipeline) or PUBLISHED (no gate applied, or a " +
+            "KILL in an environment that allows direct kills: applied at once, and an open request on that flag is " +
+            "auto-rejected), plus diff and governance. Under human approval pass body.approvers; under a pipeline gate " +
+            "do not (422 approversNotAllowed). 409 pendingChangeConflict: an open request exists (its id is in the " +
+            "error). 422 governanceError: a policy blocked it. After a 500, check list/get before resubmitting.",
         },
         get: {
           method: "GET",
@@ -2663,8 +2772,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           description:
             "Get one change request by change_request_id (org_id + project_id required), including each approver's " +
-            "status in approvalConfig.approvers and publishedMetadata once applied. Use it to poll the final status " +
-            "after approve returns SCHEDULED or PROCESSING.",
+            "status in approvalConfig.approvers, publishedMetadata once applied, and diff {after, changes} (the " +
+            "proposed state and its differences from the base). Use it to poll the final status after approve " +
+            "returns SCHEDULED or PROCESSING.",
         },
       },
       executeActions: {
@@ -2706,9 +2816,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
           bodyBuilder: fmeChangeRequestActionBody,
           responseExtractor: passthrough,
           actionDescription:
-            "Withdraw a REQUESTED change request (status WITHDRAWN). Requires org_id, project_id, change_request_id. " +
-            "Optional body comment. Allowed for the submitter and the environment's withdraw-allowed group (else 403). " +
-            "409 invalidState: the change request is not REQUESTED.",
+            "Withdraw a REQUESTED or SCHEDULED change request (status WITHDRAWN). Requires org_id, project_id, " +
+            "change_request_id. Optional body comment. Allowed for the submitter and the environment's withdraw-allowed " +
+            "group (else 403). 409 invalidState: the change request is in any other status.",
           bodySchema: fmeChangeRequestActionSchema,
         },
       },

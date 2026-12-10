@@ -3779,11 +3779,11 @@ describe("fme_change_request", () => {
     expect(getOperation("fme_change_request", "list").skipCompact).toBe(true);
   });
 
-  it("exposes list, get and approve/reject/withdraw only, and supports project and account scope", () => {
+  it("exposes list, get, create and approve/reject/withdraw only, and supports project and account scope", () => {
     const resource = findResource("fme_change_request");
     expect(resource.operations.list).toBeDefined();
     expect(resource.operations.get).toBeDefined();
-    expect(resource.operations.create).toBeUndefined();
+    expect(resource.operations.create).toBeDefined();
     expect(resource.operations.update).toBeUndefined();
     expect(resource.operations.delete).toBeUndefined();
     expect(Object.keys(resource.executeActions ?? {}).sort()).toEqual(["approve", "reject", "withdraw"]);
@@ -3983,6 +3983,163 @@ describe("fme_change_request", () => {
         change_request_id: "cr1",
       }),
     ).rejects.toMatchObject({ statusCode: 403, message: "HTTP 403 forbidden: not an approver" });
+  });
+
+  it("list: include_diff=true is sent, false or absent is dropped", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], limit: 100, offset: 0, totalCount: 0 });
+    const client = makeClient(mockRequest);
+    const scope = { org_id: "o1", project_id: "p1" };
+
+    await registry.dispatch(client, "fme_change_request", "list", { ...scope, include_diff: "true" });
+    await registry.dispatch(client, "fme_change_request", "list", { ...scope, include_diff: false });
+    await registry.dispatch(client, "fme_change_request", "list", scope);
+
+    expect(mockRequest.mock.calls[0]![0].params.include_diff).toBe(true);
+    expect(mockRequest.mock.calls[1]![0].params).not.toHaveProperty("include_diff");
+    expect(mockRequest.mock.calls[2]![0].params).not.toHaveProperty("include_diff");
+  });
+
+  it("withdraw: documents that SCHEDULED can be withdrawn too", () => {
+    expect(findResource("fme_change_request").executeActions?.withdraw?.actionDescription).toMatch(/REQUESTED or SCHEDULED/);
+  });
+
+  describe("create (submit)", () => {
+    const scope = { org_id: "o1", project_id: "p1", environment_id: "env1" };
+    const kill = { operationType: "KILL", resourceName: "my-flag" };
+
+    it("POSTs to /fme/api/v4/change-requests with project scope and environment_id as a query param", async () => {
+      const created = { id: "cr1", status: "REQUESTED", diff: {}, governance: { status: "NONE" } };
+      const mockRequest = vi.fn().mockResolvedValue(created);
+      const client = makeClient(mockRequest);
+
+      const result = await registry.dispatch(client, "fme_change_request", "create", {
+        ...scope,
+        body: {
+          ...kill,
+          approvers: [{ type: "USER", email: "a@example.com" }],
+          title: "Kill it",
+          comment: "",
+          unknownField: "dropped",
+        },
+      });
+
+      const req = firstRequest(mockRequest);
+      expect(req.method).toBe("POST");
+      expect(req.path).toBe("/fme/api/v4/change-requests");
+      expect(req.product).toBeUndefined();
+      expect(req.params).toEqual({
+        account_id: "test-account",
+        organization_identifier: "o1",
+        project_identifier: "p1",
+        environment_id: "env1",
+      });
+      expect(req.body).toEqual({
+        resourceType: "FEATURE_FLAG",
+        operationType: "KILL",
+        resourceName: "my-flag",
+        approvers: [{ type: "USER", email: "a@example.com" }],
+        title: "Kill it",
+        comment: "",
+      });
+      expect(result).toEqual(created);
+    });
+
+    it("forwards change for CREATE and UPDATE", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({ id: "cr1" });
+      const client = makeClient(mockRequest);
+      const change = { trafficAllocation: 50 };
+
+      await registry.dispatch(client, "fme_change_request", "create", {
+        ...scope,
+        body: { operationType: "UPDATE", resourceName: "my-flag", change },
+      });
+
+      expect(firstRequest(mockRequest).body).toMatchObject({ operationType: "UPDATE", change });
+    });
+
+    it("is high_write, never retried, and exposes the body schema", () => {
+      const spec = getOperation("fme_change_request", "create");
+      expect(spec.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
+      expect(spec.bodySchema?.fields.map((f) => f.name)).toEqual([
+        "operationType",
+        "resourceName",
+        "resourceType",
+        "change",
+        "approvers",
+        "title",
+        "comment",
+      ]);
+    });
+
+    it.each([
+      { name: "a missing operationType", body: { resourceName: "f" }, error: /operationType is required/ },
+      { name: "an unknown operationType", body: { operationType: "ARCHIVE", resourceName: "f" }, error: /operationType is required/ },
+      { name: "a missing resourceName", body: { operationType: "KILL" }, error: /resourceName/ },
+      { name: "a SEGMENT resourceType", body: { ...kill, resourceType: "SEGMENT" }, error: /only resourceType FEATURE_FLAG/ },
+      { name: "CREATE without change", body: { operationType: "CREATE", resourceName: "f" }, error: /change is required for operationType CREATE/ },
+      { name: "UPDATE without change", body: { operationType: "UPDATE", resourceName: "f" }, error: /change is required for operationType UPDATE/ },
+      { name: "KILL with change", body: { ...kill, change: {} }, error: /change must not be sent for operationType KILL/ },
+      { name: "DELETE with change", body: { operationType: "DELETE", resourceName: "f", change: {} }, error: /must not be sent for operationType DELETE/ },
+      { name: "title inside change", body: { operationType: "UPDATE", resourceName: "f", change: { title: "t" } }, error: /not inside body.change/ },
+    ])("rejects $name without HTTP", async ({ body, error }) => {
+      const mockRequest = vi.fn().mockResolvedValue({});
+      const client = makeClient(mockRequest);
+
+      await expect(registry.dispatch(client, "fme_change_request", "create", { ...scope, body })).rejects.toThrow(error);
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("requires environment_id and project scope", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({});
+      const client = makeClient(mockRequest);
+      const unconfigured = new Registry(makeConfig({ HARNESS_ORG: undefined, HARNESS_PROJECT: undefined }));
+
+      await expect(
+        registry.dispatch(client, "fme_change_request", "create", { org_id: "o1", project_id: "p1", body: kill }),
+      ).rejects.toThrow(/environment_id/);
+      await expect(
+        unconfigured.dispatch(client, "fme_change_request", "create", { environment_id: "env1", body: kill }),
+      ).rejects.toThrow("fme_change_request: org_id and project_id are required (account is taken from config).");
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("falls back to HARNESS_ORG/HARNESS_PROJECT and keeps project scope with resource_scope='account'", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({ id: "cr1" });
+      const client = makeClient(mockRequest);
+
+      await registry.dispatch(client, "fme_change_request", "create", {
+        environment_id: "env1",
+        resource_scope: "account",
+        body: kill,
+      });
+
+      const params = firstRequest(mockRequest).params as Record<string, unknown>;
+      expect(params.organization_identifier).toBeDefined();
+      expect(params.project_identifier).toBeDefined();
+      expect(params.environment_id).toBe("env1");
+    });
+
+    it("harness_create: posts the change request; HARNESS_READ_ONLY blocks it", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({ id: "cr1", status: "PUBLISHED" });
+      const client = makeClient(mockRequest);
+      const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+      const harnessCreate = publicTool((server) => registerCreateTool(server, registry, client, makeConfig()));
+
+      const result = await harnessCreate({
+        resource_type: "fme_change_request",
+        ...scope,
+        body: kill,
+      });
+      expect(result.isError).toBeFalsy();
+      expect(firstRequest(mockRequest).path).toBe("/fme/api/v4/change-requests");
+
+      mockRequest.mockClear();
+      const readOnly = makeConfig({ HARNESS_READ_ONLY: true });
+      const blocked = publicTool((server) => registerCreateTool(server, new Registry(readOnly), client, readOnly));
+      const blockedResult = await blocked({ resource_type: "fme_change_request", ...scope, body: kill });
+      expect(blockedResult.isError).toBe(true);
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
   });
 });
 

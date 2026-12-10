@@ -118,6 +118,27 @@ describe("fmeChangeRequestErrorParser", () => {
     ).toEqual({ message: "HTTP 409 invalidState: not REQUESTED" });
   });
 
+  it("appends blockingChangeRequestId so the agent can get or withdraw the blocker", () => {
+    expect(
+      fmeChangeRequestErrorParser.parse(
+        { errorType: "pendingChangeConflict", detail: "An open change request already exists", blockingChangeRequestId: "cr-abc123" },
+        { path: "/fme/api/v4/change-requests", status: 409 },
+      ),
+    ).toEqual({ message: "HTTP 409 pendingChangeConflict: An open change request already exists (blocking change request: cr-abc123)" });
+  });
+
+  it("leaves 422 submit errors to the fme-422 parser", () => {
+    const submit422 = { path: "/fme/api/v4/change-requests", status: 422 };
+    expect(fmeChangeRequestErrorParser.match(submit422)).toBe(false);
+    expect(fmeUnprocessableEntityParser.match(submit422)).toBe(true);
+    expect(
+      runErrorParsers(
+        { errorType: "approversRequired", detail: "Environment 'Production' requires approval. Supply at least one approver." },
+        submit422,
+      )?.message,
+    ).toBe("Environment 'Production' requires approval. Supply at least one approver.");
+  });
+
   it("omits errorType when absent and falls back to title", () => {
     expect(fmeChangeRequestErrorParser.parse({ title: "Forbidden" }, { path, status: 403 })).toEqual({
       message: "HTTP 403: Forbidden",

@@ -93,7 +93,10 @@ export const fmeChangeRequestErrorParser: ErrorParser = {
     const parsed = fmeUnprocessableEntityParser.parse(body, ctx);
     if (!parsed?.message) return parsed;
     const errorType = nonEmptyString(body.errorType);
-    return { ...parsed, message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}: ${parsed.message}` };
+    // pendingChangeConflict names the open change request that blocks a submit; the agent can get or withdraw it.
+    const blocking = nonEmptyString(body.blockingChangeRequestId);
+    const suffix = blocking ? ` (blocking change request: ${blocking})` : "";
+    return { ...parsed, message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}: ${parsed.message}${suffix}` };
   },
 };
 
