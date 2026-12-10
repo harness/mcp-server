@@ -1005,16 +1005,10 @@ export function runbookRunExtract(raw: unknown): unknown {
 export function runbookExecutionListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
   const items = Array.isArray(raw.results) ? raw.results : [];
-  const hasMore = raw.hasMoreResults === true;
   return {
     items,
     total: items.length,
-    pagination: {
-      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-      // Only emit a cursor that has a page behind it, so an agent's `while (next_cursor)` loop terminates.
-      next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
-      has_more: hasMore,
-    },
+    pagination: cursorPagination(raw, input),
   };
 }
 
@@ -2675,19 +2669,28 @@ export function projectTimelineEvent(e: unknown): unknown {
 export function timelineListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
   const items = Array.isArray(raw.results) ? raw.results.map(projectTimelineEvent) : [];
-  const hasMore = raw.hasMoreResults === true;
   return {
     items,
     total: items.length,
-    pagination: {
-      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-      // Suppressed on the terminal page: the backend echoes the last event's
-      // cursor even when hasMoreResults is false, so surfacing it unconditionally
-      // makes an agent's `while (next_cursor)` loop re-request the final page
-      // forever. Only ever emit a cursor that has a page behind it.
-      next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
-      has_more: hasMore,
-    },
+    pagination: cursorPagination(raw, input),
+  };
+}
+
+/**
+ * Pagination envelope for the AI-SRE `{ nextPageCursor, hasMoreResults }` cursor APIs.
+ * `next_cursor` is suppressed on the terminal page: the backend echoes the last item's
+ * cursor even when hasMoreResults is false, so surfacing it unconditionally makes an
+ * agent's `while (next_cursor)` loop re-request the final page forever.
+ */
+export function cursorPagination(
+  raw: Record<string, unknown>,
+  input?: Record<string, unknown>,
+): { cursor?: string; next_cursor?: string; has_more: boolean } {
+  const hasMore = raw.hasMoreResults === true;
+  return {
+    cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+    next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
+    has_more: hasMore,
   };
 }
 
@@ -3273,6 +3276,8 @@ export {
   schemaTypesExtract,
   scorecardStatsExtract,
   securityIssueListExtract,
+  transcriptGetExtract,
+  transcriptListExtract,
   unifiedSearchExecuteExtract,
   unifiedSearchListExtract,
   unifiedSearchSourcesExtract,
