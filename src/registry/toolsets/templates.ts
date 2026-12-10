@@ -464,7 +464,7 @@ const templateV1UpdateSchema: BodySchema = {
 const templateDeepLinkPrefix =
   "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/settings/templates";
 
-const templateDeepLink = `${templateDeepLinkPrefix}/{templateIdentifier}`;
+const templateDeepLink = `${templateDeepLinkPrefix}/{templateIdentifier}/template-studio/{templateEntityType}/`;
 
 // v1 operations build their paths with pathBuilder, so the registry never sees a
 // `templateIdentifier` path param and resolves the identifier under the input

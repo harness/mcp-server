@@ -526,10 +526,10 @@ describe("template_v1 create body builder", () => {
 });
 
 describe("template openInHarness deep links", () => {
-  it("get uses /settings/templates/{id} (not /setup/resources/templates)", async () => {
+  it("get builds the Template Studio link from the response entity type", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
     const mockRequest = vi.fn().mockResolvedValue({
-      data: { identifier: "Setup_Uv", name: "Setup Uv" },
+      data: { identifier: "Setup_Uv", name: "Setup Uv", templateEntityType: "Step", storeType: "INLINE" },
     });
     const client = makeClient(mockRequest);
 
@@ -540,7 +540,7 @@ describe("template openInHarness deep links", () => {
     })) as Record<string, unknown>;
 
     expect(result.openInHarness).toBe(
-      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Setup_Uv",
+      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Setup_Uv/template-studio/Step/?storeType=INLINE",
     );
     expect(String(result.openInHarness)).not.toContain("setup/resources");
   });
@@ -647,7 +647,10 @@ describe("template openInHarness deep links", () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
     const mockRequest = vi.fn().mockResolvedValue({
       data: {
-        content: [{ identifier: "Step_A" }, { identifier: "Step_B" }],
+        content: [
+          { identifier: "Step_A", templateEntityType: "Step" },
+          { identifier: "Step_B", templateEntityType: "Step" },
+        ],
         totalElements: 2,
       },
     });
@@ -659,8 +662,8 @@ describe("template openInHarness deep links", () => {
     })) as { items: Array<Record<string, unknown>> };
 
     expect(result.items.map((item) => item.openInHarness)).toEqual([
-      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Step_A",
-      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Step_B",
+      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Step_A/template-studio/Step/",
+      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Step_B/template-studio/Step/",
     ]);
     for (const item of result.items) {
       expect(String(item.openInHarness)).not.toContain("setup/resources");
