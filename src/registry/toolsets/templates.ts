@@ -1,3 +1,4 @@
+import { LIST_ARRAY_KEYS } from "../../utils/deep-links.js";
 import { encodePathSegment } from "../../utils/path.js";
 import YAML from "yaml";
 import type { BodySchema, DeepLinkParamResolverContext, ParamsSchema, PathBuilderConfig, ToolsetDefinition } from "../types.js";
@@ -469,14 +470,26 @@ const templateDeepLink = `${templateDeepLinkPrefix}/{templateIdentifier}/templat
 async function resolveTemplateDeepLinkParams({
   result,
   linkParams,
-}: DeepLinkParamResolverContext): Promise<Record<string, string> | undefined> {
+}: DeepLinkParamResolverContext): Promise<Record<string, string> | null | undefined> {
+  const list = LIST_ARRAY_KEYS.map((key) => result[key]).find(Array.isArray);
+  if (list) {
+    return list.every(
+      (item) =>
+        typeof item !== "object" ||
+        item === null ||
+        (typeof (item as Record<string, unknown>).templateEntityType === "string" &&
+          (item as Record<string, unknown>).templateEntityType !== ""),
+    )
+      ? undefined
+      : null;
+  }
   if (linkParams.templateEntityType) return undefined;
   const response = result.templateResponseDTO;
-  if (!response || typeof response !== "object" || Array.isArray(response)) return undefined;
-  const templateEntityType = (response as Record<string, unknown>).templateEntityType;
-  return typeof templateEntityType === "string" && templateEntityType
-    ? { templateEntityType }
-    : undefined;
+  if (response && typeof response === "object" && !Array.isArray(response)) {
+    const templateEntityType = (response as Record<string, unknown>).templateEntityType;
+    if (typeof templateEntityType === "string" && templateEntityType) return { templateEntityType };
+  }
+  return null;
 }
 
 // v1 operations build their paths with pathBuilder, so the registry never sees a
