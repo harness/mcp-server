@@ -177,8 +177,8 @@ describe("alert — harness_list", () => {
         impactedServices: ["svc-a"],
         description: "short",
         keyEvents: [
-          { timestamp: 1, status: "TRIGGERED", details: "x" },
-          { timestamp: 2, status: "ACKNOWLEDGED", details: "y" },
+          { timestamp: 1, details: "x" },
+          { timestamp: 2, details: "y" },
         ],
         __internalMeta: { trace: "abc" },
       }],
@@ -266,7 +266,7 @@ describe("alert — harness_get", () => {
       title: "CPU spike",
       priority: { id: "p2_error", label: "P2 Error" },
       createdAtTimestamp: 1781776808000,
-      keyEvents: [{ timestamp: 1, status: "TRIGGERED", details: "looking" }],
+      keyEvents: [{ timestamp: 1, details: "looking" }],
       __internalMeta: { trace: "abc" },
       correlationId: "xyz",
     });
@@ -297,7 +297,7 @@ describe("alert — harness_get", () => {
     expect(data.title).toBe("CPU spike");
     expect(data.priority).toEqual({ id: "p2_error", label: "P2 Error" });
     expect(data.createdAtTimestamp).toBe(1781776808000);
-    expect(data.keyEvents).toEqual([{ timestamp: 1, status: "TRIGGERED", details: "looking" }]);
+    expect(data.keyEvents).toEqual([{ timestamp: 1, details: "looking" }]);
     expect(data).not.toHaveProperty("__internalMeta");
     expect(data).not.toHaveProperty("correlationId");
   });
