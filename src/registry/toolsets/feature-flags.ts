@@ -227,20 +227,29 @@ function fmeChangeRequestCreateBody(input: Record<string, unknown>): Record<stri
   if (!FME_CHANGE_REQUEST_OPERATIONS_WITH_CHANGE.includes(operationType) && hasChange) {
     throw new Error(`fme_change_request.create: body.change must not be sent for operationType ${operationType}.`);
   }
-  if (hasChange && typeof body.change === "object") {
+  if (hasChange) {
+    if (typeof body.change !== "object" || Array.isArray(body.change)) {
+      throw new Error(`fme_change_request.create: body.change must be an object for operationType ${operationType}.`);
+    }
     const change = body.change as Record<string, unknown>;
     if ("title" in change || "comment" in change) {
       throw new Error("fme_change_request.create: put title/comment on body, not inside body.change.");
     }
+    if (operationType === "UPDATE" && Object.keys(change).length === 0) {
+      throw new Error("fme_change_request.create: body.change must have at least one property for operationType UPDATE.");
+    }
+  }
+  if (body.approvers !== undefined && body.approvers !== null && !Array.isArray(body.approvers)) {
+    throw new Error("fme_change_request.create: body.approvers must be an array.");
   }
   return {
     resourceType,
     operationType,
     resourceName: body.resourceName,
     ...(hasChange ? { change: body.change } : {}),
-    ...(body.approvers !== undefined ? { approvers: body.approvers } : {}),
-    ...(body.title !== undefined ? { title: body.title } : {}),
-    ...(body.comment !== undefined ? { comment: body.comment } : {}),
+    ...(body.approvers != null ? { approvers: body.approvers } : {}),
+    ...(typeof body.title === "string" ? { title: body.title } : {}),
+    ...(typeof body.comment === "string" ? { comment: body.comment } : {}),
   };
 }
 
@@ -276,7 +285,7 @@ const fmeChangeRequestCreateSchema: BodySchema = {
 
 function fmeChangeRequestActionBody(input: Record<string, unknown>): Record<string, unknown> {
   const body = (input.body as Record<string, unknown> | undefined) ?? {};
-  return body.comment !== undefined ? { comment: body.comment } : {};
+  return typeof body.comment === "string" ? { comment: body.comment } : {};
 }
 
 const fmeChangeRequestActionSchema: BodySchema = {
@@ -2742,7 +2751,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
             "(REQUESTED) only. Each item has id, status, resourceType, resourceName, resourceId, segmentType (segments " +
             "only), operationType, environment {id, name}, approvalConfig {approvers[] with per-approver status, " +
             "reviewedBy, reviewedAt, comment}, title, comment, createdBy, createdAt, modifiedAt, publishedAt, " +
-            "publishedMetadata; null fields are omitted. diff only with include_diff=true. Use environment_id values " +
+            "publishedMetadata; fields may be null. diff only with include_diff=true. Use environment_id values " +
             "from fme_environment.",
         },
         create: {

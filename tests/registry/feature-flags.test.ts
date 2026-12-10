@@ -3873,9 +3873,11 @@ describe("fme_change_request", () => {
 
     await registry.dispatchExecute(client, "fme_change_request", "approve", input);
     await registry.dispatchExecute(client, "fme_change_request", "approve", { ...input, body: { comment: "" } });
+    await registry.dispatchExecute(client, "fme_change_request", "approve", { ...input, body: { comment: null } });
 
     expect(mockRequest.mock.calls[0]![0].body).toEqual({});
     expect(mockRequest.mock.calls[1]![0].body).toEqual({ comment: "" });
+    expect(mockRequest.mock.calls[2]![0].body).toEqual({});
   });
 
   it("actions: keep project scope when resource_scope='account' is passed", async () => {
@@ -4057,6 +4059,40 @@ describe("fme_change_request", () => {
       expect(firstRequest(mockRequest).body).toMatchObject({ operationType: "UPDATE", change });
     });
 
+    it("accepts RESTORE and an explicit FEATURE_FLAG resourceType, and drops null title/comment/approvers/change", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({ id: "cr1" });
+      const client = makeClient(mockRequest);
+
+      await registry.dispatch(client, "fme_change_request", "create", {
+        ...scope,
+        body: {
+          operationType: "RESTORE",
+          resourceName: "my-flag",
+          resourceType: "FEATURE_FLAG",
+          title: null,
+          comment: null,
+          approvers: null,
+          change: null,
+        },
+      });
+
+      expect(firstRequest(mockRequest).body).toEqual({
+        resourceType: "FEATURE_FLAG",
+        operationType: "RESTORE",
+        resourceName: "my-flag",
+      });
+    });
+
+    it("rejects workspace_id (Harness-native only)", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({});
+      const client = makeClient(mockRequest);
+
+      await expect(
+        registry.dispatch(client, "fme_change_request", "create", { ...scope, workspace_id: "ws1", body: kill }),
+      ).rejects.toThrow();
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
     it("is high_write, never retried, and exposes the body schema", () => {
       const spec = getOperation("fme_change_request", "create");
       expect(spec.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
@@ -4081,6 +4117,13 @@ describe("fme_change_request", () => {
       { name: "KILL with change", body: { ...kill, change: {} }, error: /change must not be sent for operationType KILL/ },
       { name: "DELETE with change", body: { operationType: "DELETE", resourceName: "f", change: {} }, error: /must not be sent for operationType DELETE/ },
       { name: "title inside change", body: { operationType: "UPDATE", resourceName: "f", change: { title: "t" } }, error: /not inside body.change/ },
+      { name: "comment inside change", body: { operationType: "CREATE", resourceName: "f", change: { comment: "c" } }, error: /not inside body.change/ },
+      { name: "an empty resourceName", body: { operationType: "KILL", resourceName: "" }, error: /resourceName/ },
+      { name: "a non-string resourceName", body: { operationType: "KILL", resourceName: 7 }, error: /resourceName/ },
+      { name: "a string change", body: { operationType: "UPDATE", resourceName: "f", change: "x" }, error: /change must be an object/ },
+      { name: "an array change", body: { operationType: "CREATE", resourceName: "f", change: [] }, error: /change must be an object/ },
+      { name: "an empty UPDATE change", body: { operationType: "UPDATE", resourceName: "f", change: {} }, error: /at least one property/ },
+      { name: "non-array approvers", body: { ...kill, approvers: "a@example.com" }, error: /approvers must be an array/ },
     ])("rejects $name without HTTP", async ({ body, error }) => {
       const mockRequest = vi.fn().mockResolvedValue({});
       const client = makeClient(mockRequest);
