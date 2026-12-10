@@ -785,12 +785,17 @@ Use `harness_schema` before creating or updating YAML-backed resources so agents
 - Entity schemas include `connector`, `environment`, `service`, `secret`, and `infrastructure`. They are scope-aware (`account`, `org`, or `project`) and require `org_id`/`project_id` when the selected scope requires them.
 - Release Management definitions (`release_process`, `release_activity`) fetch live JSON Schema from RMG `/api/yamlSchema` (not bundled). Pass `scope`, `org_id`, and `project_id` when scoping to org or project.
 - Vendored entity snapshots are used first when they match the runtime account; otherwise the tool falls back to the Harness NG `/yaml-schema` API and caches the result.
+- `cost_graphql` is the CCM GraphQL schema, read live over introspection from `/ccm/api/graphql`. It needs an authenticated client and the `ccm` toolset, and is cached for 10 minutes. Omit `path` to list the root queries, then pass `path=<query>` (typed arguments and return fields), `path=<Type>` (input/object/enum/union members, with `required` flags, defaults and per-field arguments), or `path=<Type>.<member>` for a single field or enum value. Entries cut by the 60-item cap are named in `more_queries` / `omitted_fields` / `omitted_values` and resolve the same way.
 - Omit `path` for a field/section summary, then pass a dot-separated `path` to inspect a nested definition.
 
 Examples:
 
 ```json
 { "resource_type": "pipeline", "path": "pipeline.stages" }
+```
+
+```json
+{ "resource_type": "cost_graphql", "path": "perspectiveGrid" }
 ```
 
 ```json

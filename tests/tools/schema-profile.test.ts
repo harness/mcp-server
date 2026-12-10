@@ -10,7 +10,7 @@ import { registerAllTools } from "../../src/tools/index.js";
 // copy changes; update this only for an intentional full-mode contract change.
 const FULL_MODE_SCHEMA_SHA256 = "421f48171511be3fc0d084994c5f1163f9f15309201500bb59676562da4bf760";
 
-// Measured: tool descriptions + input and output schemas in compact mode. Measured 21372 B total, 3585 B largest tool; headroom is deliberately small (~5%).
+// Measured: tool descriptions + input and output schemas in compact mode. Measured 21961 B total, 3585 B largest tool (harness_schema 2984 B; +138 B for the `cost_graphql` copy, was 21823 B / 2846 B); headroom is deliberately small (~2.5%).
 const COMPACT_TOTAL_BUDGET_BYTES = 22500;
 const COMPACT_PER_TOOL_BUDGET_BYTES = 3800;
 

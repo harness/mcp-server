@@ -164,6 +164,7 @@ All Zod schemas in tool handlers must:
 |------|--------|
 | `src/tools/harness-execute.ts` | Pipeline input-set materialization and runtime-input resolution before execute |
 | `src/tools/entity-schema/live.ts` | Live schema fetch from Harness schema registry endpoints |
+| `src/tools/entity-schema/graphql.ts` | CCM GraphQL schema introspection for `harness_schema` (`cost_graphql`); read-only POST sent with `retryPolicy: "safe"` |
 | `src/tools/diagnose/pipeline.ts` | Multi-step pipeline failure forensics (execution + logs) |
 
 ### 12. File Organization Rules
