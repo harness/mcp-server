@@ -9,7 +9,7 @@
  *   - policy + policy_set support account/org/project via resource_scope
  */
 import { describe, it, expect, vi } from "vitest";
-import { governanceToolset } from "../../src/registry/toolsets/governance.js";
+import { governanceToolset, POLICY_SET_TYPE_ACTIONS } from "../../src/registry/toolsets/governance.js";
 import { Registry } from "../../src/registry/index.js";
 import type { ResourceDefinition, EndpointSpec } from "../../src/registry/types.js";
 import type { Config } from "../../src/config.js";
@@ -356,7 +356,7 @@ describe("SSCA-6347 review: filter enums make asymmetry structural", () => {
     const actionFilter = res.listFilterFields!.find((f) => f.name === "action");
     expect(actionFilter?.enum).toBeDefined();
     expect(actionFilter!.enum).toEqual(
-      expect.arrayContaining(["onrun", "onsave", "onpush", "onstep", "onstepstart"]),
+      expect.arrayContaining(["onrun", "onsave", "onstep", "onstepstart", "onEvaluation"]),
     );
   });
 
@@ -397,11 +397,22 @@ describe("SSCA-6347 review: policy_set body schemas document SBOM type", () => {
     expect(typeField!.description).toContain("sbom_enforcement");
   });
 
-  it("policy_set create schema's 'action' field names the SBOM enforcement action", () => {
+  it("policy_set create schema's 'type' field pairs each type with its allowed actions", () => {
+    const spec = getOp("policy_set", "create");
+    const typeField = spec.bodySchema!.fields.find((f) => f.name === "type");
+    expect(typeField).toBeDefined();
+    expect(typeField!.description).toContain("sbom: onstep");
+    expect(typeField!.description).toContain("upstreamProxy: onEvaluation");
+    expect(typeField!.description).toContain("Dependency Firewall / Upstream Firewall = upstreamProxy");
+    expect(typeField!.enum).toEqual(Object.keys(POLICY_SET_TYPE_ACTIONS));
+  });
+
+  it("policy_set create schema's 'action' enum has no action outside the type map", () => {
     const spec = getOp("policy_set", "create");
     const actionField = spec.bodySchema!.fields.find((f) => f.name === "action");
     expect(actionField).toBeDefined();
-    expect(actionField!.description).toContain("onstep");
+    expect(actionField!.enum).not.toContain("onpush");
+    expect(new Set(actionField!.enum)).toEqual(new Set(Object.values(POLICY_SET_TYPE_ACTIONS).flat()));
   });
 });
 

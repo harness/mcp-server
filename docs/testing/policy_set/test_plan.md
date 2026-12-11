@@ -49,7 +49,7 @@
 - Supports account/org/project via `resource_scope` (default: project)
 - Create body: identifier (required), name (required), action (required), type (required), enabled (required), description (optional), policies (optional array of {identifier, severity}), yaml_version (optional)
 - Update body (PATCH): name, action, type, enabled, description, policies, resource_groups, entity_selector — all optional
-- action values: onrun, onsave, onpush, etc.
+- action values: must be allowed for the type (e.g. pipeline: onrun|onsave|onstepstart, upstreamProxy: onEvaluation, arVersion: onupload)
 - type values: pipeline, connector, service, environment, etc.
 - policies array items: `{ identifier: string, severity: 'warning' | 'error' }`
 - Deep link: `/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/settings/governance/policy-sets/{identifier}`

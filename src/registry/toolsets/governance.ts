@@ -36,7 +36,7 @@ const policyDryRunSchema: BodySchema = {
   description: "Rego to evaluate against recent real evaluation inputs for an entity type. Nothing is saved.",
   fields: [
     { name: "rego", type: "string", required: true, description: "Rego source to evaluate" },
-    { name: "type", type: "string", required: true, description: "Entity type whose recent evaluation inputs are used, e.g. pipeline, featureFlag, connector, secret, template, service, environment" },
+    { name: "type", type: "string", required: true, description: "Entity type whose recent evaluation inputs are used. Same values as policy_set type, e.g. pipeline, featureFlag, upstreamProxy" },
     { name: "identifier", type: "string", required: false, description: "Identifier of an existing policy being edited (also set by resource_id). Checks it exists and you have EDIT permission, otherwise CREATE permission is checked. When rego_version is omitted, the stored version is used" },
     { name: "entityOrgIdentifier", type: "string", required: false, description: "Only use inputs from entities in this org" },
     { name: "entityProjectIdentifier", type: "string", required: false, description: "Only use inputs from entities in this project" },
@@ -45,13 +45,76 @@ const policyDryRunSchema: BodySchema = {
   ],
 };
 
+// Mirrors ValidPolicySetTypeActions in policy-mgmt (internal/enum/common.go); the API rejects any other type/action pair.
+export const POLICY_SET_TYPE_ACTIONS: Record<string, string[]> = {
+  pipeline: ["onrun", "onsave", "onstepstart"],
+  flag: ["onsave"],
+  connector: ["onsave"],
+  secret: ["onsave"],
+  custom: ["onstep"],
+  template: ["onsave"],
+  workspace: ["onsave"],
+  terraformPlan: ["afterTerraformPlan"],
+  terraformPlanCost: ["afterTerraformPlan"],
+  terraformState: ["afterTerraformPlan", "afterTerraformApply"],
+  sbom: ["onstep"],
+  securityTests: ["onstep"],
+  serviceAccount: ["onsave"],
+  apiKey: ["onsave"],
+  token: ["onsave"],
+  repository: ["onsave"],
+  service: ["onsave", "onrun"],
+  environment: ["onsave", "onrun"],
+  infrastructure: ["onsave", "onrun"],
+  override: ["onsave"],
+  variable: ["onsave"],
+  registry: ["onsave"],
+  featureFlag: ["onsave"],
+  featureFlagDefinition: ["onsave"],
+  fmeEnvironment: ["onsave"],
+  fmeSegment: ["onsave"],
+  fmeSegmentDefinition: ["onsave"],
+  upstreamProxy: ["onEvaluation"],
+  gitopsApplication: ["onsave", "onsync"],
+  experiment: ["onsave"],
+  idpEntity: ["onsave"],
+  aiAgent: ["onsave"],
+  awsCdkSynth: ["afterAWSCDKSynth"],
+  ansiblePlaybook: ["onsave"],
+  ansibleInventory: ["onsave"],
+  attestation: ["onstep"],
+  userGroup: ["onsave"],
+  user: ["onsave"],
+  release: ["onrun"],
+  releaseGroup: ["onsave"],
+  process: ["onsave", "onrun"],
+  activity: ["onsave"],
+  serviceMapping: ["onsave"],
+  arVersion: ["onupload"],
+  metric: ["onsave"],
+};
+
+const POLICY_SET_TYPES = Object.keys(POLICY_SET_TYPE_ACTIONS);
+const POLICY_SET_ACTIONS = [...new Set(Object.values(POLICY_SET_TYPE_ACTIONS).flat())];
+const POLICY_SET_TYPE_ACTION_TEXT = Object.entries(POLICY_SET_TYPE_ACTIONS)
+  .map(([type, actions]) => `${type}: ${actions.join("|")}`)
+  .join("; ");
+
+const POLICY_SET_TYPE_DESCRIPTION =
+  "Entity type the set applies to. Valid types and their allowed actions: " + POLICY_SET_TYPE_ACTION_TEXT + ". "
+  + "UI names: Dependency Firewall / Upstream Firewall = upstreamProxy; FME feature flag = featureFlag (legacy FF = flag); "
+  + "Artifact Registry version = arVersion; DB DevOps = custom. "
+  + "For SBOM/SSCA enforcement use 'sbom' (the policies inside this set use 'sbom_enforcement').";
+const POLICY_SET_ACTION_DESCRIPTION =
+  "Enforcement action. Must be one of the actions allowed for the set's type (see the type field), e.g. upstreamProxy only accepts onEvaluation.";
+
 const policySetCreateSchema: BodySchema = {
   description: "OPA policy set definition",
   fields: [
     { name: "identifier", type: "string", required: true, description: "Unique identifier for the policy set" },
     { name: "name", type: "string", required: true, description: "Display name" },
-    { name: "action", type: "string", required: true, description: "Enforcement action: onrun, onsave, onpush, onstep (SBOM enforcement), onstepstart." },
-    { name: "type", type: "string", required: true, description: "Entity type. For SBOM/SSCA enforcement use 'sbom' (the policies inside this set use 'sbom_enforcement'). Other values: pipeline, connector, service, environment, secret, template, infrastructure." },
+    { name: "action", type: "string", required: true, description: POLICY_SET_ACTION_DESCRIPTION, enum: POLICY_SET_ACTIONS },
+    { name: "type", type: "string", required: true, description: POLICY_SET_TYPE_DESCRIPTION, enum: POLICY_SET_TYPES },
     { name: "enabled", type: "boolean", required: true, description: "Whether the policy set is enabled" },
     { name: "description", type: "string", required: false, description: "Description of the policy set" },
     { name: "policies", type: "array", required: false, description: "Policies to include: [{ identifier, severity }]", itemType: "{ identifier: string, severity: 'warning' | 'error' }" },
@@ -63,8 +126,8 @@ const policySetUpdateSchema: BodySchema = {
   description: "OPA policy set update",
   fields: [
     { name: "name", type: "string", required: false, description: "Updated display name" },
-    { name: "action", type: "string", required: false, description: "Updated enforcement action: onrun, onsave, onpush, onstep (SBOM enforcement), onstepstart." },
-    { name: "type", type: "string", required: false, description: "Updated entity type. For SBOM/SSCA enforcement use 'sbom' (policies inside use 'sbom_enforcement'). Other values: pipeline, connector, service, environment, secret, template, infrastructure." },
+    { name: "action", type: "string", required: false, description: POLICY_SET_ACTION_DESCRIPTION, enum: POLICY_SET_ACTIONS },
+    { name: "type", type: "string", required: false, description: POLICY_SET_TYPE_DESCRIPTION, enum: POLICY_SET_TYPES },
     { name: "enabled", type: "boolean", required: false, description: "Enable or disable the policy set" },
     { name: "description", type: "string", required: false, description: "Updated description" },
     { name: "policies", type: "array", required: false, description: "Updated policies: [{ identifier, severity }]", itemType: "{ identifier: string, severity: 'warning' | 'error' }" },
@@ -240,8 +303,8 @@ export const governanceToolset: ToolsetDefinition = {
       deepLinkTemplate: "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/settings/governance/policy-sets/{identifier}",
       listFilterFields: [
         { name: "search_term", description: "Filter policy sets by name or keyword" },
-        { name: "type", description: "Filter by policy-set entity type. For SBOM/SSCA enforcement use 'sbom' (NOT 'sbom_enforcement' or 'ssca_enforcement' — those are valid only for the policy resource and return empty on policy sets).", enum: ["sbom", "pipeline", "connector", "service", "environment", "secret", "template", "infrastructure"] },
-        { name: "action", description: "Filter by enforcement action. SBOM enforcement uses 'onstep'. Other values: onrun (pipeline), onsave, onpush, onstepstart.", enum: ["onrun", "onsave", "onpush", "onstep", "onstepstart"] },
+        { name: "type", description: "Filter by policy-set entity type. For SBOM/SSCA enforcement use 'sbom' (NOT 'sbom_enforcement' or 'ssca_enforcement' — those are valid only for the policy resource and return empty on policy sets).", enum: POLICY_SET_TYPES },
+        { name: "action", description: "Filter by enforcement action. SBOM enforcement uses 'onstep'; upstreamProxy uses 'onEvaluation'. See policy_set create 'type' for which actions each type allows.", enum: POLICY_SET_ACTIONS },
         { name: "sort", description: "Sort field" },
         { name: "identifier_filter", description: "Filter by policy set identifier" },
       ],
@@ -311,8 +374,8 @@ export const governanceToolset: ToolsetDefinition = {
       deepLinkTemplate: "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/settings/governance/evaluation/{id}",
       listFilterFields: [
         { name: "entity", description: "Filter by entity identifier" },
-        { name: "type", description: "Filter by entity type. Matches the evaluated policy_set's type — for SBOM/SSCA enforcement use 'sbom' (NOT 'sbom_enforcement'; that is the policy-level type, not the evaluation-level type). For STO scan-step enforcement use 'securityTests'.", enum: ["sbom", "securityTests", "pipeline", "connector", "service", "environment", "secret", "template", "infrastructure", "custom"] },
-        { name: "action", description: "Filter by enforcement action. SBOM enforcement and STO scan-step (Semgrep/Trivy etc. with enforce.policySets) both use 'onstep'. Pipeline governance uses 'onrun'.", enum: ["onrun", "onsave", "onpush", "onstep", "onstepstart"] },
+        { name: "type", description: "Filter by entity type. Matches the evaluated policy_set's type — for SBOM/SSCA enforcement use 'sbom' (NOT 'sbom_enforcement'; that is the policy-level type, not the evaluation-level type). For STO scan-step enforcement use 'securityTests'.", enum: POLICY_SET_TYPES },
+        { name: "action", description: "Filter by enforcement action. SBOM enforcement and STO scan-step (Semgrep/Trivy etc. with enforce.policySets) both use 'onstep'. Pipeline governance uses 'onrun'.", enum: POLICY_SET_ACTIONS },
         { name: "status", description: "Filter by evaluation status. Pass 'error' to find failing evaluations." },
         { name: "execution_id", description: "Filter by pipeline plan execution ID (e.g. 'drWLj24BRQCHZYeIuaquEQ'). Returns the OPA evaluation(s) that ran for that execution, including STO onstep enforcement evaluations." },
         { name: "created_date_from", description: "Filter evaluations created after this epoch-millis timestamp. ⚠️ IMPORTANT: when omitted, the upstream policy-mgmt API silently defaults to 'past 7 days', which hides older executions. This resource overrides that default to 0 (no lower bound) so execution_id lookups work for arbitrarily old runs. Pass an explicit value only if you want to narrow the window." },
