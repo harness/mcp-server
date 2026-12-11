@@ -2,7 +2,7 @@
 
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fharness%2Fmcp-server.svg)](https://mcptoplist.com/server/glama%2Fharness%2Fmcp-server)
 
-An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 276 resource types.
+An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 284 resource types.
 
 ## Why Use This MCP Server
 
@@ -10,10 +10,10 @@ Most MCP servers map one tool per API endpoint. For a platform as broad as Harne
 
 This server is built differently:
 
-- **11 tools, 276 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
+- **11 tools, 284 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
 - **Full platform coverage.** 45 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
-- **35 prompt templates.** Pre-built prompts for common workflows: build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
+- **36 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
 - **Works everywhere.** Stdio transport for local clients (Claude Desktop, Cursor, Devin Desktop), HTTP transport for remote/shared deployments, Docker and Kubernetes ready.
 - **Zero-config start.** Just provide a Harness API key. Account ID is auto-extracted from PAT and SAT tokens, org/project defaults are optional, and toolset filtering lets you expose only what you need.
 - **Extensible by design.** Adding a new Harness resource means adding a declarative data file — no new tool registration, no schema changes, no prompt updates.
@@ -645,6 +645,7 @@ The server automatically loads environment variables from a `.env` file in the p
 | `HARNESS_READ_ONLY`         | No       | `false`                     | Block all mutating operations (create, update, delete, execute). Only list and get are allowed. Useful for shared/demo environments                                                                                                                   |
 | `HARNESS_SCHEMA_MODE`       | No       | `compact`                   | `compact` (default) or `full`. Compact replaces the per-tool resource-type enum with a plain string and shortens field copy, cutting the tool list sent to the model by about half (see `docs/schema-budget.md`). Types are discovered via `harness_describe`. Set `full` to inline every resource type. |
 | `HARNESS_MCP_APPS`          | No       | `off`                       | [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) views. `off` (default) keeps text-only results. `auto` serves the `ui://harness/app` resource and adds view data to `harness_get`, `harness_execute`, and `harness_status` results only for hosts that declare the `io.modelcontextprotocol/ui` extension; other clients still get unchanged text results |
+| `HARNESS_MCP_SKILLS`        | No       | `auto`                      | Skills over MCP (`io.modelcontextprotocol/skills`, SEP-2640). `auto` (default) advertises session-filtered domain-router skills on `skills/list`, `skills/get`, `resources/read`, and `resources/directory/read`; `off` disables the extension completely |
 | `HARNESS_AUTO_APPROVE_RISK` | No       | `none`                      | Risk-based auto-approve threshold for autonomous workflows. Operations at or below this risk proceed without confirmation. Values: `none`, `low_write`, `medium_write`, `high_write`, `all`. See [Elicitation](#elicitation)                          |
 | `HARNESS_SKIP_ELICITATION`  | No       | `false`                     | **Deprecated** — use `HARNESS_AUTO_APPROVE_RISK=all` instead. Kept for backward compatibility                                                                                                                                                         |
 | `HARNESS_MCP_REQUEST_STATE_KEY` | No   | random per process          | HMAC key (at least 32 bytes) for 2026-07-28 write-confirmation state. Set the same value on every replica so a confirmation can finish on a different process                                                                                       |
@@ -766,9 +767,9 @@ Current multi-scope resources include `connector`, `service`, `environment`, `in
 | `harness_describe` | Discover available resource types, operations, and fields. No API call — returns local registry metadata.                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `harness_schema`   | Fetch exact YAML/JSON Schema definitions and examples for creating/updating resources. Pipeline/template schemas are bundled; connector, environment, service, secret, and infrastructure schemas are scope-aware entity schemas fetched from bundled snapshots or NG `/yaml-schema`; `release_process` and `release_activity` schemas are fetched live from RMG `/api/yamlSchema`. Supports deep drilling via `path`.                                                                                                          |
 | `harness_list`     | List resources of a given type with filtering, search, and pagination.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `harness_get`      | Get a single resource by its identifier.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `harness_get`      | Get a single resource by its identifier, or inspect code-backed resources (YAML, JSON, OPA Rego, HQL grammar) without loading full source into context via `select` (`"outline"` or node selectors such as `"stage:CI/step:test"`, `"rule:deny"`). |
 | `harness_create`   | Create a new resource. Supports inline and remote (Git-backed) pipelines. Prompts for user confirmation via [elicitation](#elicitation).                                                                                                                                                                                                                                                                                                                                                                                        |
-| `harness_update`   | Update an existing resource. Supports inline and remote (Git-backed) pipelines. Prompts for user confirmation via [elicitation](#elicitation).                                                                                                                                                                                                                                                                                                                                                                                  |
+| `harness_update`   | Update an existing resource via full `body` replacement or scoped AST `patches` (`dry_run: true` returns a validated field diff and signed `preview_token`; `preview_token` commits with revision conflict detection). Prompts for user confirmation via [elicitation](#elicitation). |
 | `harness_delete`   | Delete a resource. Prompts for user confirmation via [elicitation](#elicitation). Destructive.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `harness_execute`  | Execute an action on a resource (run/retry pipeline, import pipeline from Git, toggle flag, sync app). Prompts for user confirmation via [elicitation](#elicitation). For pipeline runs, use the runtime-input workflow below (supports `branch`/`tag`/`pr_number`/`commit_sha` shorthand expansion).                                                                                                                                                                                                                           |
 | `harness_search`   | Search across Harness resource types with a single query. Uses semantic routing (local `all-MiniLM-L6-v2` ONNX embeddings, 384-dim) to predict relevant resource types from a `knowledge` corpus indexed at startup — typically narrowing from ~163 types to 1–8 before scatter-gather. Falls back to full keyword scatter-gather when semantic confidence is low. Response includes `semantic_routed` and `types_skipped` when routing fires. See `docs/search-guidelines.md` for how to make new resource types discoverable. |
@@ -802,6 +803,13 @@ Examples:
 ```
 
 Maintainers can refresh the vendored entity snapshots with `pnpm sync-entity-schemas` when Harness entity YAML schemas change.
+
+### Scoped Resource-as-Code Inspection & Patching
+
+For YAML, JSON, OPA Rego (`policy`), and HQL grammar (`kg_grammar`) resources, agents can inspect and patch targeted nodes without loading full source documents into model context:
+
+- **Outline & Scoped Select (`harness_get`):** Pass `select: "outline"` for the structural selector tree and `revision`, or pass node selector(s) such as `"stage:CI/step:integration_tests"`, `"rule:deny"`, or `"rule:joinOperation"`.
+- **Preview & Apply (`harness_update`):** Pass `patches` (`set`, `unset`, `upsert_item`, `remove_item`, `replace_block`) with `dry_run: true` to validate against synced schemas, preserve YAML comments/anchors, protect `<+input>` / `${{ }}` dynamic expressions (unless `replace_dynamic: true`), and obtain a signed `preview_token`. Pass `preview_token` (plus optional `params.idempotency_key`) to apply with revision-conflict detection (`REVISION_CONFLICT`).
 
 ### Tool Examples
 
@@ -1311,7 +1319,7 @@ Harness pipelines can be stored in three ways:
 
 ## Resource Types
 
-276 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
+284 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
 
 ### Platform
 
@@ -1442,7 +1450,7 @@ Both pipeline YAML resource types are available when the pipelines toolset is en
 
 | Resource Type      | List | Get | Create | Update | Delete | Execute Actions |
 | ------------------ | ---- | --- | ------ | ------ | ------ | --------------- |
-| `registry`         | x    | x   |        |        |        |                 |
+| `registry`         | x    | x   |        |        |        | stats, rebuild_index, rebuild_index_status, rebuild_metadata |
 | `artifact`         | x    |     |        |        |        |                 |
 | `artifact_version` | x    |     |        |        |        |                 |
 | `artifact_file`    | x    |     |        |        |        |                 |
@@ -1607,17 +1615,17 @@ Use `harness_execute(resource_type="pr_comment", action="resolve", ...)` to reso
 
 The opt-in `aicr` toolset (`HARNESS_TOOLSETS=+aicr`) reads results from the AI Code Review service for Harness Code pull requests. It needs the service to be reachable on your Harness environment. Pass `org_id` and `project_id` to work in a project, or neither for the account. Name a repository with `repo_id` (plus `org_id`/`project_id`) or with `repo_path` (`<account>/<org>/<project>/<repo>`).
 
-Start with `harness_list resource_type=aicr_review` to see the pull requests that have been reviewed, newest first. Pass an item's `repo_path` and its `number` (as `pr_number`) to `harness_get resource_type=aicr_review` for the review, then use `aicr_finding` for its findings and `aicr_run` for past runs. `aicr_repository` lists the repositories where review is enabled; `aicr_gate`, `aicr_rule`, `aicr_convention` and `aicr_setting` hold the merge gates, team rules, coding conventions and settings.
+Start with `harness_list resource_type=aicr_review` to see the pull requests that have been reviewed, newest first. Pass an item's `repo_path` and its `number` (as `pr_number`) to `harness_get resource_type=aicr_review` for the review, then use `aicr_finding` for its findings and `aicr_run` for past runs. `aicr_repository` lists the repositories that have an AI Code Review config (a disabled one is still listed; the list does not show whether review is on); `aicr_gate`, `aicr_rule`, `aicr_convention` and `aicr_setting` hold the merge gates, team rules, coding conventions and settings.
 
 Actions go through `harness_execute`:
 
 - `aicr_review`: `request_review` starts a review of a pull request, and `review_status` checks how it is going.
 - `aicr_finding`: `dismiss` and `undo_dismiss`.
-- `aicr_repository`: `enable` and `disable`.
+- `aicr_repository`: `enable` and `disable`. `disable` turns off the repository's AI review setting like the Harness UI: it removes the PR triggers and keeps the config, gates, rules, overrides, conventions and past reviews.
 - `aicr_gate` and `aicr_setting`: `set`.
 - `aicr_rule`: `override` turns an inherited rule that is marked overridable off or on for one repository. Rules and conventions are created and updated with `harness_create` and `harness_update`; `harness_delete` archives them instead of erasing them.
 
-Every write asks for approval first, and the prompt says what will change and where. Enabling review, setting gates or settings, and starting a review are high risk; disabling review is destructive. The service ignores some settings for now, and the review's grade, score and per-issue gate results are not exposed yet; the `set` fields and resource descriptions say which.
+Every write asks for approval first, and the prompt says what will change and where. Enabling or disabling review, setting gates or settings, and starting a review are high risk. The service ignores some settings for now. A review's `verdict` and each `aicr_review` list item have its grade, but the score and per-issue gate results are not exposed yet; the `set` fields and resource descriptions say which.
 
 ### Release Management
 
@@ -1740,7 +1748,7 @@ Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id=
 | `fme_rollout_status`                | x    |     |        |        |        |                                           |
 | `fme_rule_based_segment`            | x    | x   | x      |        | x      |                                           |
 | `fme_rule_based_segment_definition` | x    |     |        | x      |        | `enable`, `disable`, `change_request`     |
-| `fme_traffic_type`                  | x    |     |        |        |        |                                           |
+| `fme_traffic_type`                  | x    |     | x      |        | x      |                                           |
 | `fme_identity`                      |      |     | x      | x      |        |                                           |
 | `fme_standard_segment`              | x    | x   |        |        |        |                                           |
 | `fme_segment_keys`                  | x    |     |        | x      |        |                                           |
@@ -1764,7 +1772,7 @@ Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id=
 
 - **`fme_rule_based_segment`** — (Deprecated — see `fme_segment`.) Harness-native mode is rejected on every operation (`list`/`get`/`create`/`delete`) — use `fme_segment` instead; this resource supports only the legacy `workspace_id` contract.
 - **`fme_rule_based_segment_definition`** — (Deprecated — see `fme_segment_definition`.) Harness-native mode is rejected on every operation/action (`list`/`update`/`enable`/`disable`/`change_request`) — use `fme_segment_definition` instead (no `enable`/`disable`/`change_request` equivalent there); this resource supports only the legacy `workspace_id`/`environment_id` contract.
-- **`fme_traffic_type`** — dual-mode `list`. Pass `org_id`+`project_id` (preferred) or the deprecated `workspace_id`. Native pagination uses `offset`/`limit` (max 100; `harness_list` `size` maps to `limit`); results are promoted to `items`/`total`. Each item has `id` and `name` (no `displayAttributeId`).
+- **`fme_traffic_type`** — dual-mode `list`. Pass `org_id`+`project_id` (preferred) or the deprecated `workspace_id`. Native pagination uses `offset`/`limit` (max 100; `harness_list` `size` maps to `limit`); results are promoted to `items`/`total`. Each item has `id` and `name` (no `displayAttributeId`). `create`/`delete` require `org_id`+`project_id` (`/fme/api/v4/traffic-types`): create takes `name` (max 50, `^[a-z][a-z0-9\-_]*$`) and returns 400 for invalid/reserved names or a full project (10 by default), 402 when the account plan enforces the limit, 409 for a duplicate; delete returns 404 for unknown IDs and 409 `hasDependents` while flags, segments, large segments, rule-based segments, or metrics use it.
 - **`fme_identity`** — `create`/`update` are not yet implemented if `org_id`+`project_id` are passed together; otherwise proceeds as a normal legacy call.
 - **`fme_standard_segment`** — deprecated. Legacy `workspace_id` still hits Split v2. Harness-native is rejected — use `fme_segment`.
 - **`fme_segment_keys`** — `list`/`update` remain legacy (`workspace_id` / `environment_id`+`segment_name`). Harness-native (`org_id`+`project_id`) is rejected — use `fme_segment_definition` execute `list_keys`/`add_keys`/`remove_keys`.
@@ -1872,6 +1880,14 @@ In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARN
 | `ai_budget_overview`         |      | x   |        |        |        |                                                                                |
 | `ai_budget_consumption`      | x    |     |        |        |        |                                                                                |
 | `ai_budget_override_request` | x    | x   | x      |        |        | `approve`, `reject`                                                            |
+| `cost_governance_rule`       | x    | x   | x      | x      | x      | `validate`, `dry_run`, `run`, `clone`, `enable_recommendation`, `disable_recommendation`, `last_evaluation`, `targets`, `regions`, `resource_types`, `potential_recommendation_rules` |
+| `cost_governance_rule_set`   | x    | x   | x      | x      | x      |                                                                                |
+| `cost_governance_enforcement` | x   | x   | x      | x      | x      | `enable`, `disable`                                                            |
+| `cost_governance_enforcement_recommendation` | x | x |   | x      |        | `accept`, `dismiss`                                                            |
+| `cost_governance_evaluation` |      | x   |        |        |        | `resources`, `logs`, `actioned_resources`, `rule_yaml`, `refresh_cost`         |
+| `cost_governance_alert`      | x    | x   | x      | x      | x      | `enable`, `disable`, `clone`                                                   |
+
+**Cloud asset governance (`cost_governance_*`).** Cloud Custodian rules, rule sets, scheduled enforcements, evaluations (get by id), and alerts for AWS/Azure/GCP (not the OPA `governance` toolset). `rule.dry_run` only evaluates (medium write); `rule.run` is a **live** run that changes cloud resources (high write), as are enforcement create/update/enable and accepting an enforcement recommendation. Both actions return evaluation ids at once and work asynchronously, so poll `cost_governance_evaluation` until `executionStatus` is `SUCCESS`, `PARTIAL_SUCCESS` or `FAILED`. The server always sends an explicit dry-run flag, ignoring any caller value. Note that `HARNESS_AUTO_APPROVE_RISK=high_write` or `all` skips confirmation for live runs; leave it lower if agents should not run policies unattended. `HARNESS_READ_ONLY=true` blocks every write above. Counts, realised savings, run history and recommendation health are intentionally not resources here: they are queryable through the `knowledge-graph` toolset (`ccm:governance_rule_execution`, `ccm:asset_governance`, `ccm:governance_*`), so enable that toolset alongside `ccm`.
 
 
 ### Software Engineering Insights (SEI)
@@ -1992,6 +2008,14 @@ Security exemption execute workflow:
 
 ## MCP Prompts
 
+### Discovery
+
+
+| Prompt             | Description                                                                                                                                                                                                 | Parameters            |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `discover-harness` | Read official Harness product and developer docs before the first recommendation. Prioritizes CI, CD, and STO, then Platform, API, and Terraform. Returns a source-backed brief and does not call the API. | `focus` (optional)    |
+
+
 ### DevOps
 
 
@@ -2076,7 +2100,7 @@ By default, 45 of 53 toolsets are enabled. Eight toolsets are opt-in and exclude
 - **`ti`** — Test Intelligence (test results reported by CI test steps, via `test_case`). Opt-in until the gateway route to the TI service public API is confirmed on every production environment.
 - **`observability-evaluations`** — Scheduled production-telemetry evaluation rules. Opt-in because it depends on the deployed scoring control plane.
 - **`unified-search`** — Semantic search across every source search-service serves. Opt-in because the backend is not deployed on every cluster and is feature-flagged per account (see [Unified Search](#unified-search)).
-- **`registries-v3`** — Harness Artifact Registry v3 (packages, versions, files, metadata, scans, firewall exceptions). Opt-in until v3 writes land, so agents don't have to disambiguate between v1 registries/artifacts and v3 packages/versions.
+- **`registries-v3`** — Artifact Registry packages, versions and files, with their metadata. Opt-in for now so agents don't have to choose between the `registries` toolset's `artifact` / `artifact_version` and the `package` / `package_version` resources here, which describe the same data. The toolset name follows the API it calls; the resource types carry no version.
 
 ### Adding toolsets with `+` prefix
 
@@ -2140,7 +2164,7 @@ Available toolset names:
 | `feature-flags`         | fme_workspace, fme_environment, fme_feature_flag, fme_feature_flag_definition, fme_rollout_status, fme_rule_based_segment, fme_rule_based_segment_definition, fme_traffic_type, fme_identity, fme_standard_segment, fme_segment_keys, fme_segment, fme_segment_definition, fme_metric, fme_event_type, fme_experiment, fme_experiment_settings, fme_experiment_alerting, fme_experiment_result                       |
 | `gitops`                | gitops_agent, gitops_agent_metrics, gitops_argo_project, gitops_app_project_mapping, gitops_autocreate_log, gitops_application, gitops_cluster, gitops_repository, gitops_applicationset, gitops_repo_credential, gitops_app_event, gitops_pod_log, gitops_managed_resource, gitops_resource_action, gitops_dashboard, gitops_app_resource_tree, gitops_cluster_link |
 | `chaos`                 | chaos_experiment, chaos_experiment_run, chaos_experiment_variable, chaos_component_variable, chaos_input_set, chaos_experiment_template, chaos_probe, chaos_probe_in_run, chaos_probe_template, chaos_infrastructure, chaos_k8s_infrastructure, chaos_enabled_infrastructure, chaos_environment, chaos_hub, chaos_hub_fault, chaos_fault, chaos_fault_template, chaos_fault_experiment_run, chaos_action, chaos_action_template, chaos_loadtest, chaos_loadtest_run, chaos_service, custom_service, chaos_application_map, discovered_agent, discovered_namespace, discovered_service, discovered_network_map, chaos_guard_condition, chaos_guard_rule, chaos_recommendation, chaos_onboarding, chaos_pipeline_onboarding, chaos_risk, chaos_dr_test, scanned_risk, chaos_risk_rule, chaos_risk_scan, chaos_dashboard, chaos_image_registry |
-| `ccm`                   | cost_perspective, cost_perspective_folder, cost_breakdown, cost_timeseries, cost_summary, cost_recommendation, cost_anomaly, cost_anomaly_drilldown, cost_anomaly_summary, cost_budget, cost_budget_variance, cost_budget_group, cost_category, cost_account_overview, cost_filter_value, cost_recommendation_filter, cost_recommendation_count, cost_recommendation_stats, cost_recommendation_detail, cost_commitment, unit_metric, ai_budget, ai_budget_overview, ai_budget_consumption, ai_budget_override_request |
+| `ccm`                   | cost_perspective, cost_perspective_folder, cost_breakdown, cost_timeseries, cost_summary, cost_recommendation, cost_anomaly, cost_anomaly_drilldown, cost_anomaly_summary, cost_budget, cost_budget_variance, cost_budget_group, cost_category, cost_account_overview, cost_filter_value, cost_recommendation_filter, cost_recommendation_count, cost_recommendation_stats, cost_recommendation_detail, cost_commitment, unit_metric, ai_budget, ai_budget_overview, ai_budget_consumption, ai_budget_override_request, cost_governance_rule, cost_governance_rule_set, cost_governance_enforcement, cost_governance_enforcement_recommendation, cost_governance_evaluation, cost_governance_alert |
 | `sei`                   | sei_metric, sei_productivity_metric, sei_dora_metric, sei_team, sei_team_detail, sei_org_tree, sei_org_tree_detail, sei_business_alignment, sei_ai_usage, sei_ai_adoption, sei_ai_impact, sei_ai_raw_metric                                                                                     |
 | `scs`                   | scs_artifact_source, artifact_security, scs_artifact_component, scs_component_search, scs_component_dependencies, scs_artifact_remediation, scs_chain_of_custody, scs_compliance_result, scs_bom_violation, code_repo_security, scs_component_remediation, scs_remediation_pr, scs_auto_pr_config, scs_component_enrichment, scs_component_vulnerability, scs_oss_risk_summary, scs_project_security_overview, scs_sbom_drift, scs_component_drift, scs_sbom |
 | `evidence-vault`        | attestation                                                                                                                                                                                                                                                                                     |
@@ -2161,8 +2185,8 @@ Available toolset names:
 | `iacm`                  | iacm_workspace, iacm_variable_set, iacm_resource, iacm_module, iacm_provider, iacm_workspace_costs, iacm_activity_resource_change                                                                                                                                                               |
 | `ti` *(opt-in)*         | test_case |
 | `ansible` *(opt-in)*    | ansible_inventory, ansible_playbook, ansible_host, ansible_host_activity, ansible_activity                                                                                                                                                                                                      |
-| `registries-v3` *(opt-in)* | package, package_version, package_file, registry_metadata, package_metadata, version_metadata, file_metadata, metadata_key, metadata_value                                                                                                                                                      |
-| `incidents`             | incident                                                                                                                                                                                                                                                                                        |
+| `registries-v3` *(opt-in)* | package, package_version, package_file, registry_metadata, package_metadata, version_metadata, file_metadata, metadata_key, metadata_value, conan_revision                                                                                                                                      |
+| `incidents`             | incident, incident_transcript                                                                                                                                                                                                                                                                   |
 | `alerts`                | alert                                                                                                                                                                                                                                                                                           |
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
@@ -2188,7 +2212,7 @@ Available toolset names:
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
                 | 53 Toolsets (45 default) |
-                |  276 Resource Types|
+                |  284 Resource Types|
                  +--------+---------+
                           |
                  +--------v---------+
@@ -2322,6 +2346,7 @@ src/
     pipeline-yaml.ts
     execution-summary.ts
   prompts/                          # MCP prompt templates
+    discover-harness.ts             # Discovery: learn CI, CD, STO, API, and Terraform from official docs
     build-deploy-app.ts             # DevOps: end-to-end build & deploy workflow
     debug-pipeline.ts               # DevOps: debug failed executions
     create-pipeline.ts              # DevOps: generate pipeline from requirements
@@ -2468,7 +2493,7 @@ HARNESS_AUTO_APPROVE_RISK=high_write
 
 ## Complementary Skills
 
-The Harness MCP server pairs well with **[Harness Skills](https://github.com/harness/harness-skills)** — a collection of ready-made Claude Code skills (slash commands) designed for common Harness workflows. Install them alongside this MCP server to get high-level automation like `/deploy`, `/rollback`, `/triage`, and more without writing custom prompts.
+The Harness MCP server pairs well with **[Harness Skills](https://github.com/harness/harness-skills)** — a collection of ready-made Claude Code skills (slash commands) designed for common Harness workflows. Install them alongside this MCP server to get high-level automation like `/deploy`, `/rollback`, `/triage`, and more without writing custom prompts. Clients that only have this server can run the `discover-harness` prompt first; it reads the same official CI, CD, STO, API, and Terraform sources as the `discover-harness` skill.
 
 ## Troubleshooting & Common Pitfalls
 

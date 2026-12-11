@@ -1,4 +1,4 @@
-import { aiEvalsListExtract, ngExtract, pageExtract } from "../extractors.js";
+import { aiEvalsListExtract, cursorPagination, ngExtract, pageExtract } from "../extractors.js";
 import { asRecord, isRecord } from "../../utils/type-guards.js";
 import { stripInternalMeta } from "../../utils/strip-meta.js";
 import { projectRelatedActivity } from "../toolsets/related-activities.js";
@@ -133,6 +133,8 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (typeof raw.title === "string") slim.title = raw.title;
   if (typeof raw.status === "string") slim.status = raw.status;
   if (raw.severity !== undefined) slim.severity = raw.severity;
+  // template is { shortId, name }; shortId is what create takes as templateShortId
+  if (raw.template !== undefined) slim.template = raw.template;
   if (typeof raw.summary === "string") {
     slim.summary =
       verbose || raw.summary.length <= INCIDENT_LIST_SUMMARY_MAX
@@ -167,6 +169,11 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (verbose && typeof raw.rootCauseTheoriesSha === "string") {
     slim.rootCauseTheoriesSha = raw.rootCauseTheoriesSha;
   }
+  // `[]` means no meetings; the backend omits the field when it couldn't load them, so keep the two apart.
+  if (verbose && Array.isArray(raw.transcripts)) {
+    slim.transcripts = raw.transcripts.map(projectTranscriptSummary);
+    if (typeof raw.transcriptCount === "number") slim.transcriptCount = raw.transcriptCount;
+  }
   if (Array.isArray(raw.relatedActivities) && raw.relatedActivities.length > 0) {
     slim.relatedActivities = raw.relatedActivities.map(projectRelatedActivity);
   }
@@ -188,6 +195,54 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
     if (Array.isArray(issues) && issues.length > 0) out[key] = issues.map(projectRelatedActivityIssue);
   }
   return out;
+}
+
+/** Transcript metadata without sentences: incident-get descriptors and transcript list/get headers. */
+function projectTranscriptSummary(t: unknown): unknown {
+  if (!isRecord(t)) return t;
+  const out: Record<string, unknown> = {};
+  for (const key of ["meetingId", "incidentId", "meetingUrl", "provider", "state"]) {
+    if (typeof t[key] === "string") out[key] = t[key];
+  }
+  for (const key of ["createdAt", "updatedAt", "itemCount"]) {
+    if (typeof t[key] === "number") out[key] = t[key];
+  }
+  return out;
+}
+
+function projectSentence(u: unknown): unknown {
+  if (!isRecord(u)) return u;
+  const out: Record<string, unknown> = {};
+  if (typeof u.speaker === "string") out.speaker = u.speaker;
+  if (typeof u.sentence === "string") out.sentence = u.sentence;
+  if (typeof u.startTime === "number") out.startTime = u.startTime;
+  if (typeof u.endTime === "number") out.endTime = u.endTime;
+  return out;
+}
+
+// A 2xx without the expected arrays is a contract break, not "no meetings": agents use this as the
+// fallback when incident get couldn't load descriptors, so an empty result would read as a false negative.
+function transcriptShapeError(endpoint: string, expected: string, raw: unknown): Error {
+  const got = isRecord(raw) ? `keys [${Object.keys(raw).join(", ")}]` : raw === null ? "null" : typeof raw;
+  return new Error(`Transcript ${endpoint} returned an unexpected payload: expected ${expected}, got ${got}.`);
+}
+
+export function transcriptListExtract(raw: unknown): unknown {
+  if (!isRecord(raw) || !Array.isArray(raw.entities) || typeof raw.totalCount !== "number") {
+    throw transcriptShapeError("list", "{ entities: [...], totalCount: number }", raw);
+  }
+  return { items: raw.entities.map(projectTranscriptSummary), total: raw.totalCount };
+}
+
+export function transcriptGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  if (!isRecord(raw) || !Array.isArray(raw.sentences)) {
+    throw transcriptShapeError("get", "{ transcript, sentences: [...] }", raw);
+  }
+  return {
+    transcript: projectTranscriptSummary(raw.transcript),
+    sentences: raw.sentences.map(projectSentence),
+    pagination: cursorPagination(raw, input),
+  };
 }
 
 // ── Feature Flags, Infrastructure, IDP, STO, CCM, Autonomous Work ───────────

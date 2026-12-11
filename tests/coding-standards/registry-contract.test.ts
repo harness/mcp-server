@@ -7,6 +7,8 @@ import {
   Registry,
   ALL_TOOLSET_NAMES,
   DEPRECATED_RESOURCE_TYPE_ALIASES,
+  invertResourceTypeAliases,
+  mergeResourceTypeAliases,
   NAV_DOMAIN_RESOURCE_ALIASES,
   PREFERRED_RESOURCE_TYPE_NAMES,
   TOOLSET_ALIASES,
@@ -97,6 +99,9 @@ const ALLOWED_DUPLICATE_STATIC_ENDPOINTS = new Set([
   "GET /pipeline/api/pipelines/{pipelineIdentifier}",
   "GET /ccm/api/budgets/{budgetId}",
   "GET /ssca-manager/v1/orgs/{org}/projects/{project}/artifacts/{artifact}/component/remediation",
+  // One delete-by-entry-id endpoint for registry, package, version and file metadata. Each *_metadata
+  // resource registers it so the preflight can check the entry belongs to the entity the call names.
+  "DELETE /har/api/v3/metadata/{id}",
 ]);
 
 const MAX_RESOURCE_DESCRIPTION_CHARS = 500;
@@ -369,6 +374,94 @@ describe("Coding standards — registry resource contract", () => {
     ).toEqual([]);
   });
 
+  it("rejects duplicate canonical resource types at Registry construction", () => {
+    const makeCollisionToolset = (name: string): ToolsetDefinition => ({
+      name,
+      displayName: name,
+      description: "Collision regression fixture",
+      resources: [{
+        resourceType: "shared_collision_resource",
+        displayName: "Shared Collision Resource",
+        description: "Collision regression fixture",
+        toolset: name,
+        scope: "account",
+        identifierFields: [],
+        operations: {},
+      }],
+    });
+
+    expect(() => new Registry(
+      {
+        ...MINIMAL_CONFIG,
+        HARNESS_TOOLSETS: `${MINIMAL_CONFIG.HARNESS_TOOLSETS},+collision-a,+collision-b`,
+      },
+      { additionalToolsets: [makeCollisionToolset("collision-a"), makeCollisionToolset("collision-b")] },
+    )).toThrow(
+      'Duplicate resource_type "shared_collision_resource" registered by toolsets "collision-a" and "collision-b"',
+    );
+  });
+
+  it("allows duplicate definitions in toolsets excluded from the active configuration", () => {
+    const makeCollisionToolset = (name: string): ToolsetDefinition => ({
+      name,
+      displayName: name,
+      description: "Disabled collision fixture",
+      resources: [{
+        resourceType: "disabled_collision_resource",
+        displayName: "Disabled Collision Resource",
+        description: "Disabled collision fixture",
+        toolset: name,
+        scope: "account",
+        identifierFields: [],
+        operations: {},
+      }],
+    });
+
+    const filtered = new Registry(
+      { ...MINIMAL_CONFIG, HARNESS_TOOLSETS: "pipelines" },
+      { additionalToolsets: [makeCollisionToolset("disabled-a"), makeCollisionToolset("disabled-b")] },
+    );
+    expect(filtered.getAllResourceTypes()).toContain("pipeline");
+    expect(filtered.getAllResourceTypes()).not.toContain("disabled_collision_resource");
+  });
+
+  it("rejects an enabled canonical resource that shadows a resource alias", () => {
+    const shadowingToolset: ToolsetDefinition = {
+      name: "alias-shadow-fixture",
+      displayName: "Alias Shadow Fixture",
+      description: "Alias collision regression fixture",
+      resources: [{
+        resourceType: "repo",
+        displayName: "Conflicting Repo",
+        description: "Alias collision regression fixture",
+        toolset: "alias-shadow-fixture",
+        scope: "account",
+        identifierFields: [],
+        operations: {},
+      }],
+    };
+
+    expect(() => new Registry(
+      {
+        ...MINIMAL_CONFIG,
+        HARNESS_TOOLSETS: `${MINIMAL_CONFIG.HARNESS_TOOLSETS},+alias-shadow-fixture`,
+      },
+      { additionalToolsets: [shadowingToolset] },
+    )).toThrow('Resource alias "repo" conflicts with an enabled canonical resource');
+  });
+
+  it("fails loudly when alias composition or inversion encounters conflicting names", () => {
+    expect(() => mergeResourceTypeAliases([
+      ["first", { repo: "repository" }],
+      ["second", { repo: "different_repository" }],
+    ])).toThrow('Resource alias "repo" from second targets "different_repository"');
+
+    expect(invertResourceTypeAliases({ legacy: "preferred" })).toEqual({ preferred: "legacy" });
+    expect(() => invertResourceTypeAliases({ legacy_a: "shared", legacy_b: "shared" })).toThrow(
+      'Resource alias "shared" maps to both "legacy_a" and "legacy_b"',
+    );
+  });
+
   it("ensures every PREFERRED_RESOURCE_TYPE_NAMES entry has a unique, collision-free NAV_DOMAIN_RESOURCE_ALIASES reverse mapping and valid TOOLSET_ALIASES target", () => {
     const preferredValues = Object.values(PREFERRED_RESOURCE_TYPE_NAMES);
     expect(new Set(preferredValues).size).toBe(preferredValues.length);
@@ -391,7 +484,7 @@ describe("Coding standards — registry resource contract", () => {
   });
 
   it("expands TOOLSET_GROUP_ALIASES in explicit, additive (+), and subtractive (-) HARNESS_TOOLSETS modes", () => {
-    // Explicit group selection: "artifacts" -> registries, registries-v3, registries-firewall
+    // Explicit group selection: "artifacts" -> registries, registries-v3, registries-firewall, registries-lifecycle
     const explicitReg = new Registry({
       ...MINIMAL_CONFIG,
       HARNESS_TOOLSETS: "artifacts",
@@ -399,6 +492,7 @@ describe("Coding standards — registry resource contract", () => {
     expect(explicitReg.getAllToolsets().map((t) => t.name).sort()).toEqual([
       "registries",
       "registries-firewall",
+      "registries-lifecycle",
       "registries-v3",
     ]);
 
@@ -411,6 +505,7 @@ describe("Coding standards — registry resource contract", () => {
     expect(additiveNames).toContain("registries");
     expect(additiveNames).toContain("registries-v3");
     expect(additiveNames).toContain("registries-firewall");
+    expect(additiveNames).toContain("registries-lifecycle");
     expect(additiveNames).toContain("pipelines");
 
     // Subtractive group selection: "-sre" removes incidents, alerts, deploys, runbooks, timelines

@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Request, Response } from "express";
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from "@modelcontextprotocol/node";
@@ -23,8 +23,9 @@ import { registerAllResources } from "./resources/index.js";
 import { registerAllPrompts } from "./prompts/index.js";
 import { parseArgs, resolvePort, getVersion } from "./utils/cli.js";
 import { configureElicitation, confirmationRequestStateVerifier } from "./utils/elicitation.js";
+import { configurePreviewSigningKey } from "./code-engine/preview-token.js";
 import { resolveCorsAllowOrigin, resolveHttpHostValidationOptions } from "./utils/http-hosts.js";
-import { createMcpHttpAuthMiddleware, validateHttpAuthForBindHost } from "./utils/http-auth.js";
+import { createMcpHttpAuthMiddleware, isLoopbackBindHost, validateHttpAuthForBindHost } from "./utils/http-auth.js";
 import {
   refreshOAuthSessionCredential,
   registerOAuthProtectedResourceRoutes,
@@ -46,6 +47,7 @@ import { buildHttpHealthResponse } from "./utils/http-health.js";
 import { beginSessionRequest, endSessionRequest, isSessionExpired, type HttpSessionActivity } from "./utils/http-sessions.js";
 import { createHarnessHttpExpressApp } from "./utils/http-app.js";
 import { MCP_APPS_EXTENSION_ID, mcpAppsEnabled } from "./apps/mcp-apps.js";
+import { attachHarnessSkills } from "./skills/index.js";
 
 
 const log = createLogger("main");
@@ -165,6 +167,7 @@ export function createHarnessServer(
     autoApproveRisk: config.HARNESS_AUTO_APPROVE_RISK as import("./registry/types.js").AutoApproveRisk,
     requestStateKey: config.HARNESS_MCP_REQUEST_STATE_KEY,
   });
+  configurePreviewSigningKey(config.HARNESS_MCP_REQUEST_STATE_KEY);
   // Initialize search provider only if we created it (shared instances are pre-initialized)
   if (!sharedSearchManager) {
     searchManager.initialize().then(async () => {
@@ -183,6 +186,7 @@ export function createHarnessServer(
   registerAllTools(server, registry, client, config, undefined, searchManager);
   registerAllResources(server, registry, client, config);
   registerAllPrompts(server);
+  attachHarnessSkills(server, registry, config);
 
   return { server, auditManager, searchManager };
 }
@@ -412,6 +416,20 @@ async function startHttp(config: Config, port: number): Promise<void> {
   const maxBodySize = config.HARNESS_MAX_BODY_SIZE_MB * 1024 * 1024;
   app.use(json({ limit: maxBodySize }));
 
+  if (
+    !isLoopbackBindHost(host) &&
+    (config.HARNESS_MCP_MODE === "multi-user" ||
+      config.HARNESS_MCP_MODE === "oauth" ||
+      config.HARNESS_MCP_MODE === "oauth-proxy") &&
+    (!config.HARNESS_MCP_REQUEST_STATE_KEY ||
+      Buffer.byteLength(config.HARNESS_MCP_REQUEST_STATE_KEY, "utf8") < 32)
+  ) {
+    log.warn(
+      "HARNESS_MCP_REQUEST_STATE_KEY is unset or shorter than 32 bytes in hosted HTTP mode; set a shared >=32-byte key across all replicas so 2026-07-28 confirmations verify across pods",
+      { mode: config.HARNESS_MCP_MODE },
+    );
+  }
+
   // ---- Session store ----
   const sessions = new Map<string, Session>();
   const sharedAuditManager = createAuditManager(config);
@@ -442,6 +460,7 @@ async function startHttp(config: Config, port: number): Promise<void> {
       accountId: oauth?.accountId ?? sessionConfig.HARNESS_ACCOUNT_ID,
       accessToken: oauth?.accessToken,
       appsecApiKey: sessionConfig.HARNESS_APPSEC_SESSION_API_KEY,
+      identitySubject: oauth?.identitySubject,
     };
   }
 
@@ -450,6 +469,7 @@ async function startHttp(config: Config, port: number): Promise<void> {
       ...session.credentials,
       accountId: session.oauthCredential?.accountId ?? session.credentials.accountId,
       accessToken: session.oauthCredential?.accessToken,
+      identitySubject: session.oauthCredential?.identitySubject ?? session.credentials.identitySubject,
     };
   }
   // In HTTP mode: initialize + index static content using a baseline registry (no account needed)
@@ -861,8 +881,19 @@ async function main(): Promise<void> {
   }
 }
 
-const entryArg = process.argv[1];
-if (entryArg && import.meta.url === pathToFileURL(entryArg).href) {
+// Run main() only when this file is the process entrypoint. argv[1] is a symlink
+// when launched via npx / npm bin shims, so resolve it before comparing.
+function isEntrypoint(): boolean {
+  const entryArg = process.argv[1];
+  if (!entryArg) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(entryArg)).href;
+  } catch {
+    return import.meta.url === pathToFileURL(entryArg).href;
+  }
+}
+
+if (isEntrypoint()) {
   main().catch((err) => {
     console.error("Fatal error:", err);
     process.exit(1);

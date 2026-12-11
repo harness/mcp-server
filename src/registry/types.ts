@@ -3,6 +3,17 @@
  */
 
 import type { RequestOptions } from "../client/types.js";
+import type { ResourceCodeSpec } from "../code-engine/types.js";
+
+export type {
+  AddressableCollectionSpec,
+  CodeFormat,
+  DynamicExpressionFlavor,
+  ResourceCodeSpec,
+  YamlChildContainerRule,
+  YamlNodeVariantRule,
+  YamlTreeGrammarSpec,
+} from "../code-engine/types.js";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -404,6 +415,12 @@ export interface EndpointSpec {
    * bodies. Some APIs take scope only in query/path and reject extra body fields.
    */
   skipScopeBodyInjection?: boolean;
+  /**
+   * HTTP statuses this endpoint documents as caused by the request itself (e.g. 405 for an unsupported
+   * package type, 409 for a conflict). They return as a tool error the agent can act on, not a protocol
+   * InternalError. 400 and 404 already do.
+   */
+  userFixableStatuses?: number[];
   /** Override HARNESS_API_TIMEOUT_MS for this endpoint only (milliseconds). */
   timeoutMs?: number;
   /** Declares the risk level and retry behavior for this operation. */
@@ -597,6 +614,13 @@ export interface ResourceDefinition {
    * consumed outside this process via `harness_describe(resource_type=...)`.
    */
   reviewCard?: ReviewCardSpec;
+  /**
+   * Optional declarative Resource-as-Code metadata configuring scoped inspection
+   * (`harness_get` `view='outline'` / `select`) and structured patching
+   * (`harness_update` `patches` / `dry_run` / `preview_token`).
+   * Pure JSON data (no functions) — surfaced via `harness_describe`.
+   */
+  codeSpec?: ResourceCodeSpec;
   /** Execution guidance for LLMs. Describes how to discover and provide runtime inputs. */
   executeHint?: string;
   /** CRUD endpoint mappings */

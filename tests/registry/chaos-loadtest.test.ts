@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import YAML from "yaml";
 import { Registry } from "../../src/registry/index.js";
+import { compactItems } from "../../src/utils/compact.js";
 import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 
@@ -1498,6 +1499,249 @@ describe("chaos_loadtest execute actions", () => {
       });
       expect(result).toMatchObject({ toolType: "K6", fileName: "recorded-flow.js", script });
       expect(result).not.toHaveProperty("scriptContent");
+    });
+  });
+
+  // ── Managed infrastructure ────────────────────────────────────────────
+  describe("managed_infra", () => {
+    it("create (K6): sends managedInfra: true, targetType: kubernetes, omits env/infra/serviceReferences and YAML envId/infraId", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({ identity: "k6managed", managedInfra: true });
+      const client = makeClient(mockRequest);
+
+      await registry.dispatch(client, "chaos_loadtest", "create", {
+        org_id: "o",
+        project_id: "p",
+        name: "k6-managed",
+        tool_type: "K6",
+        managed_infra: true,
+        target_url: "https://api.example.com",
+        script: K6_SCRIPT,
+        users: 50,
+        duration_sec: 120,
+        worker_count: 2,
+      });
+
+      const body = mockRequest.mock.calls[0][0].body as Record<string, unknown>;
+      expect(body.managedInfra).toBe(true);
+      expect(body.targetType).toBe("kubernetes");
+      expect(body.environmentIdentifier).toBeUndefined();
+      expect(body.infraIdentifier).toBeUndefined();
+      expect(body.environment_id).toBeUndefined();
+      expect(body.infra_id).toBeUndefined();
+      expect(body.serviceReferences).toBeUndefined();
+
+      const manifest = YAML.parse(Buffer.from(body.yaml as string, "base64").toString("utf8"));
+      expect(manifest.spec.managedInfra).toBe(true);
+      expect(manifest.spec.targetType).toBe("kubernetes");
+      expect(manifest.spec.infraType).toBe("kubernetes");
+      expect(manifest.spec.envId).toBeUndefined();
+      expect(manifest.spec.infraId).toBeUndefined();
+      expect(manifest.metadata.serviceReferences).toBeUndefined();
+    });
+
+    it("create (Locust): defaults targetType to kubernetes when managed_infra=true", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({ identity: "locustmanaged", managedInfra: true });
+      const client = makeClient(mockRequest);
+
+      await registry.dispatch(client, "chaos_loadtest", "create", {
+        org_id: "o",
+        project_id: "p",
+        name: "locust-managed",
+        managed_infra: true,
+        script: SCRIPT,
+        users: 25,
+      });
+
+      const body = mockRequest.mock.calls[0][0].body as Record<string, unknown>;
+      expect(body.managedInfra).toBe(true);
+      expect(body.targetType).toBe("kubernetes");
+      expect(body.toolType).toBe("Locust");
+    });
+
+    it("create: rejects missing environment_id/infra_id when managed_infra is false or omitted", async () => {
+      const mockRequest = vi.fn();
+      const client = makeClient(mockRequest);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "create", {
+          org_id: "o", project_id: "p", name: "missing-infra", script: SCRIPT,
+        }),
+      ).rejects.toThrow(/environment_id and infra_id required/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "create", {
+          org_id: "o", project_id: "p", name: "missing-infra-false", managed_infra: false, script: SCRIPT,
+        }),
+      ).rejects.toThrow(/environment_id and infra_id required/);
+
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("create: rejects conflicting owned-infra fields, non-k8s target_type, or non-boolean managed_infra", async () => {
+      const mockRequest = vi.fn();
+      const client = makeClient(mockRequest);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "create", {
+          org_id: "o", project_id: "p", name: "bad-1", managed_infra: true, environment_id: "e1", script: SCRIPT,
+        }),
+      ).rejects.toThrow(/environment_id and infra_id must be omitted/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "create", {
+          org_id: "o", project_id: "p", name: "bad-2", managed_infra: true, infra_id: "i1", script: SCRIPT,
+        }),
+      ).rejects.toThrow(/environment_id and infra_id must be omitted/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "create", {
+          org_id: "o", project_id: "p", name: "bad-3", managed_infra: true, service_references: ["svc-1"], script: SCRIPT,
+        }),
+      ).rejects.toThrow(/service_references cannot be set/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "create", {
+          org_id: "o", project_id: "p", name: "bad-4", managed_infra: true, target_type: "machine-chaos-linux", script: SCRIPT,
+        }),
+      ).rejects.toThrow(/target_type='kubernetes'/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "create", {
+          org_id: "o", project_id: "p", name: "bad-5", managed_infra: "false", environment_id: "e1", infra_id: "i1", script: SCRIPT,
+        }),
+      ).rejects.toThrow(/must be a boolean/);
+
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("update: switches to managed_infra=true (sends targetType=kubernetes) and preserves explicit managed_infra=false", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({});
+      const client = makeClient(mockRequest);
+
+      await registry.dispatch(client, "chaos_loadtest", "update", {
+        loadtest_id: "lt-1", org_id: "o", project_id: "p",
+        managed_infra: true,
+      });
+      expect(mockRequest.mock.calls[0][0].body).toEqual({
+        managedInfra: true,
+        targetType: "kubernetes",
+      });
+
+      await registry.dispatch(client, "chaos_loadtest", "update", {
+        loadtest_id: "lt-1", org_id: "o", project_id: "p",
+        managed_infra: false,
+        environment_id: "env-1",
+        infra_id: "infra-1",
+      });
+      expect(mockRequest.mock.calls[1][0].body).toEqual({
+        managedInfra: false,
+        environmentIdentifier: "env-1",
+        infraIdentifier: "infra-1",
+      });
+    });
+
+    it("update: rejects managed_infra=true with conflicting owned-infra fields, non-string types, or blank updates", async () => {
+      const mockRequest = vi.fn();
+      const client = makeClient(mockRequest);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "update", {
+          loadtest_id: "lt-1", org_id: "o", project_id: "p",
+          managed_infra: true, infra_id: "infra-1",
+        }),
+      ).rejects.toThrow(/environment_id and infra_id must be omitted/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "update", {
+          loadtest_id: "lt-1", org_id: "o", project_id: "p",
+          managed_infra: true, environment_id: "",
+        }),
+      ).rejects.toThrow(/environment_id and infra_id must be omitted/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "update", {
+          loadtest_id: "lt-1", org_id: "o", project_id: "p",
+          managed_infra: true, target_type: "machine-chaos-linux",
+        }),
+      ).rejects.toThrow(/target_type='kubernetes'/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "update", {
+          loadtest_id: "lt-1", org_id: "o", project_id: "p",
+          managed_infra: true, target_type: ["kubernetes"],
+        }),
+      ).rejects.toThrow(/'target_type' must be a string/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "update", {
+          loadtest_id: "lt-1", org_id: "o", project_id: "p",
+          environment_id: "   ",
+        }),
+      ).rejects.toThrow(/'environment_id' cannot be empty/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "update", {
+          loadtest_id: "lt-1", org_id: "o", project_id: "p",
+          infra_id: "",
+        }),
+      ).rejects.toThrow(/'infra_id' cannot be empty/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "update", {
+          loadtest_id: "lt-1", org_id: "o", project_id: "p",
+          target_type: "",
+        }),
+      ).rejects.toThrow(/'target_type' cannot be empty/);
+
+      await expect(
+        registry.dispatch(client, "chaos_loadtest", "create", {
+          org_id: "o", project_id: "p", name: "arr-target",
+          target_type: ["kubernetes"], environment_id: "e1", infra_id: "i1", script: SCRIPT,
+        }),
+      ).rejects.toThrow(/'target_type' must be a string/);
+
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("list & get: extracts and compacts managedInfra while stripping bulky fields", async () => {
+      const mockRequest = vi.fn().mockResolvedValue({
+        items: [
+          {
+            identity: "k6-m",
+            name: "K6 Managed",
+            toolType: "K6",
+            targetType: "kubernetes",
+            managedInfra: true,
+            yaml: "a2luZDogTG9hZFRlc3Q=",
+            toolConfig: { k6: { mode: "script" } },
+          },
+        ],
+        pagination: { totalItems: 1 },
+      });
+      const client = makeClient(mockRequest);
+
+      const listRes = (await registry.dispatch(client, "chaos_loadtest", "list", {
+        org_id: "o", project_id: "p",
+      })) as { items: Array<Record<string, unknown>> };
+      expect(listRes.items[0].managedInfra).toBe(true);
+
+      const compactFn = registry.getResource("chaos_loadtest").compactItem;
+      const [slim] = compactItems(listRes.items, compactFn);
+      expect(slim.managedInfra).toBe(true);
+      expect(slim.yaml).toBeUndefined();
+      expect(slim.toolConfig).toBeUndefined();
+
+      const getMock = vi.fn().mockResolvedValue({
+        identity: "k6-m",
+        name: "K6 Managed",
+        toolType: "K6",
+        targetType: "kubernetes",
+        managedInfra: true,
+      });
+      const getRes = (await registry.dispatch(makeClient(getMock), "chaos_loadtest", "get", {
+        org_id: "o", project_id: "p", loadtest_id: "k6-m",
+      })) as Record<string, unknown>;
+      expect(getRes.managedInfra).toBe(true);
     });
   });
 });
