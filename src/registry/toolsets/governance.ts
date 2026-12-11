@@ -5,6 +5,11 @@ import { v1ListExtract, passthrough, governanceEvaluationListExtract } from "../
 // Body schemas (for harness_describe output)
 // ---------------------------------------------------------------------------
 
+const REGO_VERSION_DESCRIPTION =
+  "Rego language version: 'v0' or 'v1'. Write v1 syntax with `import rego.v1` and send 'v1'. "
+  + "If the API replies that v1 is not enabled for the account, resend the same body without rego_version (stored as v0, evaluates the same). "
+  + "Never send 'v0' with `import rego.v1`. Omitted means v0 on create; on update the stored version is kept.";
+
 const policyCreateSchema: BodySchema = {
   description: "OPA policy definition",
   fields: [
@@ -14,6 +19,7 @@ const policyCreateSchema: BodySchema = {
     { name: "git_connector_ref", type: "string", required: false, description: "Git connector reference for remote policy storage" },
     { name: "git_path", type: "string", required: false, description: "Path within the git repo" },
     { name: "git_repo", type: "string", required: false, description: "Git repository name" },
+    { name: "rego_version", type: "string", required: false, description: REGO_VERSION_DESCRIPTION, enum: ["v0", "v1"] },
   ],
 };
 
@@ -22,6 +28,20 @@ const policyUpdateSchema: BodySchema = {
   fields: [
     { name: "name", type: "string", required: false, description: "Updated display name" },
     { name: "rego", type: "string", required: false, description: "Updated Rego policy source code" },
+    { name: "rego_version", type: "string", required: false, description: REGO_VERSION_DESCRIPTION, enum: ["v0", "v1"] },
+  ],
+};
+
+const policyDryRunSchema: BodySchema = {
+  description: "Rego to evaluate against recent real evaluation inputs for an entity type. Nothing is saved.",
+  fields: [
+    { name: "rego", type: "string", required: true, description: "Rego source to evaluate" },
+    { name: "type", type: "string", required: true, description: "Entity type whose recent evaluation inputs are used, e.g. pipeline, featureFlag, connector, secret, template, service, environment" },
+    { name: "identifier", type: "string", required: false, description: "Identifier of an existing policy being edited (also set by resource_id). Checks it exists and you have EDIT permission, otherwise CREATE permission is checked. When rego_version is omitted, the stored version is used" },
+    { name: "entityOrgIdentifier", type: "string", required: false, description: "Only use inputs from entities in this org" },
+    { name: "entityProjectIdentifier", type: "string", required: false, description: "Only use inputs from entities in this project" },
+    { name: "action", type: "string", required: false, description: "Policy set action the inputs were evaluated for, e.g. onrun, onsave" },
+    { name: "rego_version", type: "string", required: false, description: "Rego language version of the supplied rego: 'v0' or 'v1'. Same rules as policy create: send 'v1' for `import rego.v1` code; if v1 is not enabled for the account, resend without it", enum: ["v0", "v1"] },
   ],
 };
 
@@ -53,6 +73,17 @@ const policySetUpdateSchema: BodySchema = {
   ],
 };
 
+/** Builds the dry-run body from `body`, taking `identifier` from resource_id when not set. */
+function policyDryRunBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body && typeof input.body === "object" && !Array.isArray(input.body)
+    ? { ...(input.body as Record<string, unknown>) }
+    : {};
+  if (body.identifier === undefined && typeof input.policy_id === "string" && input.policy_id !== "") {
+    body.identifier = input.policy_id;
+  }
+  return body;
+}
+
 // ---------------------------------------------------------------------------
 // Toolset definition
 // ---------------------------------------------------------------------------
@@ -66,7 +97,8 @@ export const governanceToolset: ToolsetDefinition = {
     {
       resourceType: "policy",
       displayName: "OPA Policy",
-      description: "OPA Rego policy for Harness governance. Supports full CRUD. "
+      description: "OPA Rego policy for Harness governance. Supports full CRUD plus execute action 'dry_run' to test Rego against recent real evaluation inputs without saving. "
+        + "Policies carry a rego_version ('v0' or 'v1'), returned by get and accepted on create/update; see the rego_version body field for how to choose it. "
         + "Use resource_scope='account'|'org'|'project' to target account-, org-, or project-level policies. Default is project. "
         + "Use this for SCS/SBOM enforcement — create deny-list or allow-list policies that control which components are permitted in your supply chain. "
         + "Policies are written in Rego and evaluated against SBOM components during enforcement. "
@@ -86,7 +118,7 @@ export const governanceToolset: ToolsetDefinition = {
       codeSpec: {
         format: "rego",
         sourcePaths: ["rego"],
-        writeShape: { field: "rego", carryFields: ["name"] },
+        writeShape: { field: "rego", carryFields: ["name", "rego_version"] },
       },
       deepLinkTemplate: "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/settings/governance/policies/edit/{identifier}",
       listFilterFields: [
@@ -121,7 +153,7 @@ export const governanceToolset: ToolsetDefinition = {
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { policy_id: "identifier" },
           responseExtractor: passthrough,
-          description: "Get an OPA policy by identifier, including its Rego source",
+          description: "Get an OPA policy by identifier, including its Rego source and rego_version ('v0' or 'v1')",
         },
         create: {
           method: "POST",
@@ -149,6 +181,23 @@ export const governanceToolset: ToolsetDefinition = {
           pathParams: { policy_id: "identifier" },
           responseExtractor: passthrough,
           description: "Delete an OPA policy",
+        },
+      },
+      executeActions: {
+        dry_run: {
+          method: "POST",
+          path: "/pm/api/v1/policies/dry-run",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          // Scope is carried by the query params; the dry-run body has its own entity* fields.
+          skipScopeBodyInjection: true,
+          skipDeepLink: true,
+          bodyBuilder: policyDryRunBody,
+          bodySchema: policyDryRunSchema,
+          responseExtractor: passthrough,
+          actionDescription: "Evaluate Rego against recent real evaluation inputs for an entity type without saving anything. "
+            + "Call: harness_execute(resource_type='policy', action='dry_run', body={ rego, type, ... }); pass resource_id to test an edit of an existing policy. "
+            + "Returns { summary: { total, passed, failed, errors }, results: [{ entity, status: 'pass'|'fail'|'error', deny_messages, error, source, source_evaluation_id }] }. "
+            + "Read-only from the platform's view, so it needs no confirmation and is allowed when HARNESS_READ_ONLY=true.",
         },
       },
     },

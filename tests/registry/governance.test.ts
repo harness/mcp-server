@@ -497,3 +497,141 @@ describe("policy and policy_set multi-scope support", () => {
     },
   );
 });
+
+// ─── Rego v1: rego_version on create/update, dry_run action ─────────────────
+
+describe("policy rego_version", () => {
+  it.each(["create", "update"] as const)("%s body schema declares an optional v0/v1 rego_version", (op) => {
+    const field = getOp("policy", op).bodySchema!.fields.find((f) => f.name === "rego_version");
+    expect(field).toMatchObject({ type: "string", required: false, enum: ["v0", "v1"] });
+    expect(field!.description).toContain("import rego.v1");
+    expect(field!.description).toContain("not enabled");
+  });
+
+  it("get description says rego_version is returned", () => {
+    expect(getOp("policy", "get").description).toContain("rego_version");
+  });
+
+  it("code-edit writes carry rego_version so patching a v1 policy keeps its version", () => {
+    expect(findResource("policy").codeSpec?.writeShape).toMatchObject({
+      carryFields: expect.arrayContaining(["rego_version"]),
+    });
+  });
+
+  it.each([
+    ["create", { identifier: "p1", name: "P1", rego: "package x\nimport rego.v1", rego_version: "v1" }],
+    ["update", { rego: "package x\nimport rego.v1", rego_version: "v1" }],
+  ] as const)("%s forwards rego_version in the request body", async (op, body) => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+    const mockRequest = vi.fn().mockResolvedValue({});
+
+    await registry.dispatch(makeClient(mockRequest), "policy", op, { policy_id: "p1", body });
+
+    const call = mockRequest.mock.calls[0][0] as { body: Record<string, unknown> };
+    expect(call.body).toMatchObject(body);
+  });
+});
+
+describe("policy dry_run execute action", () => {
+  const dryRunInput = {
+    body: {
+      rego: "package x\nimport rego.v1\ndeny contains msg if { msg := \"no\" }",
+      type: "pipeline",
+      action: "onrun",
+      entityOrgIdentifier: "default",
+      rego_version: "v1",
+    },
+  };
+
+  it("is a read-risk, safe-retry POST to the dry-run endpoint", () => {
+    const spec = findResource("policy").executeActions!.dry_run;
+    expect(spec.method).toBe("POST");
+    expect(spec.path).toBe("/pm/api/v1/policies/dry-run");
+    expect(spec.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+  });
+
+  it("body schema requires rego and type and lists the optional fields", () => {
+    const fields = findResource("policy").executeActions!.dry_run.bodySchema!.fields;
+    expect(fields.filter((f) => f.required).map((f) => f.name)).toEqual(["rego", "type"]);
+    expect(fields.map((f) => f.name)).toEqual(
+      expect.arrayContaining(["identifier", "entityOrgIdentifier", "entityProjectIdentifier", "action", "rego_version"]),
+    );
+  });
+
+  it("sends the body unchanged with scope in query params only", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+    const mockRequest = vi.fn().mockResolvedValue({ summary: { total: 0, passed: 0, failed: 0, errors: 0 }, results: [] });
+
+    const result = await registry.dispatchExecute(makeClient(mockRequest), "policy", "dry_run", dryRunInput);
+
+    const call = mockRequest.mock.calls[0][0] as { method: string; path: string; params: Record<string, unknown>; body: unknown };
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/pm/api/v1/policies/dry-run");
+    expect(call.params).toMatchObject({ orgIdentifier: "default", projectIdentifier: "test-project" });
+    expect(call.body).toEqual(dryRunInput.body);
+    expect(result).toEqual({ summary: { total: 0, passed: 0, failed: 0, errors: 0 }, results: [] });
+  });
+
+  it("respects resource_scope=account (no org/project query params)", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+    const mockRequest = vi.fn().mockResolvedValue({});
+
+    await registry.dispatchExecute(makeClient(mockRequest), "policy", "dry_run", { ...dryRunInput, resource_scope: "account" });
+
+    const call = mockRequest.mock.calls[0][0] as { params: Record<string, unknown> };
+    expect(call.params.orgIdentifier).toBeUndefined();
+    expect(call.params.projectIdentifier).toBeUndefined();
+  });
+
+  it("uses resource_id (policy_id) as the identifier for edit mode, but explicit identifier wins", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "policy", "dry_run", { ...dryRunInput, policy_id: "existing" });
+    await registry.dispatchExecute(client, "policy", "dry_run", {
+      body: { ...dryRunInput.body, identifier: "explicit" },
+      policy_id: "existing",
+    });
+
+    const bodies = mockRequest.mock.calls.map((c) => (c[0] as { body: Record<string, unknown> }).body);
+    expect(bodies[0].identifier).toBe("existing");
+    expect(bodies[1].identifier).toBe("explicit");
+  });
+
+  it("does not mutate the caller's body", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+    const input = { body: { rego: "package x", type: "pipeline" }, policy_id: "existing" };
+
+    await registry.dispatchExecute(makeClient(), "policy", "dry_run", input);
+
+    expect(input.body).toEqual({ rego: "package x", type: "pipeline" });
+  });
+
+  it("rejects a body missing rego or type before calling the API", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+    const mockRequest = vi.fn();
+
+    await expect(
+      registry.dispatchExecute(makeClient(mockRequest), "policy", "dry_run", { body: { rego: "package x" } }),
+    ).rejects.toThrow(/Missing required fields for policy: type/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("is allowed when HARNESS_READ_ONLY=true while policy writes stay blocked", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance", HARNESS_READ_ONLY: true }));
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    await expect(registry.dispatchExecute(client, "policy", "dry_run", dryRunInput)).resolves.toBeDefined();
+    await expect(
+      registry.dispatch(client, "policy", "create", { body: { identifier: "p", name: "p", rego: "package x" } }),
+    ).rejects.toThrow(/Read-only mode/);
+  });
+
+  it("is listed with its body fields by describe()", () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+    expect(registry.getResource("policy").executeActions).toHaveProperty("dry_run");
+    expect(JSON.stringify(registry.describe())).toContain("dry_run");
+  });
+});

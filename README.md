@@ -1976,9 +1976,13 @@ Security exemption execute workflow:
 
 | Resource Type       | List | Get | Create | Update | Delete | Execute Actions |
 | ------------------- | ---- | --- | ------ | ------ | ------ | --------------- |
-| `policy`            | x    | x   | x      | x      | x      |                 |
+| `policy`            | x    | x   | x      | x      | x      | `dry_run`       |
 | `policy_set`        | x    | x   | x      | x      | x      |                 |
 | `policy_evaluation` | x    | x   |        |        |        |                 |
+
+**Rego v1.** `policy` create/update accept an optional `rego_version` (`v0` or `v1`), and `get` returns it. Write v1 syntax with `import rego.v1` and send `rego_version: "v1"`. If the API replies that v1 is not enabled for the account, resend the same body without `rego_version` (stored as v0, evaluates the same). Never send `v0` with `import rego.v1`.
+
+**Policy dry run.** `harness_execute(resource_type="policy", action="dry_run", body={rego, type, ...})` evaluates Rego against recent real evaluation inputs for an entity type without saving anything, and returns `{summary: {total, passed, failed, errors}, results: [...]}`. Body fields: `rego` and `type` (required), `identifier` (an existing policy being edited; `resource_id` also sets it), `entityOrgIdentifier`, `entityProjectIdentifier`, `action` (e.g. `onrun`, `onsave`), `rego_version`. It is a read-risk action: no confirmation prompt, and it is allowed when `HARNESS_READ_ONLY=true`.
 
 
 ### Deployment Freeze

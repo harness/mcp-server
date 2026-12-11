@@ -3827,6 +3827,29 @@ pipeline:
     expect(roRequest).toHaveBeenCalledTimes(1);
   });
 
+  it("policy dry_run runs in read-only mode without a confirmation prompt and maps resource_id to identifier", async () => {
+    const roServer = makeMcpServer("decline");
+    const roRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance", HARNESS_READ_ONLY: true }));
+    const roRequest = vi.fn().mockResolvedValue({ summary: { total: 1, passed: 1, failed: 0, errors: 0 }, results: [] });
+    const roClient = makeClient(roRequest);
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerExecuteTool(roServer, roRegistry, roClient, makeConfig({ HARNESS_READ_ONLY: true }));
+
+    const result = await roServer.call("harness_execute", {
+      resource_type: "policy",
+      action: "dry_run",
+      resource_id: "my_policy",
+      body: { rego: "package x", type: "pipeline" },
+    });
+
+    expect(result.isError).toBeUndefined();
+    const call = roRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/pm/api/v1/policies/dry-run");
+    expect(call.body).toEqual({ rego: "package x", type: "pipeline", identifier: "my_policy" });
+    expect(parseResult(result)).toMatchObject({ summary: { total: 1, passed: 1 } });
+  });
+
   it("batch HQL validate fans out and returns a per-query summary when allowed", async () => {
     const kgServer = makeMcpServer("accept");
     const kgRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "knowledge-graph" }));

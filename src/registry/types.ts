@@ -224,6 +224,8 @@ export interface BodyFieldSpec {
   fields?: BodyFieldSpec[];
   /** For "array" type: item type description */
   itemType?: string;
+  /** Allowed values for a constrained "string" field. Advisory, surfaced by harness_describe. */
+  enum?: string[];
 }
 
 /**
@@ -414,6 +416,11 @@ export interface EndpointSpec {
    * bodies. Some APIs take scope only in query/path and reject extra body fields.
    */
   skipScopeBodyInjection?: boolean;
+  /**
+   * When true, do not attach `openInHarness` to this endpoint's result. Use for
+   * actions whose response is not the resource itself (e.g. policy dry_run).
+   */
+  skipDeepLink?: boolean;
   /**
    * HTTP statuses this endpoint documents as caused by the request itself (e.g. 405 for an unsupported
    * package type, 409 for a conflict). They return as a tool error the agent can act on, not a protocol
