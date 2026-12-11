@@ -3827,6 +3827,68 @@ pipeline:
     expect(roRequest).toHaveBeenCalledTimes(1);
   });
 
+  it("policy dry_run runs in read-only mode without a confirmation prompt and maps resource_id to identifier", async () => {
+    const roServer = makeMcpServer("decline");
+    const roRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance", HARNESS_READ_ONLY: true }));
+    const roRequest = vi.fn().mockResolvedValue({ summary: { total: 1, passed: 1, failed: 0, errors: 0 }, results: [] });
+    const roClient = makeClient(roRequest);
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerExecuteTool(roServer, roRegistry, roClient, makeConfig({ HARNESS_READ_ONLY: true }));
+
+    const result = await roServer.call("harness_execute", {
+      resource_type: "policy",
+      action: "dry_run",
+      resource_id: "my_policy",
+      body: { rego: "package x", type: "pipeline" },
+    });
+
+    expect(result.isError).toBeUndefined();
+    const call = roRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/pm/api/v1/policies/dry-run");
+    expect(call.body).toEqual({ rego: "package x", type: "pipeline", identifier: "my_policy" });
+    expect(parseResult(result)).toMatchObject({ summary: { total: 1, passed: 1 } });
+  });
+
+  describe("policy dry_run scope", () => {
+    async function dryRun(args: Record<string, unknown>) {
+      const govServer = makeMcpServer("none");
+      const govRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+      const govRequest = vi.fn().mockResolvedValue({ summary: { total: 0, passed: 0, failed: 0, errors: 0 }, results: [] });
+      const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+      registerExecuteTool(govServer, govRegistry, makeClient(govRequest), makeConfig());
+      const result = await govServer.call("harness_execute", {
+        action: "dry_run",
+        body: { rego: "package x", type: "pipeline" },
+        ...args,
+      });
+      expect(result.isError, JSON.stringify(parseResult(result))).toBeUndefined();
+      return govRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown>; body: Record<string, unknown> };
+    }
+
+    it.each([
+      ["account", { resource_scope: "account" }, {}],
+      ["org", { resource_scope: "org", org_id: "o1" }, { orgIdentifier: "o1" }],
+      ["project", { org_id: "o1", project_id: "p1" }, { orgIdentifier: "o1", projectIdentifier: "p1" }],
+    ])("sends %s scope query params for explicit scope", async (_name, args, wantScope) => {
+      const call = await dryRun({ resource_type: "policy", ...args });
+      expect(call.path).toBe("/pm/api/v1/policies/dry-run");
+      expect({ orgIdentifier: call.params.orgIdentifier, projectIdentifier: call.params.projectIdentifier })
+        .toEqual({ orgIdentifier: undefined, projectIdentifier: undefined, ...wantScope });
+    });
+
+    it.each([
+      ["account", "https://app.harness.io/ng/account/test-account/settings/governance/policies/edit/my_policy", {}],
+      ["org", "https://app.harness.io/ng/account/test-account/settings/organizations/o1/setup/governance/policies/edit/my_policy", { orgIdentifier: "o1" }],
+      ["project", "https://app.harness.io/ng/account/test-account/all/orgs/o1/projects/p1/settings/governance/policies/edit/my_policy", { orgIdentifier: "o1", projectIdentifier: "p1" }],
+    ])("derives %s scope and the edited policy from a policy URL", async (_name, url, wantScope) => {
+      const call = await dryRun({ url });
+      expect({ orgIdentifier: call.params.orgIdentifier, projectIdentifier: call.params.projectIdentifier })
+        .toEqual({ orgIdentifier: undefined, projectIdentifier: undefined, ...wantScope });
+      expect(call.body).toEqual({ rego: "package x", type: "pipeline", identifier: "my_policy" });
+    });
+  });
+
   it("batch HQL validate fans out and returns a per-query summary when allowed", async () => {
     const kgServer = makeMcpServer("accept");
     const kgRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "knowledge-graph" }));
@@ -4055,6 +4117,37 @@ describe("harness_describe", () => {
         expect.objectContaining({ name: "pr_number", required: true }),
       ]),
     );
+  });
+
+  it("exposes the policy dry_run action and rego_version enums", async () => {
+    const govServer = makeMcpServer();
+    const { registerDescribeTool } = await import("../../src/tools/harness-describe.js");
+    registerDescribeTool(govServer, new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" })));
+
+    const result = await govServer.call("harness_describe", { resource_type: "policy" });
+
+    expect(result.isError).toBeUndefined();
+    type Field = { name: string; required: boolean; enum?: string[] };
+    const data = parseResult(result) as {
+      operations: Array<{ operation: string; bodySchema?: { fields: Field[] } }>;
+      executeActions: Array<{ action: string; method: string; bodySchema?: { fields: Field[] } }>;
+    };
+    const dryRun = data.executeActions.find((a) => a.action === "dry_run");
+    expect(dryRun?.method).toBe("POST");
+    expect(dryRun?.bodySchema?.fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "rego", required: true }),
+        expect.objectContaining({ name: "type", required: true }),
+        expect.objectContaining({ name: "identifier", required: false }),
+        expect.objectContaining({ name: "rego_version", required: false, enum: ["v0", "v1"] }),
+      ]),
+    );
+    for (const op of ["create", "update"]) {
+      const fields = data.operations.find((o) => o.operation === op)?.bodySchema?.fields;
+      expect(fields, op).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "rego_version", required: false, enum: ["v0", "v1"] })]),
+      );
+    }
   });
 
   it("exposes File Store list_children shorthands as paramsSchema and only FileStoreNode fields as bodySchema", async () => {

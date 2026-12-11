@@ -365,6 +365,36 @@ describe("parseHarnessUrl", () => {
     expect(fromPath.execution_id).toBe("exec123");
     expect(fromPath.pipeline_id).toBe("myPipeline");
   });
+
+  it.each([
+    [
+      "project",
+      "https://app.harness.io/ng/account/acc/all/orgs/o1/projects/p1/settings/governance/policies/edit/my_policy",
+      { account_id: "acc", org_id: "o1", project_id: "p1", resource_type: "policy", resource_id: "my_policy", resource_scope: "project" },
+    ],
+    [
+      "org",
+      "https://app.harness.io/ng/account/acc/settings/organizations/o1/setup/governance/policies/edit/my_policy",
+      { account_id: "acc", org_id: "o1", resource_type: "policy", resource_id: "my_policy", resource_scope: "org" },
+    ],
+    [
+      "account",
+      "https://app.harness.io/ng/account/acc/settings/governance/policies/edit/my_policy",
+      { account_id: "acc", resource_type: "policy", resource_id: "my_policy", resource_scope: "account" },
+    ],
+    [
+      "account list page",
+      "https://app.harness.io/ng/account/acc/settings/governance/policies",
+      { account_id: "acc", resource_type: "policy", resource_scope: "account" },
+    ],
+    [
+      "policy set",
+      "https://app.harness.io/ng/account/acc/all/orgs/o1/projects/p1/settings/governance/policy-sets/my_set",
+      { account_id: "acc", org_id: "o1", project_id: "p1", resource_type: "policy_set", resource_id: "my_set", resource_scope: "project" },
+    ],
+  ])("parses a %s governance URL", (_name, url, want) => {
+    expect(parseHarnessUrl(url)).toEqual(want);
+  });
 });
 
 describe("applyUrlDefaults", () => {

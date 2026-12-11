@@ -1350,7 +1350,7 @@ export class Registry {
     }
 
     // Attach deep link if available
-    if (def.deepLinkTemplate && typeof result === "object" && result !== null) {
+    if (def.deepLinkTemplate && !spec.skipDeepLink && typeof result === "object" && result !== null) {
       const resultRecord = result as Record<string, unknown>;
       const baseLinkParams: Record<string, string> = {
         orgIdentifier: (params.orgIdentifier as string) ?? (params.organizationIdentifier as string) ?? "",
