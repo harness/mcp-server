@@ -57,7 +57,7 @@ const MODULES = new Set(["cd", "ci", "ce", "cv", "sto", "chaos", "idp", "sei", "
  * Maps URL path segments (plural resource names) to registry resource types
  * and the field name used when the resource appears as parent context.
  */
-const RESOURCE_SEGMENTS: Record<string, { type: string; contextField: ContextField }> = {
+const RESOURCE_SEGMENTS: Record<string, { type: string; contextField: ContextField; skipBeforeId?: string }> = {
   "pipelines":        { type: "pipeline",            contextField: "pipeline_id" },
   "executions":       { type: "execution",           contextField: "execution_id" },
   "deployments":      { type: "execution",           contextField: "execution_id" },
@@ -100,6 +100,8 @@ const RESOURCE_SEGMENTS: Record<string, { type: string; contextField: ContextFie
   "conversation":     { type: "pr_activity",          contextField: "comment_id" },
   "alerts":           { type: "alert",                contextField: "resource_id" },
   "incidents":        { type: "incident",             contextField: "resource_id" },
+  "policies":         { type: "policy",               contextField: "resource_id", skipBeforeId: "edit" },
+  "policy-sets":      { type: "policy_set",           contextField: "resource_id" },
 };
 
 const URL_RESOURCE_SCOPE_TYPES = new Set([
@@ -113,6 +115,8 @@ const URL_RESOURCE_SCOPE_TYPES = new Set([
   "user",
   "user_group",
   "service_account",
+  "policy",
+  "policy_set",
 ]);
 
 /** Structural segments that should never be treated as resource IDs */
@@ -195,6 +199,12 @@ export function parseHarnessUrl(urlStr: string): ParsedHarnessUrl {
   const orgsIdx = segments.indexOf("orgs");
   if (orgsIdx >= 0 && orgsIdx + 1 < segments.length) {
     result.org_id = segments[orgsIdx + 1]!;
+  } else {
+    // Org-level settings pages: .../settings/organizations/{org}/setup/...
+    const organizationsIdx = segments.indexOf("organizations");
+    if (organizationsIdx >= 0 && organizationsIdx + 1 < segments.length) {
+      result.org_id = segments[organizationsIdx + 1]!;
+    }
   }
   const projectsIdx = segments.indexOf("projects");
   if (projectsIdx >= 0 && projectsIdx + 1 < segments.length) {
@@ -221,7 +231,8 @@ export function parseHarnessUrl(urlStr: string): ParsedHarnessUrl {
     if (!def) continue;
 
     // Check if the next segment is a resource ID
-    const next = segments[i + 1];
+    const idIdx = def.skipBeforeId && segments[i + 1] === def.skipBeforeId ? i + 2 : i + 1;
+    const next = segments[idIdx];
     let id: string | undefined;
     if (
       next &&
@@ -229,7 +240,7 @@ export function parseHarnessUrl(urlStr: string): ParsedHarnessUrl {
       !STRUCTURAL.has(next)
     ) {
       id = decodeURIComponent(next);
-      i++; // skip past the ID segment
+      i = idIdx; // skip past the ID segment
     }
 
     matches.push({ type: def.type, contextField: def.contextField, id });

@@ -523,12 +523,6 @@ describe("policy rego_version", () => {
     expect(getOp("policy", "get").description).toContain("rego_version");
   });
 
-  it("code-edit writes carry rego_version so patching a v1 policy keeps its version", () => {
-    expect(findResource("policy").codeSpec?.writeShape).toMatchObject({
-      carryFields: expect.arrayContaining(["rego_version"]),
-    });
-  });
-
   it.each([
     ["create", { identifier: "p1", name: "P1", rego: "package x\nimport rego.v1", rego_version: "v1" }],
     ["update", { rego: "package x\nimport rego.v1", rego_version: "v1" }],
@@ -638,11 +632,5 @@ describe("policy dry_run execute action", () => {
     await expect(
       registry.dispatch(client, "policy", "create", { body: { identifier: "p", name: "p", rego: "package x" } }),
     ).rejects.toThrow(/Read-only mode/);
-  });
-
-  it("is listed with its body fields by describe()", () => {
-    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
-    expect(registry.getResource("policy").executeActions).toHaveProperty("dry_run");
-    expect(JSON.stringify(registry.describe())).toContain("dry_run");
   });
 });

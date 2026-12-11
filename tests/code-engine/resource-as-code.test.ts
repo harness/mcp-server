@@ -630,13 +630,15 @@ describe("Resource-as-Code (harness_get + harness_update)", () => {
         if (url.includes("/pm/api/v1/policies/require_timeout")) {
           if (method === "GET") {
             return new Response(
-              JSON.stringify({ identifier: "require_timeout", name: "Require Timeout", rego: storedRego }),
+              JSON.stringify({ identifier: "require_timeout", name: "Require Timeout", rego: storedRego, rego_version: "v0" }),
               { status: 200, headers: { "content-type": "application/json" } },
             );
           }
           if (method === "PATCH") {
             const body = JSON.parse(String(init?.body ?? "{}")) as { rego: string; name: string };
             expect(body.name).toBe("Require Timeout");
+            // Omitted keeps the stored version; an explicit "v0" next to `import rego.v1` is rejected.
+            expect(body).not.toHaveProperty("rego_version");
             storedRego = body.rego;
             return new Response(JSON.stringify({ identifier: "require_timeout", ...body }), {
               status: 200,

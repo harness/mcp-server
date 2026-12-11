@@ -6,9 +6,10 @@ import { v1ListExtract, passthrough, governanceEvaluationListExtract } from "../
 // ---------------------------------------------------------------------------
 
 const REGO_VERSION_DESCRIPTION =
-  "Rego language version: 'v0' or 'v1'. Write v1 syntax with `import rego.v1` and send 'v1'. "
-  + "If the API replies that v1 is not enabled for the account, resend the same body without rego_version (stored as v0, evaluates the same). "
-  + "Never send 'v0' with `import rego.v1`. Omitted means v0 on create; on update the stored version is kept.";
+  "Rego language version, 'v0' or 'v1'. Write v1 syntax with `import rego.v1` and send 'v1'. "
+  + "If the API says v1 is not enabled for the account, resend the same body with rego_version omitted: the v0 parser accepts `import rego.v1`, so it evaluates the same. "
+  + "Omitting is not the same as sending 'v0': an explicit 'v0' together with `import rego.v1` is rejected. "
+  + "Omitted on create stores v0; omitted on update keeps the stored version (a v1 policy stays v1).";
 
 const policyCreateSchema: BodySchema = {
   description: "OPA policy definition",
@@ -41,7 +42,7 @@ const policyDryRunSchema: BodySchema = {
     { name: "entityOrgIdentifier", type: "string", required: false, description: "Only use inputs from entities in this org" },
     { name: "entityProjectIdentifier", type: "string", required: false, description: "Only use inputs from entities in this project" },
     { name: "action", type: "string", required: false, description: "Policy set action the inputs were evaluated for, e.g. onrun, onsave" },
-    { name: "rego_version", type: "string", required: false, description: "Rego language version of the supplied rego: 'v0' or 'v1'. Same rules as policy create: send 'v1' for `import rego.v1` code; if v1 is not enabled for the account, resend without it", enum: ["v0", "v1"] },
+    { name: "rego_version", type: "string", required: false, description: "Version to parse the supplied rego with, 'v0' or 'v1'. Send 'v1' for v1 code with `import rego.v1`. If v1 is not enabled for the account, resend with rego_version omitted (the v0 parser accepts `import rego.v1`). Omitted means the stored version when identifier is set, otherwise v0", enum: ["v0", "v1"] },
   ],
 };
 
@@ -160,8 +161,7 @@ export const governanceToolset: ToolsetDefinition = {
     {
       resourceType: "policy",
       displayName: "OPA Policy",
-      description: "OPA Rego policy for Harness governance. Supports full CRUD plus execute action 'dry_run' to test Rego against recent real evaluation inputs without saving. "
-        + "Policies carry a rego_version ('v0' or 'v1'), returned by get and accepted on create/update; see the rego_version body field for how to choose it. "
+      description: "OPA Rego policy for Harness governance. Supports full CRUD. "
         + "Use resource_scope='account'|'org'|'project' to target account-, org-, or project-level policies. Default is project. "
         + "Use this for SCS/SBOM enforcement — create deny-list or allow-list policies that control which components are permitted in your supply chain. "
         + "Policies are written in Rego and evaluated against SBOM components during enforcement. "
@@ -181,7 +181,7 @@ export const governanceToolset: ToolsetDefinition = {
       codeSpec: {
         format: "rego",
         sourcePaths: ["rego"],
-        writeShape: { field: "rego", carryFields: ["name", "rego_version"] },
+        writeShape: { field: "rego", carryFields: ["name"] },
       },
       deepLinkTemplate: "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/settings/governance/policies/edit/{identifier}",
       listFilterFields: [
@@ -275,7 +275,7 @@ export const governanceToolset: ToolsetDefinition = {
         + "the SBOM enforcement step (e.g. action='onstep') binds these sets to the artifact pipeline. "
         + "IMPORTANT TYPE ASYMMETRY: policy sets use type='sbom', while the individual policies they contain use type='sbom_enforcement'. "
         + "Do NOT pass type='sbom_enforcement' or type='ssca_enforcement' when listing policy sets — both return an empty result even when "
-        + "SBOM policy sets exist in the project. Other supported types: pipeline, connector, service, environment, secret, template, infrastructure. "
+        + "SBOM policy sets exist in the project. Other types (e.g. Dependency Firewall = upstreamProxy): see the create 'type' field. "
         + "Policy sets control when and how policies are evaluated (on pipeline run, on save, on step, etc.).",
       searchAliases: ["policy set", "enforcement rules", "sbom enforcement", "supply chain enforcement", "governance rules"],
       relatedResources: [
