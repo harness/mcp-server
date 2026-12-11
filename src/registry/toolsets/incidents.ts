@@ -58,7 +58,7 @@ const incidentCreateSchema: BodySchema = {
       type: "string",
       required: false,
       description:
-        "Your Cosmos session (agent) id, when your session declares the incident and will run it. AI SRE then leaves the incident's summary and root cause analysis to the session instead of generating its own. A session runs one incident: a repeat create with the same session returns the incident it already created instead of a second one. If that first create is still running, the repeat gets a 409; retry shortly.",
+        "Your Cosmos session (agent) id, when your session declares the incident and will keep it current. AI SRE then leaves the incident's summary and root cause analysis to the session instead of generating its own. A session declares one incident: a repeat create with the same session returns the incident it already created instead of a second one. If that first create is still running, the repeat gets a 409; retry shortly.",
     },
     {
       name: "sourceActivityId",
