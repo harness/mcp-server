@@ -4,6 +4,7 @@ import {
   addRootCauseTheoryExtract,
   incidentGetExtract,
   offsetListExtract,
+  passthrough,
   projectIncident,
   transcriptGetExtract,
   transcriptListExtract,
@@ -31,7 +32,12 @@ function compactIncident(item: Record<string, unknown>): Record<string, unknown>
 const incidentCreateSchema: BodySchema = {
   description: "New incident details (CreateIncidentRequest)",
   fields: [
-    { name: "templateShortId", type: "string", required: true, description: "Short ID of the incident template to instantiate from" },
+    {
+      name: "templateShortId",
+      type: "string",
+      required: true,
+      description: "Short ID of the incident template to instantiate from: an incident_type's shortId (harness_list(resource_type='incident_type'))",
+    },
     { name: "title", type: "string", required: true, description: "Incident title" },
     { name: "summary", type: "string", required: false, description: "Free-text summary of the incident" },
     {
@@ -47,6 +53,20 @@ const incidentCreateSchema: BodySchema = {
     { name: "slackChannelUrl", type: "string", required: false, description: "URL to the incident Slack channel" },
     { name: "reportedAtTimestamp", type: "number", required: false, description: "Epoch-millis time the incident was reported" },
     { name: "customFields", type: "object", required: false, description: "Custom field key-value map" },
+    {
+      name: "cosmosSessionId",
+      type: "string",
+      required: false,
+      description:
+        "Your Cosmos session (agent) id, when your session declares the incident and will keep it current. AI SRE then leaves the incident's summary and root cause analysis to the session instead of generating its own. A session declares one incident: a repeat create with the same session returns the incident it already created instead of a second one. If that first create is still running, the repeat gets a 409; retry shortly.",
+    },
+    {
+      name: "sourceActivityId",
+      type: "string",
+      required: false,
+      description:
+        "Id (e.g. INV_proj-12) of the activity in the same project the incident is declared from, such as an ad hoc investigation. The incident is linked to it.",
+    },
   ],
 };
 
@@ -241,6 +261,11 @@ export const incidentsToolset: ToolsetDefinition = {
           description: "Chronological event stream for this incident; list it with filters.activity_id = the incident prettyId",
         },
         {
+          resourceType: "incident_type",
+          relationship: "parent",
+          description: "The incident template an incident is created from; its shortId is create's templateShortId",
+        },
+        {
           resourceType: "incident_transcript",
           relationship: "child",
           description: "Meeting transcripts; incident get lists the newest 100 descriptors under `transcripts` ([] = no meetings) and the total under `transcriptCount`. If the field is absent, or transcriptCount exceeds the list, list them with harness_list(incident_transcript)",
@@ -398,6 +423,38 @@ export const incidentsToolset: ToolsetDefinition = {
           "undo",
           "Return a confirmed or ruled-out root-cause theory to INVESTIGATING.",
         ),
+      },
+    },
+    {
+      resourceType: "incident_type",
+      displayName: "Incident Type",
+      description: "An AI-SRE incident template. Its shortId is the templateShortId an incident create takes. "
+        + "List the project's types to pick one; get a type for its field schema (severity options, custom fields) "
+        + "before filling a create.",
+      toolset: "incidents",
+      scope: "project",
+      scopeParams: MC_SCOPE,
+      identifierFields: ["incident_type_id"],
+      operations: {
+        list: {
+          method: "GET",
+          path: "/gateway/ir/tp/api/v1/mc/incident-types",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            page: "page",
+            size: "pageSize",
+          },
+          responseExtractor: offsetListExtract,
+          description: "List the project's incident types (templates)",
+        },
+        get: {
+          method: "GET",
+          path: "/gateway/ir/tp/api/v1/mc/incident-types/{shortId}",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { incident_type_id: "shortId" },
+          responseExtractor: passthrough,
+          description: "Get an incident type's field schema by its shortId",
+        },
       },
     },
     {
