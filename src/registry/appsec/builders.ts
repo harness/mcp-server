@@ -1324,3 +1324,278 @@ export function buildInventoryTrendBody(input: Record<string, unknown>, config: 
 export function buildDatatypesBody(): Record<string, unknown> {
   return { query: DATATYPES_QUERY, variables: {} };
 }
+
+// ---------------------------------------------------------------------------
+// 10. appsec_ast_auth_hook builders
+// ---------------------------------------------------------------------------
+
+// Lightweight selection only: the hook script (advancedMode) and hookConfig carry credentials.
+const AUTH_HOOK_FIELDS = `results {
+      createdBy
+      astHookTestStatus
+      astHookV2 {
+        id
+        name
+        description
+        role
+        hookMode
+        authMechanismV2
+        isDraft
+        scope { environmentScope { environmentIds } }
+      }
+    }
+    count
+    total`;
+
+function buildAuthHooksQuery(environmentIds: string[]): Record<string, unknown> {
+  if (environmentIds.length === 0) {
+    return {
+      query: `query AstAuthHooks {
+  allAstHooksV2 {
+    ${AUTH_HOOK_FIELDS}
+  }
+}`,
+      variables: {},
+    };
+  }
+  return {
+    query: `query AstAuthHooks($environmentIds: [String]) {
+  allAstHooksV2(filterBy: { environmentIds: $environmentIds }) {
+    ${AUTH_HOOK_FIELDS}
+  }
+}`,
+    variables: { environmentIds },
+  };
+}
+
+export function buildAuthHooksListBody(input: Record<string, unknown>): Record<string, unknown> {
+  const { limit, offset } = resolveLimitAndOffset(input, 50);
+  setAppSecDispatchContext(input, { pageLimit: limit, pageOffset: offset });
+  return buildAuthHooksQuery(splitCsvOrArray(input.environment_ids));
+}
+
+export function buildAuthHookGetBody(input: Record<string, unknown>): Record<string, unknown> {
+  const hookId = String(input.hook_id ?? input.resource_id ?? "").trim();
+  if (!hookId) {
+    throw new Error("Missing required field \"hook_id\" for appsec_ast_auth_hook.");
+  }
+  return buildAuthHooksQuery([]);
+}
+
+// ---------------------------------------------------------------------------
+// 11. appsec_ast_plugin builders
+// ---------------------------------------------------------------------------
+
+function buildPluginsQuery(
+  pluginNames: string[],
+  environmentIds: string[],
+  includeDetails: boolean,
+): Record<string, unknown> {
+  return {
+    query: `query AstPlugins($pluginNames: [String], $environmentIds: [String]) {
+  pluginOptions(pluginNames: $pluginNames, environmentIds: $environmentIds) {
+    plugins {
+      name
+      displayName
+      categoryName
+      categoryDisplayName
+      description
+      tag
+      detectionType
+      readinessStatus
+      sourceType
+      id
+      potentialGeneratedVulnerabilityTypes
+      pluginScope { environmentScope { environmentIds } }${includeDetails ? "\n      pluginDetails" : ""}
+    }
+  }
+}`,
+    variables: {
+      pluginNames: pluginNames.length > 0 ? pluginNames : null,
+      environmentIds: environmentIds.length > 0 ? environmentIds : null,
+    },
+  };
+}
+
+export function buildPluginsListBody(input: Record<string, unknown>): Record<string, unknown> {
+  const { limit, offset } = resolveLimitAndOffset(input, 20);
+  setAppSecDispatchContext(input, { pageLimit: limit, pageOffset: offset });
+  return buildPluginsQuery(splitCsvOrArray(input.names), splitCsvOrArray(input.environment_ids), false);
+}
+
+export function buildPluginGetBody(input: Record<string, unknown>): Record<string, unknown> {
+  const pluginName = String(input.plugin_name ?? input.resource_id ?? "").trim();
+  if (!pluginName) {
+    throw new Error("Missing required field \"plugin_name\" for appsec_ast_plugin.");
+  }
+  return buildPluginsQuery([pluginName], [], true);
+}
+
+// ---------------------------------------------------------------------------
+// 12. appsec_ast_red_agent builders
+// ---------------------------------------------------------------------------
+
+const RED_AGENT_VARIABLE_DEFS =
+  "$name: String!, $environmentId: String!, $goal: String!, $authHookIds: [String!], $skipAuthHook: Boolean, $cronExpression: String";
+const RED_AGENT_CONFIGURATION =
+  "configuration: { goal: $goal, authHookIds: $authHookIds, skipAuthHook: $skipAuthHook, cronExpression: $cronExpression }";
+
+function redAgentVariables(input: Record<string, unknown>): Record<string, unknown> {
+  const body = isRecord(input.body) ? input.body : {};
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const goal = typeof body.goal === "string" ? body.goal.trim() : "";
+  if (!name) throw new Error("Missing required body field \"name\" for appsec_ast_red_agent.");
+  if (!goal) throw new Error("Missing required body field \"goal\" for appsec_ast_red_agent.");
+  const rawEnvironmentId = body.environmentId;
+  const environmentId = typeof rawEnvironmentId === "string" ? rawEnvironmentId.trim() : "";
+  if (!environmentId) {
+    throw new Error("Missing required body field \"environmentId\" for appsec_ast_red_agent.");
+  }
+
+  const rawHookIds = body.authHookIds ?? body.auth_hook_ids;
+  const authHookIds = splitCsvOrArray(rawHookIds);
+  const rawSkip = body.skipAuthHook ?? body.skip_auth_hook;
+  const rawCron = body.cronExpression ?? body.cron_expression;
+  rejectSkipWithHooks(rawSkip, authHookIds);
+  if (rawSkip !== true && authHookIds.length === 0) {
+    throw new Error(
+      "Provide at least one auth hook id in authHookIds, or set skipAuthHook=true for unauthenticated testing, " +
+        "to create appsec_ast_red_agent.",
+    );
+  }
+  return {
+    name,
+    environmentId,
+    goal,
+    authHookIds: rawHookIds === undefined ? null : authHookIds,
+    skipAuthHook: typeof rawSkip === "boolean" ? rawSkip : null,
+    cronExpression: typeof rawCron === "string" && rawCron.trim() ? rawCron.trim() : null,
+  };
+}
+
+function rejectSkipWithHooks(skip: unknown, authHookIds: string[]): void {
+  if (skip === true && authHookIds.length > 0) {
+    throw new Error("skipAuthHook=true cannot be combined with authHookIds for appsec_ast_red_agent.");
+  }
+}
+
+function requireRedAgentId(input: Record<string, unknown>): string {
+  const id = String(input.red_agent_id ?? input.resource_id ?? "").trim();
+  if (!id) throw new Error("Missing required field \"red_agent_id\" for appsec_ast_red_agent.");
+  return id;
+}
+
+export function buildRedAgentCreateBody(input: Record<string, unknown>): Record<string, unknown> {
+  return {
+    query: `mutation CreateRedAgent(${RED_AGENT_VARIABLE_DEFS}) {
+  createRedAgent(create: { name: $name, environmentId: $environmentId, ${RED_AGENT_CONFIGURATION} }) {
+    id
+    name
+  }
+}`,
+    variables: redAgentVariables(input),
+  };
+}
+
+const RED_AGENT_UPDATE_FIELDS =
+  "name, goal, authHookIds, skipAuthHook, cronExpression";
+
+/**
+ * Partial update: only the fields present in the body are declared and sent,
+ * so the backend leaves every other field as it is. The backend treats blank
+ * and empty values as "keep", so they are rejected here instead of silently
+ * doing nothing: name, goal and cronExpression cannot be blanked (an update
+ * cannot remove a schedule), and hooks are cleared with skipAuthHook=true,
+ * not an empty authHookIds. Sending hooks turns skipAuthHook off. The
+ * environment is fixed at create time.
+ */
+export function buildRedAgentUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const id = requireRedAgentId(input);
+  const body = isRecord(input.body) ? input.body : {};
+  if (body.environmentId !== undefined || body.environment_id !== undefined) {
+    throw new Error("A red agent's environment cannot be changed after create; delete and recreate it instead.");
+  }
+  const variables: Record<string, unknown> = { id };
+  const defs = ["$id: String!"];
+  const configuration: string[] = [];
+
+  const requireText = (field: "name" | "goal"): string | undefined => {
+    const raw = body[field];
+    if (raw === undefined || raw === null) return undefined;
+    const value = typeof raw === "string" ? raw.trim() : "";
+    if (!value) throw new Error(`Body field "${field}" cannot be blank for appsec_ast_red_agent update.`);
+    return value;
+  };
+
+  const name = requireText("name");
+  if (name !== undefined) {
+    variables.name = name;
+    defs.push("$name: String");
+  }
+  const goal = requireText("goal");
+  if (goal !== undefined) {
+    variables.goal = goal;
+    defs.push("$goal: String");
+    configuration.push("goal: $goal");
+  }
+  const rawHookIds = body.authHookIds ?? body.auth_hook_ids;
+  const rawSkip = body.skipAuthHook ?? body.skip_auth_hook;
+  if (rawHookIds !== undefined && rawHookIds !== null) {
+    const authHookIds = splitCsvOrArray(rawHookIds);
+    if (authHookIds.length === 0) {
+      throw new Error(
+        "An empty authHookIds keeps the current hooks; send skipAuthHook=true to clear the auth hooks of appsec_ast_red_agent.",
+      );
+    }
+    rejectSkipWithHooks(rawSkip, authHookIds);
+    variables.authHookIds = authHookIds;
+    defs.push("$authHookIds: [String!]");
+    configuration.push("authHookIds: $authHookIds");
+  }
+  if (typeof rawSkip === "boolean") {
+    variables.skipAuthHook = rawSkip;
+    defs.push("$skipAuthHook: Boolean");
+    configuration.push("skipAuthHook: $skipAuthHook");
+  }
+  const rawCron = body.cronExpression ?? body.cron_expression;
+  if (typeof rawCron === "string") {
+    const cron = rawCron.trim();
+    if (!cron) {
+      throw new Error(
+        "An update cannot remove a red agent's schedule: a blank cronExpression keeps the current one. Omit " +
+          "cronExpression, or send a new schedule.",
+      );
+    }
+    variables.cronExpression = cron;
+    defs.push("$cronExpression: String");
+    configuration.push("cronExpression: $cronExpression");
+  }
+
+  if (Object.keys(variables).length === 1) {
+    throw new Error(`Provide at least one of ${RED_AGENT_UPDATE_FIELDS} to update appsec_ast_red_agent.`);
+  }
+
+  const update = ["id: $id"];
+  if (name !== undefined) update.push("name: $name");
+  if (configuration.length > 0) update.push(`configuration: { ${configuration.join(", ")} }`);
+  return {
+    query: `mutation UpdateRedAgent(${defs.join(", ")}) {
+  updateRedAgent(update: { ${update.join(", ")} }) {
+    success
+  }
+}`,
+    variables,
+  };
+}
+
+export function buildRedAgentDeleteBody(input: Record<string, unknown>): Record<string, unknown> {
+  const id = requireRedAgentId(input);
+  return {
+    query: `mutation DeleteRedAgents($ids: [String!]!) {
+  deleteRedAgents(redAgentIdList: $ids) {
+    success
+  }
+}`,
+    variables: { ids: [id] },
+  };
+}
