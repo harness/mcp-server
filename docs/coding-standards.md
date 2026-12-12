@@ -378,7 +378,7 @@ Optional, opt-in, pure JSON (no functions). Resources without it get the chat's 
 - `version: 1`, optional `label` (card title noun; defaults to the resource `displayName`)
 - `fields[]`: `label` (unique per card), `path` (dotted path into the create/update body), and optional `labels` (enum → display text), `template` (for object values, e.g. `{identifierName}: {fieldName}`), `default` (shown when the path is missing/empty), `lookup` (`{ resourceType, match, display }` read-only id → name resolution via `harness_list`)
 
-Consumers read it with `harness_describe(resource_type="<type>")`. Currently declared for `cost_perspective` and `cost_category` in `src/registry/toolsets/ccm.ts`. Changing the shape requires bumping `version`.
+Consumers read it with `harness_describe(resource_type="<type>")`. Currently declared for `cost_perspective` and `cost_category` in `src/registry/toolsets/ccm.ts`, and for `autostopping_rule` and `autostopping_load_balancer` in `src/registry/toolsets/ccm-autostopping.ts`. Changing the shape requires bumping `version`.
 
 ---
 
