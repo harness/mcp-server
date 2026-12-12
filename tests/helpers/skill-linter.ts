@@ -147,7 +147,13 @@ function validateAgainstBundledSchema(
 
   let validator = compiledSchemaValidators.get(schemaKey);
   if (!validator) {
-    const ajv = new Ajv({ strict: false, validateSchema: false, allErrors: true });
+    const ajv = new Ajv({
+      strict: false,
+      validateSchema: false,
+      allErrors: true,
+      inlineRefs: false,
+      code: { optimize: false },
+    });
     addFormats(ajv);
     const cleaned = cleanSchemaForAjv(rawSchema, true) as Record<string, unknown>;
     const validateFn = ajv.compile(cleaned);

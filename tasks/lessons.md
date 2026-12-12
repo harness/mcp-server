@@ -266,3 +266,7 @@
 ## Validate skill calls, not just names
 - **Issue**: Valid FME resource names hid missing filters and an unsupported get argument. A destructive replacement was described only in Markdown.
 - **Rule**: Check example arguments against registered inputs and required registry fields. Exercise policy and evidence retrieval through MCP without relying on skill discovery.
+
+## Profile cold schema compilation in the skills linter
+- **Issue**: Compiling the annotated pipeline examples exceeded the five-second contract test timeout on Node 20 CI.
+- **Rule**: For schemas used by only a few examples, favor fast compilation over generated-code optimization. Check both valid and invalid examples on the oldest supported Node version before changing a timeout.
