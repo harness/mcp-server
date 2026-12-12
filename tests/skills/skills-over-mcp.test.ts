@@ -4,7 +4,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
@@ -81,6 +81,8 @@ async function post(
 }
 
 describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire conformance", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it("advertises io.modelcontextprotocol/skills on server/discover and round-trips skills/list -> skills/get -> resources/read with verified SHA-256 digests", async () => {
     const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines" });
 
@@ -146,8 +148,13 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     }
 
     // Skill files must NOT clutter general @ resources/list
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      status: "SUCCESS",
+      data: { content: [{ identifier: "example", name: "Example" }], totalElements: 1 },
+    })));
     const resList = await post(mcp, rpc(99, "resources/list"), protocolHeaders("resources/list"));
     const listedResources = (resList.body.result as { resources?: Array<{ uri: string }> }).resources ?? [];
+    expect(listedResources).toContainEqual(expect.objectContaining({ uri: "pipeline:///example" }));
     expect(listedResources.some((r) => r.uri.startsWith("skill://"))).toBe(false);
 
     // resources/directory/read lists skill root and nested references/ directory
@@ -203,12 +210,24 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     expect((got.body.error as { code?: number } | undefined)?.code).toBe(-32602);
   });
 
-  it("omits requires_write skills when HARNESS_READ_ONLY=true", async () => {
-    const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines", HARNESS_READ_ONLY: true });
-
-    const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
-    const skills = (listed.body.result as { skills?: Array<{ uri: string }> }).skills ?? [];
-    expect(skills.some((s) => s.uri.includes("harness-platform-conventions"))).toBe(false);
+  it.each([
+    ["pipelines", "harness-pipelines", "v1.md"],
+    ["feature-flags", "harness-fme", "flags.md"],
+  ])("serves %s modules only in eligible sessions", async (toolset, name, file) => {
+    const uri = `skill://${name}/modules/${file}`;
+    for (const readOnly of [false, true]) {
+      const mcp = buildHandler({ HARNESS_TOOLSETS: toolset, HARNESS_READ_ONLY: readOnly });
+      const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
+      const skills = (listed.body.result as { skills: Array<{ uri: string }> }).skills;
+      const read = await post(mcp, rpc(2, "resources/read", { uri }), protocolHeaders("resources/read", uri));
+      if (readOnly) {
+        expect(skills).toEqual([]);
+        expect(read.body.error).toBeDefined();
+      } else {
+        expect(skills.map((s) => s.uri)).toContain(`skill://${name}/SKILL.md`);
+        expect(read.body.result).toMatchObject({ contents: [{ uri, text: expect.any(String) }] });
+      }
+    }
   });
 
   it("disables io.modelcontextprotocol/skills completely when HARNESS_MCP_SKILLS=off", async () => {

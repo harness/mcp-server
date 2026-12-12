@@ -50,6 +50,7 @@ async function main() {
     }
   }
 
+  const { SKILL_BUDGETS } = await import("../build/skills/types.js");
   const { Registry } = await import(REGISTRY_INDEX);
   const reg = new Registry({
     HARNESS_API_KEY: "pat.baseline.gen.token",
@@ -62,9 +63,11 @@ async function main() {
 
   const summary = {
     skills_count: catalog.entries.length,
-    skills_max_budget: 20,
+    skills_max_budget: SKILL_BUDGETS.MAX_SKILLS,
+    skills_bundled_budget: SKILL_BUDGETS.MAX_BUNDLED_SKILLS,
     skills_frontmatter_bytes: frontmatterBytes,
-    skills_frontmatter_max_bytes: 8192,
+    skills_frontmatter_max_bytes: SKILL_BUDGETS.MAX_CATALOG_FRONTMATTER_BYTES,
+    skills_total_max_bytes: SKILL_BUDGETS.MAX_CATALOG_BYTES,
     skills_total_files: totalFiles,
     skills_total_bytes: totalBytes,
     allowed_long_resource_descriptions: countLongDescriptionAllowlist(),
@@ -84,9 +87,9 @@ async function main() {
   }
 
   console.error("=== MCP Skills & Guidance Baseline ===");
-  console.error(`  Skills count:                     ${summary.skills_count} / ${summary.skills_max_budget}`);
+  console.error(`  Skills count:                     ${summary.skills_count} / ${summary.skills_bundled_budget} (hard limit ${summary.skills_max_budget})`);
   console.error(`  skills/list frontmatter bytes:    ${summary.skills_frontmatter_bytes} / ${summary.skills_frontmatter_max_bytes} B`);
-  console.error(`  Materialized skill files / bytes: ${summary.skills_total_files} files (${summary.skills_total_bytes} B)`);
+  console.error(`  Materialized skill files / bytes: ${summary.skills_total_files} files (${summary.skills_total_bytes} / ${summary.skills_total_max_bytes} B)`);
   console.error(`  Long resource descriptions debt:  ${summary.allowed_long_resource_descriptions} (ratchet target: 0)`);
   console.error(`  Default Registry surface:         ${summary.default_resource_types} resource types across ${summary.default_toolsets} toolsets`);
 }

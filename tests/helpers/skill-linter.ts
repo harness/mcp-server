@@ -313,6 +313,7 @@ export async function lintSkillFiles(
   const resourceOwners = new Map<string, string>();
 
   // Layer 1 (file/module hygiene, frontmatter, per-skill budgets, relative links)
+  let catalogBytes = 0;
   for (const [skillName, skillFiles] of bySkill) {
     if (skillFiles.size > SKILL_BUDGETS.MAX_FILES_PER_SKILL) {
       findings.push({
@@ -344,11 +345,12 @@ export async function lintSkillFiles(
           message: "Skill file must end with a trailing newline ('\\n')",
         });
       }
-      if (byteLen > SKILL_BUDGETS.MAX_FILE_BYTES) {
+      const fileLimit = relPath.startsWith("modules/") ? SKILL_BUDGETS.MAX_MODULE_BYTES : SKILL_BUDGETS.MAX_FILE_BYTES;
+      if (byteLen > fileLimit) {
         findings.push({
           code: "L1_BUDGET",
           path: fullKey,
-          message: `File size ${byteLen} B exceeds ${SKILL_BUDGETS.MAX_FILE_BYTES} B limit`,
+          message: `File size ${byteLen} B exceeds ${fileLimit} B limit`,
         });
       }
 
@@ -400,6 +402,7 @@ export async function lintSkillFiles(
       }
     }
 
+    catalogBytes += skillBytes;
     if (skillBytes > SKILL_BUDGETS.MAX_SKILL_BYTES) {
       findings.push({
         code: "L1_BUDGET",
@@ -787,6 +790,14 @@ export async function lintSkillFiles(
         }
       }
     }
+  }
+
+  if (catalogBytes > SKILL_BUDGETS.MAX_CATALOG_BYTES) {
+    findings.push({
+      code: "L1_BUDGET",
+      path: "skills/catalog",
+      message: `Materialized catalog size ${catalogBytes} B exceeds ${SKILL_BUDGETS.MAX_CATALOG_BYTES} B limit`,
+    });
   }
 
   // Layer 1: Total catalog frontmatter byte budget & strict SDK load

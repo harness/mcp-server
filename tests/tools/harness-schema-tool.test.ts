@@ -377,6 +377,7 @@ describe("harness_schema static summary hints", () => {
     const v1 = parseResult(await server.call("harness_schema", { resource_type: "pipeline_v1" })) as {
       authoring_notes?: string[];
     };
+    expect(v1.authoring_notes?.join(" ")).toContain("service: { items: [<id>] }");
     expect(v1.authoring_notes?.join(" ")).toContain("items: [{ id:");
     expect(v1.authoring_notes?.join(" ")).toContain("${{ ... }} or <+...>");
     expect(v1.authoring_notes?.join(" ")).toContain("parallel: { steps:");
@@ -614,6 +615,12 @@ describe("harness_schema nested static definition lookup", () => {
     expect(result.isError).toBeFalsy();
     expect(parsed.path).toBe("stages.unified.EnvironmentV1");
     expect(parsed.requested_path).toBe("EnvironmentV1");
+    expect(parsed.schema).toMatchObject({ oneOf: [
+      { required: ["items"] }, { required: ["group"] }, { required: ["filters"] },
+    ] });
+
+    const service = await server.call("harness_schema", { resource_type: "pipeline_v1", path: "ServiceV1" });
+    expect(parseResult(service)).toMatchObject({ schema: { type: "object", required: ["items"] } });
   });
 
   it("resolves newly synced K8sProgressiveCanaryRollback step definition from v0 pipeline", async () => {

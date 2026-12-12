@@ -65,6 +65,19 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
     expect(findings).toEqual([]);
   });
 
+  it("L1: counts UTF-8 bytes per module and across materialized references", async () => {
+    const files = { "harness-demo/SKILL.md": validSkillMd() };
+    const module = "harness-demo/modules/workflow.md";
+    expect(await lintSkillFiles({ ...files, [module]: "é".repeat(1499) + "x\n" })).toEqual([]);
+    await expectRule({ ...files, [module]: "é".repeat(1500) + "\n" }, "L1_BUDGET");
+    const findings = await lintSkillFiles({
+      ...files,
+      "harness-demo/references/a.md": "a".repeat(15_000) + "\n",
+      "harness-demo/references/b.md": "b".repeat(15_000) + "\n",
+    });
+    expect(findings).toContainEqual(expect.objectContaining({ code: "L1_BUDGET", path: "skills/catalog" }));
+  });
+
   it("L1: rejects module YAML frontmatter, broken/escaping links, and missing Use-when/Do-NOT-use", async () => {
     await expectRule(
       {

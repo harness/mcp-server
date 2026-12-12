@@ -258,3 +258,7 @@
 - **Issue**: `@modelcontextprotocol/core/ext/skills` enforces the Agent Skills rule that `frontmatter.metadata` maps strings to strings (`Record<string, string>`), so YAML arrays (`toolsets: [...]`) or booleans (`requires_write: true`) inside `metadata` fail strict `SkillCatalog.load()`. In addition, `2026-07-28` HTTP `resources/read` requests require `"Mcp-Name": uri` per SEP-2243 (`MCP_NAME_HEADER_SOURCE["resources/read"] = "uri"`), and bundled NG entity schemas contain nested `"$schema"` keys inside `definitions` that break Ajv v8 unless nested `"$schema"` keys are stripped before `ajv.compile()`.
 - **Fix**: Encode list/boolean skill governance metadata as strings (`toolsets: "pipelines,..."`, `requires-write: "true"`) parsed via `parseMetadataCsv`, include `"Mcp-Name": uri` on `2026-07-28` `resources/read` conformance tests, strip non-root `"$schema"` keys in `tests/helpers/skill-linter.ts`, and include `scripts/build-skills.mjs` in `Dockerfile`'s pre-build `COPY` list.
 - **Rule**: Always run `SkillCatalog.load(..., { strict: true })` during `pnpm build` (`scripts/build-skills.mjs`) and check `Dockerfile` stage `COPY` lists whenever adding a script invoked by `pnpm build`.
+
+## Verify the Release Target of Stacked PRs
+- **Issue**: A child PR merged into a feature branch after its parent landed, so the default branch and published package did not contain the child changes.
+- **Rule**: Check the actual merge target, default-branch tree and published package contents before reporting a change as shipped. A merged PR is not release evidence.

@@ -96,6 +96,18 @@ describe("Registry & Skills contract manifest exporter", () => {
         cwd: REPO_ROOT,
       });
       writeFileSync(staleMarker, "stale", "utf8");
+      const original = readFileSync(outPath, "utf8");
+      for (const content of [original, "{}\n"]) {
+        writeFileSync(outPath, content);
+        const combined = spawnSync(process.execPath, [CLI_PATH, "--check", "--out", outPath, "--export-skills", skillsDir], {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+        });
+        expect(combined.status).toBe(1);
+        expect(combined.stderr).toContain("--check cannot be combined with --export-skills");
+        expect(readFileSync(outPath, "utf8")).toBe(content);
+        expect(readFileSync(staleMarker, "utf8")).toBe("stale");
+      }
       execFileSync(process.execPath, [CLI_PATH, "--out", outPath, "--export-skills", skillsDir], {
         cwd: REPO_ROOT,
       });

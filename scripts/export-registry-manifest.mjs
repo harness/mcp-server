@@ -4,7 +4,7 @@
  * Export a deterministic machine-readable contract manifest (`registry-contract-manifest.json`)
  * and optionally self-contained skill bundles (`--export-skills <dir>`) from `build/`.
  *
- * Used by downstream repositories (`harness-skills`, `ml-infra`) in CI to verify that
+ * Used by downstream repositories in CI to verify that
  * every `harness_*` tool, `ToolsetName`, canonical `resource_type`, operation, execute
  * action, filter field, and `schema:///` URI referenced in external skills matches
  * `harness/mcp-server` without silent drift.
@@ -159,6 +159,10 @@ async function main() {
   if (values.check && !values.out) {
     console.error("[export-registry-manifest] --check requires --out <path>");
     process.exit(1);
+  }
+
+  if (values.check && values["export-skills"] !== undefined) {
+    throw new Error("--check cannot be combined with --export-skills");
   }
 
   const manifest = await generateRegistryContractManifest(ROOT);
