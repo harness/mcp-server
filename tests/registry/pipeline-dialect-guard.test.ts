@@ -248,6 +248,8 @@ describe("assertPipelineDialectMatch — v0 vs v1 pipeline dialect guard", () =>
     const mockRequest = vi.fn();
     const client = makeClient(mockRequest);
 
+    await expect(registry.dispatch(client, "pipeline", "create", { body: VALID_V1_YAML })).rejects.toThrow(/Pipeline dialect mismatch/);
+    await expect(registry.dispatch(client, "pipeline_v1", "create", { body: VALID_V0_YAML })).rejects.toThrow(/Pipeline dialect mismatch/);
     // Direct Registry dispatch on update must fail BEFORE remoteGitUpdatePreflight issues GET
     await expect(
       registry.dispatch(client, "pipeline", "update", {

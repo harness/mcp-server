@@ -3,6 +3,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { LEGACY_EXECUTE_REDIRECTS, type Registry } from "../registry/index.js";
 import type { HarnessClient } from "../client/harness-client.js";
+import { resolveOperationRisk } from "../registry/types.js";
 import type { Config } from "../config.js";
 import { jsonResult, errorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.js";
@@ -227,17 +228,16 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
 
         // Validate resource_type and action before asking user to confirm
         const def = registry.getResource(resourceType);
-        if (!def.executeActions?.[args.action]) {
+        const actionSpec = def.executeActions?.[args.action];
+        if (!actionSpec) {
           const available = def.executeActions ? Object.keys(def.executeActions).join(", ") : "none";
           return errorResult(`Resource "${resourceType}" has no execute action "${args.action}". Available: ${available}`);
         }
 
-        const actionSpec = def.executeActions?.[args.action];
         if (resourceType === "pipeline_v1" && args.action === "run") {
           const normalizationError = normalizeV1PipelineRunInputs(input);
           if (normalizationError) return errorResult(normalizationError);
         }
-        const risk = actionSpec?.operationPolicy.risk ?? "low_write";
 
         // Resolve the execute action's path identifier BEFORE any
         // pre-dispatch audit emission. Without this, blocked rows for
@@ -261,6 +261,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
         // mode. For everything else we don't ask the user to approve a
         // write that can never run, AND we capture the rejection as a
         // pre-dispatch "blocked" audit row.
+        const risk = resolveOperationRisk(actionSpec.operationPolicy, input);
         if (config.HARNESS_READ_ONLY && risk !== "read") {
           const reason = `Read-only mode is enabled (HARNESS_READ_ONLY=true). Execute action "${args.action}" is not allowed.`;
           registry.auditBlockedAttempt(
@@ -273,6 +274,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           return errorResult(reason);
         }
 
+        actionSpec.validateInput?.(input);
         const elicit = await confirmViaElicitation({
           server,
           ctx,

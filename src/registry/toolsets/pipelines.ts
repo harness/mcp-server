@@ -404,28 +404,18 @@ async function preparePipelineRetry({ client, input, registry, signal }: Preflig
   }
 }
 
-const rawPipelineGitUpdatePreflight = remoteGitUpdatePreflight({
+const pipelineGitUpdatePreflight = remoteGitUpdatePreflight({
   resourceType: "pipeline",
   idKeys: ["pipeline_id"],
   copyNameTo: "pipeline_name",
 });
 
-const pipelineGitUpdatePreflight = async (ctx: PreflightContext): Promise<void> => {
-  assertPipelineDialectMatch("pipeline", ctx.input.body);
-  await rawPipelineGitUpdatePreflight(ctx);
-};
-
-const rawPipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
+const pipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
   resourceType: "pipeline_v1",
   idKeys: ["pipeline_id"],
   getDefaults: { load_from_fallback_branch: true },
   copyNameTo: "pipeline_name",
 });
-
-const pipelineV1GitUpdatePreflight = async (ctx: PreflightContext): Promise<void> => {
-  assertPipelineDialectMatch("pipeline_v1", ctx.input.body);
-  await rawPipelineV1GitUpdatePreflight(ctx);
-};
 
 /**
  * Build the v1 JSON body for pipeline create/update.
@@ -438,7 +428,6 @@ const pipelineV1GitUpdatePreflight = async (ctx: PreflightContext): Promise<void
 function buildV1PipelineBody(input: Record<string, unknown>): Record<string, unknown> {
   const b = input.body as Record<string, unknown> | string | undefined;
   if (!b) throw new Error("body is required for v1 pipeline create/update");
-  assertPipelineDialectMatch("pipeline_v1", b);
 
   let pipelineYaml: string;
   let identifier: string | undefined;
@@ -610,6 +599,7 @@ export const pipelinesToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "/pipeline/api/pipelines/v2",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline", body),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           headers: { "Content-Type": "application/yaml" },
           queryParams: {
@@ -625,7 +615,6 @@ export const pipelinesToolset: ToolsetDefinition = {
           },
           bodyBuilder: (input) => {
             const b = input.body;
-            assertPipelineDialectMatch("pipeline", b);
             if (typeof b === "string") {
               return b;
             }
@@ -643,6 +632,7 @@ export const pipelinesToolset: ToolsetDefinition = {
         update: {
           method: "PUT",
           path: "/pipeline/api/pipelines/v2/{pipelineIdentifier}",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline", body),
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           pathParams: { pipeline_id: "pipelineIdentifier" },
           preflight: pipelineGitUpdatePreflight,
@@ -662,7 +652,6 @@ export const pipelinesToolset: ToolsetDefinition = {
           },
           bodyBuilder: (input) => {
             const b = input.body;
-            assertPipelineDialectMatch("pipeline", b);
             if (typeof b === "string") {
               return b;
             }
@@ -890,6 +879,7 @@ export const pipelinesToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "/v1/orgs/{org}/projects/{project}/pipelines",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline_v1", body),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { org_id: "org", project_id: "project" },
           bodyBuilder: buildV1PipelineBody,
@@ -901,6 +891,7 @@ export const pipelinesToolset: ToolsetDefinition = {
         update: {
           method: "PUT",
           path: "/v1/orgs/{org}/projects/{project}/pipelines/{pipeline}",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline_v1", body),
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           pathParams: { org_id: "org", project_id: "project", pipeline_id: "pipeline" },
           preflight: pipelineV1GitUpdatePreflight,
