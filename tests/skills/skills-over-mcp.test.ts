@@ -230,6 +230,44 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     }
   });
 
+  it.each(["auto", "off"] as const)("retrieves complete FME experiment evidence with skills=%s", async (mode) => {
+    const calculatedAt = "2026-01-01T12:00:00Z";
+    const metric = { metricId: { id: "m1" }, category: "KEY", comparison: "on", metricResultState: "SUCCESS", pvalue: 0.01 };
+    const fixtures = {
+      "/experiments/e1": { keyMetrics: ["m1"], comparisonTreatments: ["on"] },
+      "/experiments/e1/settings": { source: "ORGANIZATION_DEFAULT", reviewPeriod: 14 },
+      "/experiments/e1/metric-results": { data: [metric], calculatedAt },
+      "/experiments/e1/summary": { calculatedAt, sampleCounts: [{ treatment: "on", srmState: "BALANCED", count: 900 }] },
+    };
+    const backend = vi.fn(async (url: string, init: RequestInit) => {
+      const { pathname, searchParams } = new URL(url);
+      expect(init.method).toBe("GET");
+      expect(searchParams.get("organization_identifier")).toBe("org");
+      expect(searchParams.get("project_identifier")).toBe("project");
+      const fixture = Object.entries(fixtures).find(([path]) => pathname.endsWith(path));
+      expect(fixture).toBeDefined();
+      return Response.json(fixture![1]);
+    });
+    vi.stubGlobal("fetch", backend);
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "feature-flags", HARNESS_MCP_SKILLS: mode, HARNESS_READ_ONLY: true });
+    async function call(id: number, name: string, args: Record<string, unknown>) {
+      const res = await post(mcp, rpc(id, "tools/call", {
+        name, arguments: { org_id: "org", project_id: "project", ...args },
+      }), protocolHeaders("tools/call", name));
+      expect(res.body.result).toMatchObject({ resultType: "complete" });
+      return (res.body.result as { structuredContent: unknown }).structuredContent;
+    }
+    expect(await call(1, "harness_get", { resource_type: "fme_experiment", resource_id: "e1" }))
+      .toMatchObject(fixtures["/experiments/e1"]);
+    expect(await call(2, "harness_get", { resource_type: "fme_experiment_settings", resource_id: "e1" }))
+      .toMatchObject(fixtures["/experiments/e1/settings"]);
+    expect(await call(3, "harness_list", { resource_type: "fme_experiment_result", filters: { experiment_id: "e1" } }))
+      .toMatchObject({ calculatedAt, items: [metric], total: 1 });
+    expect(await call(4, "harness_execute", { resource_type: "fme_experiment_result", action: "summary", params: { experiment_id: "e1" } }))
+      .toMatchObject(fixtures["/experiments/e1/summary"]);
+    expect(backend).toHaveBeenCalledTimes(4);
+  });
+
   it("disables io.modelcontextprotocol/skills completely when HARNESS_MCP_SKILLS=off", async () => {
     const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines", HARNESS_MCP_SKILLS: "off" });
 

@@ -1,26 +1,10 @@
-# FME flags
+# Flags
 
-## Inspect and audit
+Get the flag by name, then list its definitions with `harness_list(resource_type="fme_feature_flag_definition", filters={"feature_flag_name":"<flag>"}, compact=false)`. After SDK refresh, killed flags serve `defaultTreatment`, not `defaultRule`; missing definitions return `control`.
 
-1. List environments via `harness_list(resource_type="fme_environment")` (`isProduction` marks critical envs; `fme_rollout_status` is metadata only).
-2. Fetch `harness_get(resource_type="fme_feature_flag")` and `harness_list(resource_type="fme_feature_flag_definition")` (`compact=false`). Killed flags serve `defaultTreatment`, not `defaultRule`, after SDK refresh. Missing definitions return `control`.
-3. **Promotion reports:** Require confirmed **environment order** (`>= 2` envs), **intended treatment**, and **exceptions** before classifying `potentially stalled` or `ahead` — else report neutral differences only. Compare default-rule shares only when both are unkilled, `trafficAllocation == 100`, and neither has rules or targets.
-4. **Stale audits:** Default threshold 30 days (`lastImpressionAt == null` = never evaluated; absent = `unknown`, never stale).
+- **Promotion:** Confirm environment order (at least two), intended treatment and exceptions before diagnosing drift. Otherwise report differences only. Compare default-rule shares only for live, fully allocated flags without rules or targets.
+- **Stale:** Default to 30 days. Null `lastImpressionAt` means never evaluated; absent means unknown.
+- **Create:** Check traffic type, owners and name collisions. Create definitions sequentially at 100% safe default without rules, only in non-production or the single requested environment.
+- **Targeting:** Check referenced segments and `IN_SPLIT` parents in the target environment. Read full arrays before replacing them. Edit killed flags while killed; disclose changes affecting default traffic. Verify before separately confirming restore. Reallocation changes bucketing, not shares; never reallocate while killed.
 
-## Create
-
-1. Verify `trafficType` via `harness_list(resource_type="fme_traffic_type")`, check collisions via `harness_get(resource_type="fme_feature_flag")`, and inspect `harness_describe(resource_type="fme_feature_flag", operation="create")`.
-2. Pass `owners` write shape (`{type: "USER", id|email}` or `{type: "GROUP", identifier}`) — never paste read-response objects or guess.
-3. Create `fme_feature_flag` via `harness_create`, then sequentially create `fme_feature_flag_definition` at **`100%` safe default** (no rules) in **non-prod only** — or strictly the caller's single specified env (never expand).
-
-## Targeting, restore and reallocate
-
-1. Fetch `harness_get(resource_type="fme_feature_flag_definition")` (`compact=false`) and paginate `harness_list(resource_type="fme_experiment", filters={"parent_type": "FEATURE_FLAG", "parent_name": "<flag>", "status": ["ACTIVE", "PAUSED"]})`. Verify referenced segments and `IN_SPLIT` parents in the target env.
-2. Array fields (`treatments`, `rules`, `defaultRule`) replace the full array; shares sum to `100`.
-3. **Killed flags:** Update `fme_feature_flag_definition` **while killed**, read back via `harness_get`, and require **separate** confirmation before `harness_execute(resource_type="fme_feature_flag", action="restore")`. Disclose up front if `defaultTreatment` or its config changes, which alters killed traffic once SDKs refresh.
-4. **`reallocate`:** Reassigns bucketing salt without changing shares; rejected while killed and re-buckets active experiments.
-
-## Archive and delete
-
-- Check prod definitions, `IN_SPLIT` dependents and repeat the paginated experiment check above before `harness_execute(resource_type="fme_feature_flag", action="archive")` or `harness_delete`.
-- **`ACTIVE` experiments hard-block archive and deletion** (`blocked` — never waive or auto-pause). Prefer `archive` before `harness_delete` under separate confirmations.
+Before targeting, reallocation or retirement, inspect affected experiments via `harness_list(resource_type="fme_experiment", filters={"parent_type":"FEATURE_FLAG","parent_name":"<flag>","status":["ACTIVE","PAUSED"]})`. For retirement check production definitions and dependents. Active experiments block archive and deletion; never auto-pause. Prefer archive first, confirm deletion separately.

@@ -262,3 +262,7 @@
 ## Verify the Release Target of Stacked PRs
 - **Issue**: A child PR merged into a feature branch after its parent landed, so the default branch and published package did not contain the child changes.
 - **Rule**: Check the actual merge target, default-branch tree and published package contents before reporting a change as shipped. A merged PR is not release evidence.
+
+## Validate skill calls, not just names
+- **Issue**: Valid FME resource names hid missing filters and an unsupported get argument. A destructive replacement was described only in Markdown.
+- **Rule**: Check example arguments against registered inputs and required registry fields. Exercise policy and evidence retrieval through MCP without relying on skill discovery.

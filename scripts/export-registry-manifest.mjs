@@ -23,19 +23,17 @@ import { nodeSkillFiles } from "@modelcontextprotocol/server/ext/skills/node";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 
-const ALLOWED_MCP_TOOLS = [
-  "harness_list",
-  "harness_get",
-  "harness_create",
-  "harness_update",
-  "harness_delete",
-  "harness_execute",
-  "harness_diagnose",
-  "harness_search",
-  "harness_describe",
-  "harness_status",
-  "harness_schema",
-];
+function endpointContracts(specs) {
+  return Object.fromEntries(Object.keys(specs).sort().map((name) => {
+    const spec = specs[name];
+    return [name, {
+      policy: spec.operationPolicy,
+      ...(spec.scope && { scope: spec.scope }),
+      requiredParams: (spec.paramsSchema?.fields ?? []).filter((f) => f.required).map((f) => f.name).sort(),
+      bodyFields: (spec.bodySchema?.fields ?? []).map(({ name, type, required }) => ({ name, type, required })),
+    }];
+  }));
+}
 
 export async function generateRegistryContractManifest(rootDir = ROOT) {
   const pkg = JSON.parse(readFileSync(join(rootDir, "package.json"), "utf8"));
@@ -54,7 +52,7 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
   } = await import(registryModPath);
   const { VALID_SCHEMAS } = await import(schemasModPath);
 
-  const reg = new Registry({
+  const config = {
     HARNESS_API_KEY: "pat.manifest.gen.token",
     HARNESS_ACCOUNT_ID: "manifest",
     HARNESS_BASE_URL: "https://app.harness.io",
@@ -62,7 +60,8 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
     HARNESS_API_TIMEOUT_MS: 30_000,
     HARNESS_MAX_RETRIES: 3,
     LOG_LEVEL: "error",
-  });
+  };
+  const reg = new Registry(config);
 
   const resources = {};
   for (const rt of [...reg.getAllResourceTypes()].sort()) {
@@ -74,6 +73,9 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
       executeActions: Object.keys(def.executeActions ?? {}).sort(),
       identifierFields: [...def.identifierFields],
       listFilterFields: (def.listFilterFields ?? []).map((f) => f.name).sort(),
+      requiredListFilters: (def.listFilterFields ?? []).filter((f) => f.required).map((f) => f.name).sort(),
+      operationContracts: endpointContracts(def.operations),
+      actionContracts: endpointContracts(def.executeActions ?? {}),
     };
   }
 
@@ -81,6 +83,9 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
   if (catalog.entries.length === 0) {
     throw new Error("build/skills/catalog contains 0 skills — run `pnpm build` first.");
   }
+  const { registerAllTools } = await import(join(rootDir, "build", "tools", "index.js"));
+  const tools = [];
+  registerAllTools({ registerTool: (name) => tools.push(name) }, reg, { account: config.HARNESS_ACCOUNT_ID }, config);
   const skills = catalog.entries.map((e) => ({
     name: e.frontmatter.name,
     uri: e.uri,
@@ -92,7 +97,7 @@ export async function generateRegistryContractManifest(rootDir = ROOT) {
   return {
     schemaVersion: 1,
     serverVersion: pkg.version,
-    tools: ALLOWED_MCP_TOOLS,
+    tools,
     toolsets: [...ALL_TOOLSET_NAMES].sort(),
     deprecatedResourceAliases: Object.fromEntries(
       Object.entries(DEPRECATED_RESOURCE_TYPE_ALIASES).sort(([a], [b]) => a.localeCompare(b)),

@@ -1,22 +1,13 @@
-# FME Segments (`fme_segment`, `fme_segment_definition`)
+# Segments
 
-## 1. Segment Types and Supported Operations
+Resolve exact name and type; names can collide. List one type at a time, e.g. `harness_list(resource_type="fme_segment", filters={"segment_type":"STANDARD"})`. Use `fme_segment_definition` key actions for STANDARD only. Never use legacy workspace routes for RULE_BASED rules.
 
-Resolve both exact `segment_name` **and** `segmentType` (`STANDARD`, `LARGE`, or `RULE_BASED` — names can collide across types; `segmentType` is immutable) via `harness_list(resource_type="fme_segment")` / `harness_get(resource_type="fme_segment")`:
+## Before membership changes or deletion
 
-- **`STANDARD`:** Metadata on `fme_segment`; environment definitions on `fme_segment_definition`; membership keys via `harness_execute(resource_type="fme_segment_definition", action="list_keys" | "add_keys" | "remove_keys")` (`params`: `segment_name`, `environment_id`).
-- **`LARGE`:** Metadata on `fme_segment` only; bulk key uploads are not automated over MCP.
-- **`RULE_BASED`:** Metadata on `fme_segment` (`org_id` + `project_id`); never route `RULE_BASED` rules through legacy `workspace_id` rule-based definition endpoints or `STANDARD` key actions — hand rule/exclusion edits to the authorized Harness rule editor and verify saved configuration.
+1. Scan all active flags and their definitions across environments. Ask before scanning over 50 flags; never narrow the scan. Disclose that archived flags may reference this segment on reactivation.
+2. Check matchers, negations, treatment segment lists and indirect RULE_BASED chains. Check ACTIVE and PAUSED `fme_experiment` entries for each dependent flag (`parent_type=FEATURE_FLAG`). Stop if coverage is incomplete or rules cannot be inspected, even with user consent.
+3. Before deletion also inventory definitions across environments. Stop if any dependency remains. Only then clear STANDARD keys via separately reviewed `remove_keys`, delete definitions, then metadata.
 
-## 2. Mandatory Pre-Write Usage Gate
+## Replacement
 
-| Mutation | Required Dependency Scan |
-|---|---|
-| Create metadata, update `description`/`tags`/`owners`, or create empty `fme_segment_definition` | None (cannot alter live targeting) |
-| Membership edits (`add_keys`, `remove_keys`, `replace=true`) | **Full scan:** paginate all `ACTIVE` flags returned by `harness_list(resource_type="fme_feature_flag")` (note native list returns `ACTIVE` flags only — disclose residual risk if an `ARCHIVED` flag later unarchives) and every `fme_feature_flag_definition` (matchers, negations, `treatments[].segments` / `largeSegments` / `ruleBasedSegments`), trace indirect `RULE_BASED` chains, and check `fme_experiment` (`filters={"parent_type": "FEATURE_FLAG", "status": ["ACTIVE", "PAUSED"]}`) on referenced flags. **Incomplete or unparsed coverage blocks the write** even if the user accepts the risk (ask read-cost approval first when `> 50` flags, never narrow). |
-| Delete `fme_segment` or `fme_segment_definition` | Complete the full flag/`RULE_BASED`/experiment reference scan **and** list `fme_segment_definition` across all environments **before** mutating keys; stop if any flag or segment still references it. Only after confirming zero dependents, clear remaining `STANDARD` keys via a separate reviewed `remove_keys` call, then invoke `harness_delete` (keeping `400 hasDependents` as a final server backstop). |
-
-## 3. Safe Key Mutation Rules
-
-- **Full replacement** is destructive: inventory the complete old key set via paginated `list_keys` (`limit: 100`), preview removal count, and send **one** `add_keys` call with `params.replace=true` (`<= 10,000` keys; never chunk replacements or silently remove-then-add).
-- Treat user keys as sensitive: report counts and redacted samples rather than dumping raw member lists, then paginate `list_keys` completely to verify exact set equality.
+Page through all `list_keys` results first. Preview removal count and confirm the full replacement. Submit one `add_keys` with `params.replace=true` (empty clears all); never chunk or remove then add. Verify exact membership by reading all pages again. Report counts and redacted samples only.

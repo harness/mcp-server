@@ -1,13 +1,9 @@
 ---
 name: harness-pipelines
 description: >-
-  Author, modify, or migrate Harness v0 and v1 CI/CD pipeline YAML, onboard
-  end-to-end service delivery pipelines across secrets, connectors, services,
-  environments, and infrastructures, or resolve runtime input templates before
-  complex runs. Use when asked to generate or edit pipeline YAML, pick v0 vs v1
-  pipeline syntax, or wire multi-entity CI/CD workflows. Do NOT use for
-  single-call listing, fetching, schema inspection, project status, execution
-  failure diagnosis, or direct pipeline run and retry requests.
+  Use when authoring, editing or migrating Harness v0/v1 pipeline YAML,
+  onboarding delivery dependencies or resolving complex runtime inputs.
+  Do NOT use for simple reads, schema inspection, failure diagnosis, direct runs or retries.
 license: Apache-2.0
 compatibility: Requires harness-mcp-server (>= 3.2.0)
 metadata:
@@ -21,23 +17,12 @@ metadata:
   requires-write: "true"
 ---
 
-# Harness Pipelines Router
+# Pipelines
 
-Open **only one** module below. Never draft YAML directly from this router, and **never** read both `modules/v0.md` and `modules/v1.md` in one task.
+Read one module. Never combine dialects. For existing YAML of unknown version, inspect `harness_get(resource_type="pipeline_v1", resource_id="<pipeline_id>")` first.
 
-For live writes, apply [references/scope-resolution.md](references/scope-resolution.md) (for `pipeline_v1`, pass `org_id`/`project_id` as tool arguments only and omit `orgIdentifier`/`projectIdentifier` inside YAML) and [references/schema-validation-loop.md](references/schema-validation-loop.md).
+- [v1](modules/v1.md): version 1, simplified or agent pipelines.
+- [v0](modules/v0.md): version 0. For new pipelines follow the requested dialect, otherwise the server’s configured version.
+- [Execution](modules/execute.md): runtime inputs, dynamic runs and approvals.
 
-## 1. Dialect & Workflow Routing
-
-| User Intent | Module |
-|---|---|
-| Author/edit **v1** (`simplified` / `agent pipeline`) YAML, or server `PIPELINES` instruction defaults to `v1` | [modules/v1.md](modules/v1.md) |
-| Author/edit **v0** pipeline YAML (default unless user requests `v1`) | [modules/v0.md](modules/v0.md) |
-| Update existing pipeline of unknown version | Call `harness_get(resource_type="pipeline_v1")`: `version: "1"` -> [modules/v1.md](modules/v1.md); `"0"` -> `harness_get(resource_type="pipeline")` + [modules/v0.md](modules/v0.md) |
-| Multi-step runtime-input resolution, dynamic YAML execution, or approval/input-set flows | [modules/execute.md](modules/execute.md) |
-
-## 2. Specialist References (Load Only When Applicable)
-
-- **HAR vs Docker registries:** [references/har-vs-docker.md](references/har-vs-docker.md)
-- **Git Experience (`store_type="REMOTE"`):** [references/remote-git-storage.md](references/remote-git-storage.md)
-- **Onboarding order:** `secret` -> `connector` -> `service` -> `environment` -> `infrastructure` -> `pipeline` / `pipeline_v1`.
+Before writes check [scope](references/scope-resolution.md) and [schema](references/schema-validation-loop.md). Resolve prerequisites in order: secret, connector, service, environment, infrastructure, pipeline. See [registry choice](references/har-vs-docker.md) or [remote storage](references/remote-git-storage.md) only when applicable.

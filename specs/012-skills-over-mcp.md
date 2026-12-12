@@ -12,6 +12,8 @@ The server exposes hundreds of resources through 11 tools. A schema can describe
 
 ## Decision: code first, then schemas, then skills
 
+Product services own business decisions such as experiment statistics and dependency resolution. MCP owns request validation, policy and discovery. Disabling all skills must not change those guarantees.
+
 1. **Enforce what the server can observe.** For example, reject a v1 pipeline sent to the v0 endpoint before asking for confirmation. Report the offending field and the correct resource type. This works even when the client never reads a skill.
 2. **Keep single-resource facts discoverable.** Required filters, scope, field shapes and error recovery belong in `harness_describe`, `harness_schema` and corrective errors. A 2025 client, or a newer host with discovery disabled, must not lose essential API guidance. Do not move these facts into Markdown just to reduce description length.
 3. **Load only the remaining workflow.** Platform conventions connect naming, scope and references. Pipelines selects one dialect or execution module. FME coordinates flags, segments and experiments. The host selects a router from its description, reads `SKILL.md`, then opens only the relevant files. The server does not inject the entire catalog into instructions.

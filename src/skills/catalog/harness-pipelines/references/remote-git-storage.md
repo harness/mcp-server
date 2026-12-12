@@ -1,6 +1,3 @@
-# Inline vs Remote (Git Experience) Pipeline Storage
+# Remote pipelines
 
-- **Inline (default):** Call `harness_create` / `harness_update` on `pipeline` (v0) or `pipeline_v1` (v1) with YAML `body`.
-- **External Git (`params`):** `{ "store_type": "REMOTE", "connector_ref": "git_conn", "repo_name": "org/repo", "branch": "main", "file_path": ".harness/pipeline.yaml", "commit_msg": "Add pipeline" }`.
-- **Harness Code (`params`):** Omit `connector_ref` and set `"is_harness_code_repo": true`: `{ "store_type": "REMOTE", "is_harness_code_repo": true, "repo_name": "my_repo", "branch": "main", "file_path": ".harness/pipeline.yaml", "commit_msg": "Add pipeline" }`.
-- **Remote updates:** Fetch via `harness_get` first (`params={"branch": "<branch>", "repo_name": "<repo>"}`) and pass `last_object_id` / `last_commit_id` from `gitDetails` / `git_details` for conflict detection.
+For remote writes set `params.store_type=REMOTE`, repository, branch, file path and commit message. Use `connector_ref` for external Git or `is_harness_code_repo=true` without a connector for Harness Code. Before updating, fetch the same branch and repository. Use the returned object and commit IDs for conflict detection. Check operation fields with `harness_describe`.

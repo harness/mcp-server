@@ -1,13 +1,8 @@
 ---
 name: harness-platform-conventions
 description: >-
-  Enforce Harness YAML naming patterns, scope prefixes, prerequisite reference
-  resolution, secret reference rules, and schema validation before creating or
-  updating Harness entities. Use when authoring or modifying YAML for pipelines,
-  templates, triggers, services, environments, infrastructure definitions,
-  connectors, secrets, or governance policies. Do NOT use for read-only listing,
-  health checks, or failure forensics when no entity creation or update is
-  requested.
+  Use when resolving scope, identifiers or secret references across Harness YAML entities.
+  Do NOT use for simple reads or execution diagnosis.
 license: Apache-2.0
 compatibility: Requires harness-mcp-server (>= 3.2.0)
 metadata:
@@ -20,26 +15,6 @@ metadata:
   requires-write: "true"
 ---
 
-# Harness Platform Conventions
+# Harness YAML
 
-Before YAML writes, follow [scope resolution](references/scope-resolution.md) and [schema validation](references/schema-validation-loop.md).
-
-- Identifiers: `^[a-zA-Z_][0-9a-zA-Z_]{0,127}$`. Display names: `^[a-zA-Z_0-9-.][-0-9a-zA-Z_\s.]{0,127}$` (no commas). Give a short description where supported.
-- Never put secret values in YAML or tool arguments. In v0 expressions use `<+secrets.getValue("my_secret")>` with the appropriate scope prefix. Connector credential references like `passwordRef` take a bare scoped ID such as `org.my_secret`, not an expression. Check `harness_schema(resource_type="connector")`.
-- Explicitly set `disallowPipelineExecutor: true` on v0 HarnessApproval approvers.
-
-```yaml validate=environment.project
-environment:
-  name: Production Cluster Env
-  identifier: production_cluster_env
-  description: Production deployment target environment
-  orgIdentifier: default
-  projectIdentifier: platform_core
-  type: Production
-```
-
-```yaml validate=invalid:environment.project
-environment:
-  name: Invalid, Comma Name
-  identifier: invalid-hyphen-id
-```
+Check [scope](references/scope-resolution.md) and [schema](references/schema-validation-loop.md) before writes. Never send secret values. In v0 use `<+secrets.getValue("my_secret")>` in expressions, but bare scoped IDs such as `org.my_secret` in connector credential references.

@@ -25,6 +25,14 @@ describe("Registry & Skills contract manifest exporter", () => {
       operations: expect.arrayContaining(["create", "get", "list", "update"]),
       executeActions: expect.arrayContaining(["run"]),
     });
+    expect(manifest.resources.fme_segment.requiredListFilters).toEqual(["segment_type"]);
+    expect(manifest.resources.fme_feature_flag_definition.requiredListFilters).toEqual(["feature_flag_name"]);
+    expect(manifest.resources.fme_segment_definition.actionContracts.add_keys).toMatchObject({
+      requiredParams: ["environment_id", "segment_name"],
+      policy: { risk: "medium_write", destructiveWhen: "replace", retryPolicy: "do_not_retry" },
+      bodyFields: expect.arrayContaining([{ name: "keys", type: "array", required: true }]),
+    });
+    expect(manifest.resources.pipeline_v1.operationContracts.create.policy.risk).toBe("low_write");
     expect(manifest.schemaUris).toContain("schema:///pipeline_v1");
     expect(manifest.skills.length).toBeGreaterThanOrEqual(1);
     expect(manifest.skills.some((s: { name: string }) => s.name === "harness-platform-conventions")).toBe(true);

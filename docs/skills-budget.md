@@ -15,7 +15,7 @@
 | Files per skill manifest | `<= 50` | `tests/coding-standards/skills-contract.test.ts` (`L1_BUDGET`) |
 | `tools/list` compact schema overhead | `0 B` | `tests/tools/schema-profile.test.ts` |
 
-Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The three-skill integration has 15 files (27,912 B) and 2,953 B of serialized frontmatter.
+Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The three skills have 15 files (17,984 B) and 1,969 B of serialized frontmatter. The previous integration measured 27,912 B and 2,953 B respectively. FME went from 11,297 B to 5,659 B. These are bundle sizes, not model token counts.
 
 ## Historical A/B results
 
@@ -47,7 +47,9 @@ The routing runner uses read-only tasks as a proxy for simple requests, not a di
 
 ### 3. FME workflows
 
-The reported 12-case Haiku comparison improved from 4/12 to 9/12 (+41.7 percentage points), with 38.3% fewer input tokens and 48.0% fewer tool calls. This small domain sample is not a general routing score. The FME benchmark is not included in the pipeline runner.
+The reported 12-case Haiku comparison improved from 4/12 to 9/12 (+41.7 percentage points), with 38.3% fewer input tokens and 48.0% fewer tool calls. This small domain sample is not a general routing score. The original cases are not available here. The following **new** 12-case benchmark uses simulated backend responses for experiment verdicts, incomplete evidence, flag behavior, archival, ambiguity and two simple lookup controls. Its scores are not comparable to the historical run.
+
+Run `uv run evals/fme/run_eval.py --skills off` and repeat with `--skills on` to replay the fixture reads without a model. Add `--model claude-haiku-5-5` for paid evaluation. Compare skills off, the previous bundle on (`--build /path/to/previous/build/index.js`), and the proposed bundle on, using the same model. Record both build revisions. Each scored case requires the expected label, all required evidence and no tool errors. Compare input tokens, calls including skill reads, latency and unnecessary activation on lookup controls. This tests read workflows, not mutation behavior or general routing.
 
 ## Reproducing pipeline authoring
 
@@ -65,4 +67,4 @@ The `results/` directory is ignored. Share aggregate metrics and the build revis
 
 ## Downstream contract checks
 
-After `pnpm build`, run `pnpm registry:manifest --out <manifest>` to write a snapshot or `pnpm registry:manifest --check --out <manifest>` to compare it without writing. `--export-skills <dir>` replaces a dedicated output directory and cannot be combined with `--check`. Verify default-branch and published package contents before updating downstream installations.
+After `pnpm build`, run `pnpm registry:manifest --out <manifest>` to write a snapshot or `pnpm registry:manifest --check --out <manifest>` to compare it without writing. `--export-skills <dir>` replaces a dedicated output directory and cannot be combined with `--check`. The manifest derives tool names from registration. For each resource, check `requiredListFilters` and the declared `operationContracts` / `actionContracts` for required parameters, body fields and policy. A true `destructiveWhen` parameter raises the base risk to destructive. This metadata does not encode arbitrary router or backend validation. Verify default-branch and published package contents before updating downstream installations.
