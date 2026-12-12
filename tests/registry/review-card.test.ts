@@ -8,8 +8,14 @@ import { ccmToolset } from "../../src/registry/toolsets/ccm.js";
 const withCard = ccmToolset.resources.filter((r) => r.reviewCard);
 
 describe("reviewCard declarations", () => {
-  it("declares cards for cost_perspective, cost_category and cost_governance_enforcement", () => {
-    expect(withCard.map((r) => r.resourceType).sort()).toEqual(["cost_category", "cost_governance_enforcement", "cost_perspective"]);
+  it("declares cards for the AutoStopping rule and load balancer, cost_perspective, cost_category and cost_governance_enforcement", () => {
+    expect(withCard.map((r) => r.resourceType).sort()).toEqual([
+      "autostopping_load_balancer",
+      "autostopping_rule",
+      "cost_category",
+      "cost_governance_enforcement",
+      "cost_perspective",
+    ]);
   });
 
   for (const def of withCard) {
@@ -33,6 +39,18 @@ describe("reviewCard declarations", () => {
       });
     });
   }
+
+  it("AutoStopping cards fit the renderer: at most 6 rows, and no path points at a boolean or list field", () => {
+    for (const def of withCard.filter((r) => r.resourceType.startsWith("autostopping_"))) {
+      expect(def.reviewCard!.fields.length, def.resourceType).toBeLessThanOrEqual(6);
+      for (const op of ["create", "update"] as const) {
+        const types = new Map((def.operations[op]?.bodySchema?.fields ?? []).map((f) => [f.name, f.type]));
+        for (const field of def.reviewCard!.fields) {
+          expect(["boolean", "array"], `${def.resourceType}.${op} ${field.path}`).not.toContain(types.get(field.path.split(".")[0]!));
+        }
+      }
+    }
+  });
 
   it("resources without reviewCard are untouched", () => {
     const other = ccmToolset.resources.find((r) => !r.reviewCard);
