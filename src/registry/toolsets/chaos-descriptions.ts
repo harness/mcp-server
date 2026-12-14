@@ -195,9 +195,10 @@ export const descBodyChaosServiceUpdate = `Chaos service update body. Required: 
 
 export const descChaosLoadtest = `Load test (Resilience Testing) instance. Supports list, get, create, delete; run/stop via execute actions. To create a script from a HAR recording, use the convert_har action.
 Locust is supported on Linux VM and Kubernetes (script + image modes). K6 is genuinely Kubernetes-only at the backend. JMeter is restricted to Kubernetes by MCP for parity with the Harness UI (the backend itself does not enforce this for JMeter) — Linux VM supports Locust only; MCP rejects K6/JMeter with a Linux target_type at create time. JMeter accepts script/script_image scalars like Locust/K6 (plus properties/env_vars/thresholds/worker_count); 'tool_config' remains available as an advanced escape hatch (e.g. .zip bundles).
-To create one, follow the prerequisite chain declared in relatedResources: (1) pick a load-runner infra via chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes), then (2) list chaos_service with infrastructure_ids='<environment_id>/<infra_id>' and pick one — or create a chaos_service if the list is empty — feeding its identity into service_references. When picking a Kubernetes infra, remember to set target_type='kubernetes' explicitly; it is not derived from the infra you chose.
+Execution infrastructure has three options: (1) Harness-managed Kubernetes (managed_infra=true, target_type='kubernetes' — no environment_id, infra_id, or service_references; Harness provisions a namespace per project), (2) Customer Kubernetes (chaos_enabled_infrastructure + chaos_service), or (3) Linux VM (chaos_infrastructure + chaos_service). When picking a customer Kubernetes infra, set target_type='kubernetes' explicitly; it is not derived from the infra you chose.
 
 Response / read schema (what list/get returns — agents NEVER need to construct these on create; MCP builds them automatically):
+- managedInfra: boolean (true when Harness provisions Kubernetes infrastructure per run)
 - toolConfig.<tool> (canonical, per loadTestManager LocustSpec / K6Spec / JMeterSpec):
     mode: "script" | "image"
     script: { content? (base64), image?, entrypoint?, loadArgs?, imagePullSecret? }
@@ -213,15 +214,16 @@ Response / read schema (what list/get returns — agents NEVER need to construct
       name: <name>
       description?: <string>
       tags?: [<string>]
-      serviceReferences?: [<chaosService identity>]
+      serviceReferences?: [<chaosService identity>]   # omitted for managedInfra
     spec:
       identity: <slug>
       toolType: Locust | K6 | JMeter
       infraType: kubernetes | linux           # derived from targetType
       targetType: kubernetes | machine-chaos-linux | linux-chaos
       cleanupPolicy: delete | retain
-      infraId: <id>
-      envId: <id>
+      managedInfra: true                      # present when managed_infra=true
+      infraId: <id>                           # omitted when managed_infra=true
+      envId: <id>                             # omitted when managed_infra=true
       toolConfig: { <tool>: { mode, script, tunables, ... } }
 - Derived convenience scalars (read-side projection of toolConfig.<tool> by MCP, matching the create-side scalars):
     target_url, users, duration_sec, ramp_up_sec, worker_count, spawn_rate, host_url, iterations, rps_limit,
@@ -596,26 +598,32 @@ Step 1 -- Name / description / tags:
     spec:
       identity: <identity>              # auto-derived slug from name unless user supplies one
 
-Step 2 -- Execution environment target type:
-  Ask "Linux VM" (target_type=machine-chaos-linux) or "Kubernetes" (target_type=kubernetes). Wait for the user to choose.
-  Linux VM supports Locust only. Kubernetes supports Locust, K6, or JMeter.
+Step 2 -- Execution infrastructure mode & target type:
+  Offer all three infrastructure options and wait for the user to choose:
+    (a) Harness-managed Kubernetes (managed_infra=true, target_type='kubernetes') -- zero-setup infrastructure provisioned by Harness per run. Supports Locust, K6, or JMeter. The target URL must be reachable from Harness clusters (typically public).
+    (b) Customer Kubernetes (managed_infra=false, target_type='kubernetes') -- run on your own Kubernetes chaos infrastructure. Supports Locust, K6, or JMeter.
+    (c) Linux VM (managed_infra=false, target_type='machine-chaos-linux') -- run on your own Linux VM load-runner infrastructure. Supports Locust only.
   YAML populated after this step (delta only):
     spec:
       targetType: kubernetes | machine-chaos-linux
       infraType:  kubernetes | linux    # derived from targetType, not user-supplied
+      managedInfra: true                # present ONLY when managed_infra=true
 
-Step 3 -- Load-runner infrastructure (see chaos_loadtest.relatedResources for canonical guidance):
-  Linux VM   -> harness_list resource_type=chaos_infrastructure           (loadEnabled + ACTIVE only).
-  Kubernetes -> harness_list resource_type=chaos_enabled_infrastructure   (already ACTIVE + chaos-enabled).
-  From the chosen row: environmentID -> environment_id, infraID -> infra_id. Do NOT choose an infra yourself.
-  If NO eligible infra is returned (empty list, or every row fails the eligibility filter above), STOP and tell the user no eligible load-runner infra exists in the current scope. Ask them to (a) switch org/project scope, (b) pick a different target type at Step 2 (Linux VM <-> Kubernetes), or (c) exit/stop. Do NOT fall back to an ineligible infra and do NOT proceed to Step 4 -- a load test cannot be created without an eligible infra.
-  YAML populated after this step (delta only):
-    spec:
-      infraId: <infraID from the chosen infra row>
-      envId:   <environmentID from the chosen infra row>
+Step 3 -- Load-runner infrastructure (SKIP when managed_infra=true; see chaos_loadtest.relatedResources for user-owned guidance):
+  If managed_infra=true: skip Step 3 AND Step 4 completely (do NOT pass environment_id, infra_id, or service_references; Harness provisions infrastructure automatically). Proceed directly to Step 5.
+  If managed_infra=false (or omitted):
+    Linux VM   -> harness_list resource_type=chaos_infrastructure           (loadEnabled + ACTIVE only).
+    Kubernetes -> harness_list resource_type=chaos_enabled_infrastructure   (already ACTIVE + chaos-enabled).
+    From the chosen row: environmentID -> environment_id, infraID -> infra_id. Do NOT choose an infra yourself.
+    If NO eligible infra is returned (empty list, or every row fails the eligibility filter above), STOP and tell the user no eligible load-runner infra exists in the current scope. Ask them to (a) switch org/project scope, (b) switch to Harness-managed Kubernetes (if enabled) or a different target type at Step 2, or (c) exit/stop. Do NOT fall back to an ineligible infra and do NOT proceed to Step 4 -- a user-owned load test cannot be created without an eligible infra.
+    YAML populated after this step (delta only):
+      spec:
+        infraId: <infraID from the chosen infra row>
+        envId:   <environmentID from the chosen infra row>
 
-Step 4 -- Resilience Testing Services (chaos_service):
-  Call harness_list resource_type=chaos_service with infrastructure_ids='<environment_id>/<infra_id>'. Show the list to the user.
+Step 4 -- Resilience Testing Services (SKIP when managed_infra=true):
+  If managed_infra=true: skip (managed tests cannot link chaos_service references).
+  Otherwise: call harness_list resource_type=chaos_service with infrastructure_ids='<environment_id>/<infra_id>'. Show the list to the user.
   The user may (a) pick one or more identities from the list, OR (b) onboard a brand-new service via chaos_service's create flow -- offer BOTH options regardless of whether the list is empty. Pass the chosen identity/identities as service_references.
   YAML populated after this step (delta only):
     metadata:
@@ -841,6 +849,7 @@ export const descDeleteLoadtest = `Delete a load test instance`;
 export const descUpdateLoadtest = `Update fields on an existing load test (PUT -- partial by field, full-replace within a field). Omit a field entirely to leave it unchanged.
 
 - name / description / tags / environment_id / infra_id / target_type / max_duration_sec: simple scalar replace when supplied.
+- managed_infra: boolean (optional). Set true to switch to Harness-managed Kubernetes infrastructure (automatically sets target_type='kubernetes', clears stored environment_id/infra_id/service_references, and requires omitting environment_id, infra_id, and non-empty service_references). Set false to switch back to user-owned infrastructure (supply environment_id and infra_id when switching from a managed test). Omit to leave unchanged.
 - service_references / variables: replace the ENTIRE list when non-null (a non-null service_references must still be non-empty); there is no per-item merge.
 - cleanup_policy / resources: identical top-level spec fields to create -- see their own field descriptions (descLoadtestCleanupPolicy / descLoadtestResources). Not repeated here.
 - Editing the script, image, tunables, properties, thresholds, or env vars (toolConfig.<tool>) requires resupplying the FULL desired sub-object -- the backend overwrites toolConfig.<tool> wholesale on any non-null write (no per-field merge server-side, except variables and JMeter's masked-.zip workspace preservation). You have two ways to do this:
@@ -1242,8 +1251,10 @@ Returns a diff showing what changed between revision1 and revision2. Use list_re
 Pass via params (NOT body): template_id (path — template identity, required), hub_identity (query — hub the template belongs to, required), revision1 (query — required), revision2 (query — required).`;
 
 export const descRunLoadtest = `Run a load test instance. Returns the run identity (run_identity if supplied, otherwise a generated UUID) and its initial status; the run executes asynchronously.
+Managed-infra runs start in PreparingInfra while Harness provisions the delegate and project namespace (first run in a project can take several minutes; subsequent runs on warm infra advance within ~10s; preparation timeout is 900s).
+Managed-infra quota/error codes (E2017-E2021): E2017 MANAGED_INFRA_UNAVAILABLE (no cluster/agent capacity or tearing down), E2018 MANAGED_INFRA_DELEGATE_NOT_CONNECTED, E2019 MANAGED_INFRA_LIMIT_REACHED (caps vary by account size S/M/L — e.g. 1000-5000 VUs/run, up to 20 workers/run, 10000s duration, 5 runs/project, 20 runs/account, 100 active workers/account, 10 projects/account), E2020 MANAGED_INFRA_PROVISIONING_FAILED, E2021 MANAGED_INFRA_PREPARATION_TIMEOUT.
 Track progress with chaos_loadtest_run status or live_metrics. Once the run is Finished, Stopped, or Failed, offer the user its AI insights via chaos_loadtest_run ai_insights (run_id = this run's identity). Use generate_ai_insights only if ai_insights returns NotGenerated, Failed, or Skipped.`;
-export const descStopLoadtest = `Stop a running load test`;
+export const descStopLoadtest = `Stop a running or preparing load test. Stopping a PreparingInfra run transitions it directly to Stopped without waiting for infrastructure provisioning.`;
 export const descEstimateWorkers = `Estimate the number of workers (load generator pods) needed for a target concurrency, based on per-worker cpu/memory. Returns recommendedWorkers along with usersPerWorker, bindingConstraint, and warnings.
 Nothing is saved; to apply the result, set worker_count on chaos_loadtest create/update. Pass load_test_identity to calibrate per-user cost from that load test's recent runs instead of the tool defaults (the response includes 'calibration' when used). For JMeter, usersPerWorker is also the thread count the plan should declare, since each worker runs the full plan.
 Use this in the Worker Count step of chaos_loadtest create/update when the user asks for an estimate or has no preference. Only tool_type and target_users are required.`;
@@ -1264,7 +1275,8 @@ export const descConvertHarContent = `The HAR file content, as JSON text or a pa
 
 export const descChaosLoadtestRun = `A single run of a chaos_loadtest, started via chaos_loadtest run. Read-only; run and stop stay on chaos_loadtest.
 Use it to check run status, poll a run in progress (status, live_metrics), and read or generate AI insights.
-Run status: Pending -> Running -> (Stopping ->) Stopped | Finished | Failed. Stopped, Finished, and Failed are terminal.
+Run status: (PreparingInfra ->) Pending -> Running -> (Stopping ->) Stopped | Finished | Failed. Stopped, Finished, and Failed are terminal.
+Managed-infra runs carry managedInfra=true and infraPreparation { state: PROVISIONING | READY | TEARING_DOWN | FAILED, stage, requestedAt, readyAt?, errorCode?, errorMessage? }; failures use E2017-E2021.
 AI insights status: NotGenerated -> Pending/Generating -> Ready | Failed | Skipped. Insights are generated automatically when a run finishes.
 list requires loadtest_id (from chaos_loadtest list/get). run_id comes from this resource's list or from the identity returned by chaos_loadtest run.`;
 
@@ -1286,9 +1298,10 @@ export const descRunSearch = `Search by run name.`;
 export const descRunId = `Identity of the load test run, as returned by chaos_loadtest run or the run_id on chaos_loadtest_run list/get items.`;
 export const descRunAIInsightsLoadTestIdentity = `Optional. Identity of the load test this run belongs to; returns 404 if that load test is not found.`;
 
-export const descRunStatus = `Get the current status of a run: status, phase, elapsed/total/remaining time, progress, current vs target users, and worker counts. Returns JSON plus a 'markdown' summary that can be shown as-is.
+export const descRunStatus = `Get the current status of a run: status, phase, elapsed/total/remaining time, progress, current vs target users, worker counts, and infra_preparation (for managed-infra runs). Returns JSON plus a 'markdown' summary that can be shown as-is.
 is_terminal is true for Stopped, Finished, and Failed. Poll every poll.recommended_interval_sec (5s) until is_terminal is true.
-Before metrics arrive, values are null (not zero) and data_available is false. 'warnings' flags partial ramp-up data, workers not running, and stale metrics. workers.active is null when the infrastructure does not report per-pod data (for example, Linux VM).`;
+During PreparingInfra (phase='preparing_infra'), Harness is provisioning managed Kubernetes infrastructure; infra_preparation reports { state, stage, requested_at, ready_at, error_code, error_message }.
+Before metrics arrive, values are null (not zero) and data_available is false. 'warnings' flags infrastructure preparation, partial ramp-up data, workers not running, and stale metrics. workers.active is null when the infrastructure does not report per-pod data (for example, Linux VM).`;
 
 export const descRunLiveMetrics = `Get live metrics for a running or finished run. Returns JSON plus a 'markdown' summary (status, latency, throughput, errors, workers, endpoints) that can be shown as-is.
 Fields: latency_ms {p50,p90,p95,p99,max,avg}; throughput {current_rps,total_requests}; errors {total_failures,error_rate_pct,top_failing_endpoints,run_errors}; saturation (workers, users, per-worker cpu/memory); endpoints[]; thresholds[]; series; warnings[]; poll.
@@ -1331,7 +1344,7 @@ Requires the template identity, hub identity, and two revision numbers.`;
 export const descBodyExperimentRun = `Optional runtime inputs for the chaos experiment. Use chaos_experiment_variable list to discover required variables first.`;
 export const descBodyNoBody = `No body required. Resource identified by path parameter.`;
 export const descBodyCreateFromTemplate = `Chaos experiment from template`;
-export const descBodyLoadtestDefinition = `Load test definition (Locust / K6 / JMeter). Required: name, environment_id, infra_id, target_url. Mode: 'inline' (upload raw script, default) or 'image' (Custom Image via script_image; Kubernetes only).
+export const descBodyLoadtestDefinition = `Load test definition (Locust / K6 / JMeter). Required: name, plus either managed_infra=true (Harness-managed Kubernetes) OR environment_id + infra_id (user-owned infra). Mode: 'inline' (upload raw script, default) or 'image' (Custom Image via script_image; Kubernetes only).
 MCP translates your scalars into the canonical toolConfig.<tool> wire shape automatically:
   - users / duration_sec / ramp_up_sec / worker_count / target_url
       → toolConfig.<tool>.tunables.{targetUsers, durationSeconds, rampUpTimeSec, workerCount, targetUrl}
@@ -1359,9 +1372,11 @@ export const descLoadtestType = `Load test tool type: "Locust" (default; Python 
 export const descLoadtestIdentity = `Stable identifier (letters, numbers and underscores). Auto-derived from name by stripping non-alphanumerics when omitted.`;
 export const descLoadtestDescription = `Optional human-readable description. Defaults to "".`;
 export const descLoadtestTags = `Optional tags (array of strings, or comma-separated string). Defaults to [].`;
-export const descLoadtestEnvId = `Environment identifier of the load-runner infrastructure. Use the 'environmentID' from chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes).`;
-export const descLoadtestInfraId = `Load-runner infrastructure identifier. Use the 'infraID' from chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes).`;
-export const descLoadtestTargetType = `Execution environment target type: "machine-chaos-linux" (Linux VM, default), "linux-chaos", or "kubernetes". "workerCount" is only honoured for "kubernetes".`;
+export const descLoadtestEnvId = `Environment identifier of the load-runner infrastructure. On create: required unless managed_infra=true. On update: omit to leave unchanged, or supply when switching managed_infra=false from a managed test. MUST be omitted when managed_infra=true. Use 'environmentID' from chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes).`;
+export const descLoadtestInfraId = `Load-runner infrastructure identifier. On create: required unless managed_infra=true. On update: omit to leave unchanged, or supply when switching managed_infra=false from a managed test. MUST be omitted when managed_infra=true. Use 'infraID' from chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes).`;
+export const descLoadtestManagedInfra = `Use Harness-managed Kubernetes infrastructure (requires CHAOS_LOAD_MANAGED_INFRA_ENABLED on the account) instead of user-owned infrastructure. When true: MCP sends managedInfra=true and targetType='kubernetes', and rejects/omits environment_id, infra_id, and service_references. See run action description for managed-infra quotas and E2017-E2021 error codes.`;
+export const descLoadtestManagedInfraUpdate = `Switch between Harness-managed Kubernetes infrastructure (true) and user-owned infrastructure (false); omit to leave unchanged. When true: sets target_type='kubernetes', clears stored environment_id/infra_id/service_references, and rejects conflicting owned-infra inputs. When false: sends managedInfra=false explicitly (supply environment_id and infra_id when switching from a managed test).`;
+export const descLoadtestTargetType = `Execution environment target type: "machine-chaos-linux" (Linux VM, default when managed_infra is false/omitted), "linux-chaos", or "kubernetes" (default and only allowed value when managed_infra=true). "workerCount" is only honoured for "kubernetes".`;
 export const descLoadtestTargetUrl = `Base URL of the application under test (e.g. https://www.google.com). Maps to toolConfig.<tool>.tunables.targetUrl. For Locust it is passed as --host; leave blank if the locustfile sets host in code.`;
 export const descLoadtestScript = `Raw script contents for inline mode (script_source=inline). Locust expects Python (locustfile.py); K6 expects JavaScript and MUST contain 'export default function ...' (mandatory — MCP rejects scripts without it); JMeter expects the raw .jmx/.xml test plan text (verbatim; for a .zip bundle use tool_config.jmeter.script.content with a pre-computed base64 string instead). MCP base64-encodes onto the wire — do NOT pre-encode. Lands at toolConfig.<tool>.script.content for all three tools. Required for inline mode; omit for Custom Image mode.`;
 export const descLoadtestScriptSource = `Test definition source: "inline" (default — upload a raw script via 'script') or "image" (use a prebuilt container image via 'script_image'). "image" is K8s-only; VM is always "inline". Inferred as "image" when script_image is set, otherwise "inline".`;
