@@ -1009,9 +1009,23 @@ describe("incident_type — harness_list", () => {
 });
 
 describe("incident_type — harness_get", () => {
-  it("substitutes the shortId into the path", async () => {
+  it("substitutes the shortId into the path and returns the field schema", async () => {
     const server = makeMcpServer();
-    const mockRequest = vi.fn().mockResolvedValue({ shortId: "default-incident", fields: [] });
+    const typeSchema = {
+      shortId: "default-incident",
+      title: "Incident",
+      fields: [
+        {
+          id: "severity",
+          name: "Severity",
+          type: "SELECT",
+          required: true,
+          readOnly: false,
+          options: [{ id: "0", label: "SEV0: Critical", disabled: false }],
+        },
+      ],
+    };
+    const mockRequest = vi.fn().mockResolvedValue(typeSchema);
     const { registerGetTool } = await import("../../src/tools/harness-get.js");
     registerGetTool(server, new Registry(makeConfig()), makeClient(mockRequest));
 
@@ -1020,6 +1034,7 @@ describe("incident_type — harness_get", () => {
     const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string };
     expect(callArgs.method).toBe("GET");
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incident-types/default-incident");
+    expect(parseResult(result)).toMatchObject(typeSchema);
   });
 });
 
