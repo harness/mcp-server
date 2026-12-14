@@ -312,6 +312,8 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_experiment_alerting: "flag_experiment_alerting",
   fme_experiment_result: "flag_experiment_result",
   fme_event_type: "event_type",
+  fme_impression: "flag_impression",
+  fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
