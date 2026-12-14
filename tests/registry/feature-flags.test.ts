@@ -6,6 +6,7 @@ import { Registry } from "../../src/registry/index.js";
 import { featureFlagsToolset } from "../../src/registry/toolsets/feature-flags.js";
 import type { EndpointSpec, ResourceDefinition } from "../../src/registry/types.js";
 import { compactItems } from "../../src/utils/compact.js";
+import { fmeRawDataListExtract } from "../../src/registry/extractors.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -3982,5 +3983,21 @@ describe.each([
     expect(resource.operations.list?.operationPolicy?.risk).toBe("read");
     expect(resource.operations.list?.skipCompact).toBe(true);
     expect(resource.executeActions).toBeUndefined();
+  });
+});
+
+describe("fmeRawDataListExtract", () => {
+  it("returns an empty page with hasMore false when the API omits hasMore", () => {
+    expect(fmeRawDataListExtract({ data: [], limit: 50, startAt: "s", endAt: "e" })).toEqual({
+      items: [], total: 0, hasMore: false, limit: 50, startAt: "s", endAt: "e",
+    });
+  });
+
+  it("keeps an explicit hasMore false", () => {
+    expect(fmeRawDataListExtract({ data: [{ key: "k" }], hasMore: false })).toMatchObject({ total: 1, hasMore: false });
+  });
+
+  it.each([null, "text", [{ key: "k" }], {}, { data: "not-an-array" }])("passes a non-envelope response through: %j", (raw) => {
+    expect(fmeRawDataListExtract(raw)).toEqual(raw);
   });
 });
