@@ -266,7 +266,7 @@ describe("alert — harness_get", () => {
       title: "CPU spike",
       priority: { id: "p2_error", label: "P2 Error" },
       createdAtTimestamp: 1781776808000,
-      keyEvents: [{ timestamp: 1, details: "looking" }],
+      keyEvents: [{ timestamp: 1, details: "looking", status: "ACTIVE" }],
       __internalMeta: { trace: "abc" },
       correlationId: "xyz",
     });

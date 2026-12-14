@@ -60,6 +60,13 @@ function parseResult(result: ToolResult): unknown {
   return JSON.parse(item.text);
 }
 
+/** The write requests sent; a remove action's approval prompt first GETs the incident to name the entry. */
+function writeCalls(mockRequest: ReturnType<typeof vi.fn>): Array<{ method: string; path: string; body: unknown }> {
+  return mockRequest.mock.calls
+    .map((call) => call[0] as { method: string; path: string; body: unknown })
+    .filter((req) => req.method !== "GET");
+}
+
 describe("incident resource definition", () => {
   it("constrains the severity filter to the known option ids", () => {
     const registry = new Registry(makeConfig());
@@ -913,7 +920,7 @@ describe("incident — harness_execute (root-cause theory status actions)", () =
       confirm: true,
     });
     expect(result.isError).toBeUndefined();
-    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
+    const callArgs = writeCalls(mockRequest)[0]!;
     expect(callArgs.method).toBe("POST");
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42/root-cause-theories/theory-1/remove");
     expect(callArgs.body).toEqual({ reason: "superseded" });
@@ -928,7 +935,7 @@ describe("incident — harness_execute (root-cause theory status actions)", () =
       body: { reason: "superseded" },
     }, toolHandlerContext() as Record<string, unknown>);
     expect(result).toMatchObject({ resultType: "input_required" });
-    expect(mockRequest).not.toHaveBeenCalled();
+    expect(writeCalls(mockRequest)).toEqual([]);
   });
 
   it("remove_root_cause_theory requires a reason before calling the API", async () => {
@@ -940,7 +947,7 @@ describe("incident — harness_execute (root-cause theory status actions)", () =
       body: {},
     });
     expect(result.isError).toBe(true);
-    expect(mockRequest).not.toHaveBeenCalled();
+    expect(writeCalls(mockRequest)).toEqual([]);
   });
 
   it.each([
@@ -1000,6 +1007,20 @@ describe("incident — harness_execute (key event and action item actions)", () 
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["add_key_event", {}, "details"],
+    ["remove_key_event", { key_event_id: "ke-1" }, "reason"],
+    ["add_action_item", {}, "value"],
+    ["remove_action_item", { action_item_id: "ai-1" }, "reason"],
+  ])("%s with no body reports the missing field before calling the API", async (action, params, field) => {
+    const result = await server.call("harness_execute", {
+      resource_type: "incident", action, resource_id: "INC-42", params, confirm: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toContain(`Missing required fields for incident: ${field}`);
+    expect(writeCalls(mockRequest)).toEqual([]);
+  });
+
   it("update_key_event patches the key event's path", async () => {
     const result = await server.call("harness_execute", {
       resource_type: "incident",
@@ -1025,14 +1046,38 @@ describe("incident — harness_execute (key event and action item actions)", () 
     };
     const unconfirmed = await server.call("harness_execute", args, toolHandlerContext() as Record<string, unknown>);
     expect(unconfirmed).toMatchObject({ resultType: "input_required" });
-    expect(mockRequest).not.toHaveBeenCalled();
+    expect(writeCalls(mockRequest)).toEqual([]);
 
     const result = await server.call("harness_execute", { ...args, confirm: true });
     expect(result.isError).toBeUndefined();
-    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
+    const callArgs = writeCalls(mockRequest)[0]!;
     expect(callArgs.method).toBe("POST");
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42/key-events/ke-1/remove");
     expect(callArgs.body).toEqual({ reason: "duplicate" });
+  });
+
+  it.each([
+    ["remove_key_event", "key_event_id", "ke-1", "key event \"rolled back the deploy\""],
+    ["remove_action_item", "action_item_id", "ai-1", "action item \"Add an alert\""],
+    ["remove_root_cause_theory", "theory_id", "theory-1", "root-cause theory \"bad deploy\""],
+  ])("%s names the entry and the reason in its approval prompt", async (action, param, id, named) => {
+    mockRequest.mockResolvedValueOnce({
+      prettyId: "INC-42",
+      keyEvents: [{ id: "ke-0", details: "paged" }, { id: "ke-1", details: "rolled back the deploy" }],
+      actionItems: [{ id: "ai-1", value: "Add an alert" }],
+      rootCauseTheories: [{ id: "theory-1", message: "bad deploy" }],
+    });
+    const prompt = await server.call(
+      "harness_execute",
+      { resource_type: "incident", action, resource_id: "INC-42", params: { [param]: id }, body: { reason: "duplicate" } },
+      toolHandlerContext() as Record<string, unknown>,
+    );
+    expect(prompt).toMatchObject({ resultType: "input_required" });
+    expect(JSON.stringify(prompt)).toContain(`Removes ${named} from incident INC-42. Reason: duplicate`.replace(/"/g, '\\"'));
+    const lookup = mockRequest.mock.calls[0]![0] as { method: string; path: string };
+    expect(lookup.method).toBe("GET");
+    expect(lookup.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42");
+    expect(mockRequest).toHaveBeenCalledTimes(1);
   });
 
   it("add_action_item posts the action item and returns it with its id", async () => {
@@ -1065,6 +1110,19 @@ describe("incident — harness_execute (key event and action item actions)", () 
     expect(callArgs.body).toEqual({ complete: true });
   });
 
+  it("update_action_item sends complete: false and an empty details string, which reopen and clear", async () => {
+    const result = await server.call("harness_execute", {
+      resource_type: "incident",
+      action: "update_action_item",
+      resource_id: "INC-42",
+      params: { action_item_id: "ai-1" },
+      body: { complete: false, details: "" },
+    });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { body: unknown };
+    expect(callArgs.body).toEqual({ complete: false, details: "" });
+  });
+
   it("update_action_item sends an assignee and a null due date, which clears it", async () => {
     const result = await server.call("harness_execute", {
       resource_type: "incident",
@@ -1088,11 +1146,11 @@ describe("incident — harness_execute (key event and action item actions)", () 
     };
     const unconfirmed = await server.call("harness_execute", args, toolHandlerContext() as Record<string, unknown>);
     expect(unconfirmed).toMatchObject({ resultType: "input_required" });
-    expect(mockRequest).not.toHaveBeenCalled();
+    expect(writeCalls(mockRequest)).toEqual([]);
 
     const result = await server.call("harness_execute", { ...args, confirm: true });
     expect(result.isError).toBeUndefined();
-    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
+    const callArgs = writeCalls(mockRequest)[0]!;
     expect(callArgs.method).toBe("POST");
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42/action-items/ai-1/remove");
     expect(callArgs.body).toEqual({ reason: "duplicate" });
@@ -1114,7 +1172,7 @@ describe("incident — key event and action item projections", () => {
   it("keeps key event and action item ids and authorship in the detail view", async () => {
     const mockRequest = vi.fn().mockResolvedValue({
       prettyId: "INC-42",
-      keyEvents: [{ id: "ke-1", timestamp: 1, details: "paged", aiGenerated: false }],
+      keyEvents: [{ id: "ke-1", timestamp: 1, details: "paged", aiGenerated: false, status: "ACTIVE" }],
       actionItems: [
         {
           id: "ai-1", value: "Add an alert", details: null, complete: true,
@@ -1145,7 +1203,7 @@ describe("incident — key event and action item projections", () => {
         {
           prettyId: "INC-1",
           keyEvents: [
-            { id: "ke-2", timestamp: 20, details: "rolling back" },
+            { id: "ke-2", timestamp: 20, details: "rolling back", status: "ACTIVE" },
             { id: "ke-1", timestamp: 10, details: "paged" },
           ],
           actionItems: [{ id: "ai-1", value: "x" }],
@@ -1163,6 +1221,22 @@ describe("incident — key event and action item projections", () => {
     expect(item.keyEvents).toBe(2);
     expect(item.latestKeyEvent).toEqual({ id: "ke-2", timestamp: 20, details: "rolling back" });
     expect(item.actionItems).toBe(1);
+  });
+
+  it("truncates the latest key event's details in the list view", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      entities: [{ prettyId: "INC-1", keyEvents: [{ id: "ke-1", timestamp: 10, details: "x".repeat(500) }] }],
+      totalCount: 1,
+    });
+    const server = makeMcpServer();
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, new Registry(makeConfig()), makeClient(mockRequest));
+    const data = parseResult(await server.call("harness_list", { resource_type: "incident" })) as {
+      items: Array<{ latestKeyEvent: { details: string } }>;
+    };
+    expect(data.items[0]!.latestKeyEvent.details).toBe(
+      `${"x".repeat(200)}… [truncated — use harness_get for the full key event]`,
+    );
   });
 });
 

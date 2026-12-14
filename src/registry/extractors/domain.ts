@@ -7,6 +7,7 @@ import { projectRelatedActivity } from "../toolsets/related-activities.js";
 
 const ALERT_LIST_DESCRIPTION_MAX = 400;
 const INCIDENT_LIST_SUMMARY_MAX = 400;
+const LATEST_KEY_EVENT_DETAILS_MAX = 200;
 
 function projectKeyEvent(e: unknown): unknown {
   if (!isRecord(e)) return e;
@@ -184,11 +185,16 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
     slim.keyEvents = verbose ? raw.keyEvents.map(projectKeyEvent) : raw.keyEvents.length;
     // The list keeps only a count of key events; the latest one says where the incident stands.
     if (!verbose && raw.keyEvents.length > 0) {
-      slim.latestKeyEvent = projectKeyEvent(
+      const latest = projectKeyEvent(
         raw.keyEvents.reduce((latest, e) =>
           isRecord(e) && isRecord(latest) && Number(e.timestamp) > Number(latest.timestamp) ? e : latest,
         ),
       );
+      if (isRecord(latest) && typeof latest.details === "string" && latest.details.length > LATEST_KEY_EVENT_DETAILS_MAX) {
+        latest.details =
+          `${latest.details.slice(0, LATEST_KEY_EVENT_DETAILS_MAX)}… [truncated — use harness_get for the full key event]`;
+      }
+      slim.latestKeyEvent = latest;
     }
   }
   if (Array.isArray(raw.actionItems)) {
