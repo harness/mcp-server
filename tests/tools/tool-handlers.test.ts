@@ -1312,6 +1312,116 @@ describe("iacm_provider create/update via MCP tools", () => {
     expect(callArgs.body).toEqual({ description: "AWS provider" });
   });
 
+  it("harness_create creates a managed_infra chaos_loadtest through the real MCP tool-entry path", async () => {
+    const created = { identity: "k6managed", name: "k6-managed", managedInfra: true, targetType: "kubernetes" };
+    const cfg = makeConfig({ HARNESS_TOOLSETS: "chaos" });
+    const registry = new Registry(cfg);
+    const mockRequest = vi.fn().mockResolvedValue(created);
+    const client = makeClient(mockRequest);
+    const server = makeMcpServer("accept");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    registerCreateTool(server, registry, client, cfg);
+
+    const result = await server.call("harness_create", {
+      resource_type: "chaos_loadtest",
+      body: {
+        name: "k6-managed",
+        tool_type: "K6",
+        managed_infra: true,
+        target_url: "https://api.example.com",
+        script: "export default function () {}",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(parseResult(result)).toMatchObject({ identity: "k6managed", managedInfra: true });
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: Record<string, unknown> };
+    expect(callArgs.method).toBe("POST");
+    expect(callArgs.path).toBe("/loadTest/manager/api/v1/load-tests");
+    expect(callArgs.body.managedInfra).toBe(true);
+    expect(callArgs.body.targetType).toBe("kubernetes");
+    expect(callArgs.body.environmentIdentifier).toBeUndefined();
+    expect(callArgs.body.infraIdentifier).toBeUndefined();
+  });
+
+  it("harness_list retains managedInfra on chaos_loadtest default compact responses and harness_update names cleared infra in the approval prompt", async () => {
+    const cfg = makeConfig({ HARNESS_TOOLSETS: "chaos" });
+    const registry = new Registry(cfg);
+    const mockRequest = vi.fn().mockImplementation(async (opts: { method: string; path: string }) => {
+      if (opts.method === "GET" && opts.path === "/loadTest/manager/api/v1/load-tests") {
+        return {
+          items: [
+            {
+              identity: "lt-1",
+              name: "Managed K6",
+              toolType: "K6",
+              targetType: "kubernetes",
+              managedInfra: true,
+              yaml: "a2luZDogTG9hZFRlc3Q=",
+              toolConfig: { k6: { mode: "script" } },
+            },
+          ],
+          pagination: { totalItems: 1 },
+        };
+      }
+      if (opts.method === "GET" && opts.path === "/loadTest/manager/api/v1/load-tests/lt-owned") {
+        return {
+          identity: "lt-owned",
+          name: "Owned Locust",
+          toolType: "Locust",
+          targetType: "machine-chaos-linux",
+          managedInfra: false,
+          environmentIdentifier: "env91x",
+          infraIdentifier: "infra91x",
+          serviceReferences: ["svc-checkout"],
+        };
+      }
+      return {};
+    });
+    const client = makeClient(mockRequest);
+
+    const listServer = makeMcpServer("accept");
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(listServer, registry, client);
+    const listOut = parseResult(await listServer.call("harness_list", {
+      resource_type: "chaos_loadtest",
+      org_id: "o",
+      project_id: "p",
+    })) as { items: Array<Record<string, unknown>> };
+    expect(listOut.items[0]!.managedInfra).toBe(true);
+    expect(listOut.items[0]!.yaml).toBeUndefined();
+    expect(listOut.items[0]!.toolConfig).toBeUndefined();
+
+    const promptServer = makeMcpServer("none");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    registerUpdateTool(promptServer, registry, client, cfg);
+    const prompt = await promptServer.call("harness_update", {
+      resource_type: "chaos_loadtest",
+      resource_id: "lt-owned",
+      org_id: "o",
+      project_id: "p",
+      body: { managed_infra: true },
+    });
+    const msg = confirmationMessage(prompt);
+    expect(msg).toContain("Switches to Harness-managed Kubernetes infrastructure");
+    expect(msg).toContain("environment_id=env91x");
+    expect(msg).toContain("infra_id=infra91x");
+    expect(msg).toContain("service_references=[svc-checkout]");
+    expect(msg).toContain("target_type=machine-chaos-linux -> kubernetes");
+
+    // Non-managed updates keep the byte-for-byte standard prompt with zero prefetch GETs.
+    mockRequest.mockClear();
+    const normalPrompt = await promptServer.call("harness_update", {
+      resource_type: "chaos_loadtest",
+      resource_id: "lt-owned",
+      org_id: "o",
+      project_id: "p",
+      body: { description: "new desc" },
+    });
+    expect(confirmationMessage(normalPrompt)).toBe('Update chaos_loadtest "lt-owned"?\n\n{\n  "description": "new desc"\n}');
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
   it("harness_update creates a provider version when params.version is omitted", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "iacm" }));
     const mockRequest = vi.fn().mockResolvedValue({ status: "SUCCESS", message: "No content" });
@@ -4641,7 +4751,7 @@ describe("approval prompt notes (confirmNote)", () => {
     return confirmationMessage(result);
   }
 
-  it("only the AI Code Review, Cost Governance, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
+  it("only the AI Code Review, Cost Governance, Chaos load-test managed switch, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
     const { ALL_TOOLSET_NAMES } = await import("../../src/registry/index.js");
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: ALL_TOOLSET_NAMES.join(",") }));
     const withNote: string[] = [];
@@ -4657,6 +4767,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_repository.disable", "aicr_repository.enable", "aicr_review.request_review",
       "aicr_rule.create", "aicr_rule.delete", "aicr_rule.override", "aicr_rule.update",
       "aicr_setting.set",
+      "chaos_loadtest.update",
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
