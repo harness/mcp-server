@@ -146,6 +146,7 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (raw.reporter !== undefined) slim.reporter = raw.reporter;
   if (raw.commander !== undefined) slim.commander = raw.commander;
   if (typeof raw.videoConferenceLink === "string") slim.videoConferenceLink = raw.videoConferenceLink;
+  if (typeof raw.cosmosSessionId === "string") slim.cosmosSessionId = raw.cosmosSessionId;
   if (Array.isArray(raw.commsLinks)) slim.commsLinks = raw.commsLinks;
   for (const key of [
     "reportedAtTimestamp",
