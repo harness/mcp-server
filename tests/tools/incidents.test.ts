@@ -521,6 +521,18 @@ describe("incident — harness_update", () => {
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42");
     expect(callArgs.body).toMatchObject({ status: "monitoring" });
   });
+
+  it("sends cosmosSessionId so a Cosmos session can take an offered incident", async () => {
+    const result = await server.call("harness_update", {
+      resource_type: "incident",
+      resource_id: "INC-42",
+      body: { cosmosSessionId: "sess-1" },
+    });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; body: Record<string, unknown> };
+    expect(callArgs.method).toBe("PATCH");
+    expect(callArgs.body).toEqual({ cosmosSessionId: "sess-1" });
+  });
 });
 
 describe("incident — harness_execute (close)", () => {

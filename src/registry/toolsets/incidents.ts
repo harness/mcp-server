@@ -87,6 +87,13 @@ const incidentUpdateSchema: BodySchema = {
     { name: "commanderHarnessUserId", type: "string", required: false, description: "Harness user ID of the incident commander" },
     { name: "videoConferenceLink", type: "string", required: false, description: "URL to the incident video conference" },
     { name: "customFields", type: "object", required: false, description: "Custom field key-value map" },
+    {
+      name: "cosmosSessionId",
+      type: "string",
+      required: false,
+      description:
+        "Your Cosmos session (agent) id, to take a new incident that AI SRE offered your session (an incident.created webhook started it). AI SRE then leaves the incident's summary and root cause analysis to the session instead of generating its own. Only a pending offer can be taken, a session runs one incident, and an incident's session can't be changed or cleared. Repeating the session the incident already has is a no-op.",
+    },
   ],
 };
 
