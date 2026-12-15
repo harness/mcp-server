@@ -1007,6 +1007,30 @@ describe("HarnessClient", () => {
       }
     });
 
+    it.each(["request", "requestStream"] as const)("surfaces FME v4 problem+json detail through %s", async method => {
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify({
+        type: "https://developer.harness.io/docs/api-reference/errors#payment-required",
+        status: 402,
+        title: "Payment Required",
+        errorType: "paymentRequired",
+        detail: "Account is read-only",
+      }), {
+        status: 402,
+        headers: { "content-type": "application/problem+json" },
+      }));
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+
+      await expect(client[method]({
+        path: "/fme/api/v4/sdk-api-keys",
+        method: "POST",
+        body: { name: "checkout", type: "SERVER_SIDE" },
+      })).rejects.toMatchObject({
+        message: "Account is read-only",
+        statusCode: 402,
+      });
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    });
+
     describe("FME 422 problem+json errors (error-parsers.ts)", () => {
       const reject = async (body: unknown, status = 422, init: { path?: string; errorPath?: string; stream?: boolean } = {}) => {
         fetchSpy.mockResolvedValue(new Response(JSON.stringify(body), {

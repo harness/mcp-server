@@ -183,6 +183,10 @@ describe("fme_sdk_api_key", () => {
     expect(resource.operations.create?.operationPolicy).toEqual({ risk: "low_write", retryPolicy: "do_not_retry" });
     expect(resource.operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
     expect(resource.listFilterFields?.find((field) => field.name === "limit")?.description).toContain("default 20");
+    expect(resource.operations.create?.bodySchema?.fields.find((field) => field.name === "title")?.description).toContain("120");
+    expect(resource.operations.create?.bodySchema?.fields.find((field) => field.name === "comment")?.description).toContain("480");
+    expect(resource.operations.delete?.bodySchema?.fields.find((field) => field.name === "title")?.description).toContain("120");
+    expect(resource.operations.delete?.bodySchema?.fields.find((field) => field.name === "comment")?.description).toContain("480");
     expect(resource.compactItem?.({ name: "checkout", type: "SERVER_SIDE", environmentId, key: "must-not-leak" }))
       .toEqual({ name: "checkout", type: "SERVER_SIDE", environmentId });
   });

@@ -227,6 +227,15 @@ const ERROR_FIELD_ENRICHMENTS: Array<{ pathPrefix: string; field: string }> = [
 
 const MAX_ERROR_DETAIL_CHARS = 400;
 
+/** Return the human-readable detail from an FME v4 problem+json error when present. */
+function problemJsonErrorMessage(parsed: Record<string, unknown>): string | undefined {
+  for (const field of ["detail", "title"]) {
+    const value = parsed[field];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
 /** Preserve standard Harness errors; adapt Vibe's nested BFF envelope only on Vibe paths. */
 function parseApiError(body: string, path: string): Record<string, unknown> & { message?: string; code?: string | number; correlationId?: string } {
   let raw: unknown;
@@ -612,7 +621,7 @@ export class HarnessClient {
           const parsed = parseApiError(body, options.path);
 
           const rawMessage = isGarbageMessage(parsed.message)
-              ? humanizeHttpError(response.status, body)
+              ? (problemJsonErrorMessage(parsed) ?? humanizeHttpError(response.status, body))
               : parsed.message!;
           const message = enrichErrorMessage(rawMessage, parsed, options.path, response.status, options.errorPath);
           log.debug(`HTTP ${response.status} error`, {
@@ -776,7 +785,7 @@ export class HarnessClient {
           const parsed = parseApiError(body, options.path);
 
           const rawMessage = isGarbageMessage(parsed.message)
-              ? humanizeHttpError(response.status, body)
+              ? (problemJsonErrorMessage(parsed) ?? humanizeHttpError(response.status, body))
               : parsed.message!;
           const message = enrichErrorMessage(rawMessage, parsed, options.path, response.status, options.errorPath);
           const error = new HarnessApiError(message, response.status, parsed.code, parsed.correlationId);

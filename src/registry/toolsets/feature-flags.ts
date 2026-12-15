@@ -325,16 +325,16 @@ const fmeSdkApiKeyCreateSchema: BodySchema = {
   fields: [
     { name: "name", type: "string", required: true, description: "Non-blank key name. Path-unsafe names are rejected." },
     { name: "type", type: "string", required: true, description: "Required. SERVER_SIDE or CLIENT_SIDE." },
-    { name: "title", type: "string", required: false, description: "Optional short title for the change" },
-    { name: "comment", type: "string", required: false, description: "Optional comment explaining the change" },
+    { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters)" },
+    { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters)" },
   ],
 };
 
 const fmeSdkApiKeyDeleteSchema: BodySchema = {
   description: "Optional title and comment for the delete. environment_id is required outside the body.",
   fields: [
-    { name: "title", type: "string", required: false, description: "Optional short title for the change" },
-    { name: "comment", type: "string", required: false, description: "Optional comment explaining the change" },
+    { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters)" },
+    { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters)" },
   ],
 };
 
@@ -1656,7 +1656,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: fmeV4EntityExtract,
           bodySchema: fmeSdkApiKeyCreateSchema,
-          description: "Create an SDK API key in environment_id. Body requires name and type (SERVER_SIDE or CLIENT_SIDE). Returns the generated credential only once.",
+          description: "Create an SDK API key in environment_id. Body requires name and type (SERVER_SIDE or CLIENT_SIDE). Optional title is limited to 120 characters and comment to 480. Returns the generated credential only once. Returns 402 when the account is in read-only mode.",
         },
         delete: {
           method: "DELETE",
