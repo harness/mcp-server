@@ -4,6 +4,9 @@ import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  MANIFEST_RUNTIME_LIMITS,
+  compareRegistryManifests,
+  evaluateManifestCallContract,
   exportSkillBundles,
   generateRegistryContractManifest,
 } from "../../scripts/export-registry-manifest.mjs";
@@ -149,5 +152,178 @@ describe("Registry & Skills contract manifest exporter", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("distinguishes compatible additive changes from breaking contract drift across old/new snapshots", async () => {
+    const base = await generateRegistryContractManifest(REPO_ROOT);
+    expect(MANIFEST_RUNTIME_LIMITS).toEqual([
+      "dynamic_route_resolver_mode_selection",
+      "imperative_validate_input_and_body_builders",
+      "backend_entitlements_governance_and_state",
+    ]);
+
+    const compatibleNext = structuredClone(base);
+    compatibleNext.toolsets.push("synthetic-new-toolset");
+    compatibleNext.schemaUris.push("schema:///synthetic_v2");
+    compatibleNext.resources.synthetic_entity = {
+      toolset: "synthetic-new-toolset",
+      scope: "project",
+      operations: ["list", "get"],
+      executeActions: [],
+      identifierFields: ["synthetic_id"],
+      listFilterFields: ["search_term"],
+      requiredListFilters: [],
+      operationContracts: {
+        list: { policy: { risk: "read", retryPolicy: "safe" }, requiredParams: [], bodyFields: [] },
+        get: { policy: { risk: "read", retryPolicy: "safe" }, requiredParams: [], bodyFields: [] },
+      },
+      actionContracts: {},
+    };
+    compatibleNext.resources.pipeline_v1.executeActions.push("dry_run");
+    compatibleNext.resources.pipeline_v1.actionContracts.dry_run = {
+      policy: { risk: "read", retryPolicy: "safe" },
+      requiredParams: [],
+      bodyFields: [{ name: "notes", type: "string", required: false }],
+    };
+
+    const okDiff = compareRegistryManifests(base, compatibleNext);
+    expect(okDiff.compatible).toBe(true);
+    expect(okDiff.breaking).toEqual([]);
+    expect(okDiff.additive).toEqual(
+      expect.arrayContaining([
+        "added toolset 'synthetic-new-toolset'",
+        "added schema URI 'schema:///synthetic_v2'",
+        "added canonical resource_type 'synthetic_entity'",
+        "pipeline_v1: added execute action 'dry_run'",
+      ]),
+    );
+
+    const breakingNext = structuredClone(base);
+    delete breakingNext.resources.fme_metric;
+    breakingNext.resources.fme_segment.requiredListFilters.push("new_mandatory_filter");
+    breakingNext.resources.pipeline_v1.executeActions = breakingNext.resources.pipeline_v1.executeActions.filter(
+      (a: string) => a !== "run",
+    );
+    delete breakingNext.resources.pipeline_v1.actionContracts.run;
+    breakingNext.resources.pipeline_v1.operationContracts.create.policy.risk = "high_write";
+    breakingNext.resources.fme_segment_definition.actionContracts.add_keys.policy.destructiveWhen = undefined;
+    breakingNext.resources.fme_segment_definition.actionContracts.add_keys.requiredParams.push("extra_required_param");
+    breakingNext.resources.fme_segment_definition.actionContracts.add_keys.bodyFields.push({
+      name: "ticket_id",
+      type: "string",
+      required: true,
+    });
+
+    const badDiff = compareRegistryManifests(base, breakingNext);
+    expect(badDiff.compatible).toBe(false);
+    expect(badDiff.breaking).toEqual(
+      expect.arrayContaining([
+        "removed canonical resource_type 'fme_metric'",
+        "fme_segment.list: added required list filter 'new_mandatory_filter'",
+        "pipeline_v1: removed execute action 'run'",
+        "pipeline_v1.operation:create: policy.risk escalated from 'low_write' to 'high_write'",
+        'fme_segment_definition.action:add_keys: policy.destructiveWhen changed from "replace" to null',
+        "fme_segment_definition.action:add_keys: added required param 'extra_required_param'",
+        "fme_segment_definition.action:add_keys: added required body field 'ticket_id'",
+      ]),
+    );
+
+    const tmp = mkdtempSync(join(tmpdir(), "harness-compat-cli-"));
+    try {
+      const currentSnapPath = join(tmp, "current.json");
+      const futureRequiredPath = join(tmp, "future-required.json");
+      writeFileSync(currentSnapPath, `${JSON.stringify(base, null, 2)}\n`, "utf8");
+
+      const futureBaseline = structuredClone(base);
+      futureBaseline.resources.synthetic_future_only = compatibleNext.resources.synthetic_entity;
+      writeFileSync(futureRequiredPath, `${JSON.stringify(futureBaseline, null, 2)}\n`, "utf8");
+
+      const passCli = spawnSync(process.execPath, [CLI_PATH, "--compatible-with", currentSnapPath], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      expect(passCli.status).toBe(0);
+      expect(passCli.stderr).toContain("Contract compatible with");
+
+      const failCli = spawnSync(process.execPath, [CLI_PATH, "--compatible-with", futureRequiredPath], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      expect(failCli.status).toBe(1);
+      expect(failCli.stderr).toContain("removed canonical resource_type 'synthetic_future_only'");
+      expect(readFileSync(futureRequiredPath, "utf8")).toContain("synthetic_future_only");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("validates omitted required arguments, changed actions, and conditional risk against the exported contract", async () => {
+    const manifest = await generateRegistryContractManifest(REPO_ROOT);
+
+    const missingFilter = evaluateManifestCallContract(manifest, {
+      tool: "harness_list",
+      args: { resource_type: "fme_segment", org_id: "o1", project_id: "p1" },
+    });
+    expect(missingFilter.valid).toBe(false);
+    expect(missingFilter.errors).toContain("fme_segment.list: missing required filter 'segment_type'");
+
+    const validList = evaluateManifestCallContract(manifest, {
+      tool: "harness_list",
+      args: { resource_type: "fme_segment", org_id: "o1", project_id: "p1", filters: { segment_type: "STANDARD" } },
+    });
+    expect(validList).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
+    const missingIdOnGet = evaluateManifestCallContract(manifest, {
+      tool: "harness_get",
+      args: { resource_type: "pipeline_v1", org_id: "o1", project_id: "p1" },
+    });
+    expect(missingIdOnGet.valid).toBe(false);
+    expect(missingIdOnGet.errors[0]).toContain("pipeline_v1.get: missing resource identifier");
+
+    const changedAction = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: { resource_type: "fme_experiment_result", action: "obsolete_summary", params: { experiment_id: "e1" } },
+    });
+    expect(changedAction.valid).toBe(false);
+    expect(changedAction.errors).toContain("fme_experiment_result: unsupported execute action 'obsolete_summary'");
+
+    const missingActionParamAndBody = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "fme_segment_definition",
+        action: "add_keys",
+        params: { segment_name: "beta" },
+        body: {},
+      },
+    });
+    expect(missingActionParamAndBody.valid).toBe(false);
+    expect(missingActionParamAndBody.errors).toEqual(
+      expect.arrayContaining([
+        "fme_segment_definition: missing required param 'environment_id'",
+        "fme_segment_definition: missing required body field 'keys'",
+      ]),
+    );
+
+    const additiveKeys = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "fme_segment_definition",
+        action: "add_keys",
+        params: { segment_name: "beta", environment_id: "env-1" },
+        body: { keys: ["u1"], replace: false },
+      },
+    });
+    expect(additiveKeys).toEqual({ valid: true, errors: [], effectiveRisk: "medium_write" });
+
+    const destructiveReplace = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "fme_segment_definition",
+        action: "add_keys",
+        params: { segment_name: "beta", environment_id: "env-1", replace: true },
+        body: { keys: [] },
+      },
+    });
+    expect(destructiveReplace).toEqual({ valid: true, errors: [], effectiveRisk: "destructive" });
   });
 });
