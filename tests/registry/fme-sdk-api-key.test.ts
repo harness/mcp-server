@@ -214,6 +214,15 @@ function makeMcpServer(elicitAction: "accept" | "decline" | "prompt" = "accept")
         : toolHandlerContext(new AbortController().signal);
       return this.tool(name).handler(args, context);
     },
+    async callParsed(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const parsed = this.tool(name).schema.inputSchema.safeParse(args) as { success: boolean; data: Record<string, unknown> };
+      expect(parsed.success).toBe(true);
+      const confirmation = elicitAction === "accept" ? ACCEPTED_CONFIRMATION : elicitAction === "decline" ? { action: elicitAction } : undefined;
+      const context = confirmation
+        ? toolHandlerContext(new AbortController().signal, confirmation)
+        : toolHandlerContext(new AbortController().signal);
+      return this.tool(name).handler(parsed.data, context);
+    },
   } as any;
 }
 
@@ -223,6 +232,24 @@ function resultText(result: ToolResult): string {
 }
 
 describe("fme_sdk_api_key consolidated tools", () => {
+  it("harness_create preserves top-level environment_id through public schema parsing", async () => {
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({
+      entity: { name: "checkout", type: "CLIENT_SIDE", environmentId, key: "created-key-value" },
+      governance: { status: "NONE", details: [] },
+    });
+    registerCreateTool(server, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
+
+    await server.callParsed("harness_create", {
+      resource_type: "fme_sdk_api_key",
+      ...nativeScope,
+      environment_id: environmentId,
+      body: { name: "checkout", type: "CLIENT_SIDE" },
+    });
+
+    expect(firstRequest(mockRequest).params).toMatchObject({ environment_id: environmentId });
+  });
+
   it("harness_create rejects a missing type without sending a request", async () => {
     const server = makeMcpServer();
     const mockRequest = vi.fn().mockResolvedValue({});
@@ -238,6 +265,23 @@ describe("fme_sdk_api_key consolidated tools", () => {
     expect(result.isError).toBe(true);
     expect(resultText(result)).toMatch(/Missing required fields for fme_sdk_api_key: type/);
     expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("harness_delete preserves top-level environment_id through public schema parsing", async () => {
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({ governance: { status: "NONE", details: [] } });
+    registerDeleteTool(server, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
+
+    await server.callParsed("harness_delete", {
+      resource_type: "fme_sdk_api_key",
+      resource_id: "checkout",
+      ...nativeScope,
+      environment_id: environmentId,
+      confirm: true,
+    });
+
+    expect(firstRequest(mockRequest).path).toBe("/fme/api/v4/sdk-api-keys/checkout");
+    expect(firstRequest(mockRequest).params).toMatchObject({ environment_id: environmentId });
   });
 
   it("harness_delete maps resource_id to the key name after confirmation", async () => {
