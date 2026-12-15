@@ -1159,8 +1159,13 @@ describe("HarnessClient", () => {
         expect(err.message).toBe("Governance error — Stream policy: denied");
       });
 
-      it("does not apply to other statuses on FME paths", async () => {
+      it("applies to 400 on FME paths", async () => {
         const err = await reject(governance([{ title: "P", detail: "D" }]), 400);
+        expect(err.message).toBe("Governance error — P: D");
+      });
+
+      it("does not apply to other statuses on FME paths", async () => {
+        const err = await reject(governance([{ title: "P", detail: "D" }]), 403);
         expect(err.message).not.toContain("P: D");
       });
 
@@ -1182,7 +1187,7 @@ describe("HarnessClient", () => {
       });
 
       it("does not parse other statuses even when errorPath is set", async () => {
-        const err = await reject(governance(denied), 400, { path: "/api/v4/feature-flags", errorPath: "/fme/api/v4/feature-flags" });
+        const err = await reject(governance(denied), 403, { path: "/api/v4/feature-flags", errorPath: "/fme/api/v4/feature-flags" });
         expect(err.message).not.toContain("P: D");
       });
 
