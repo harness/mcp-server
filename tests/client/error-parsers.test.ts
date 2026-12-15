@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   ERROR_PARSERS,
+  fmeSdkApiKeyPaymentRequiredParser,
   fmeUnprocessableEntityParser,
   MAX_FME_MESSAGE_CHARS,
   runErrorParsers,
@@ -92,6 +93,30 @@ describe("fmeUnprocessableEntityParser.parse", () => {
     const detail = parse({ detail: "d", errors: [{ title: "P", detail: "y".repeat(5000) }] })?.detail ?? "";
     expect(detail.length).toBe(2001);
     expect(detail.endsWith("…")).toBe(true);
+  });
+});
+
+describe("fmeSdkApiKeyPaymentRequiredParser", () => {
+  const context = { path: "/fme/api/v4/sdk-api-keys", status: 402 };
+
+  it("matches only SDK-key 402 responses", () => {
+    expect(fmeSdkApiKeyPaymentRequiredParser.match(context)).toBe(true);
+    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, path: "/fme/api/v4/sdk-api-keys/legacy/name" })).toBe(true);
+    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, path: "/fme/api/v4/feature-flags" })).toBe(false);
+    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, path: "/fme/api/v4/sdk-api-keys-extra" })).toBe(false);
+    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, path: "/ng/api/connectors" })).toBe(false);
+    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, status: 400 })).toBe(false);
+  });
+
+  it("uses detail, then title, with the FME message cap", () => {
+    expect(fmeSdkApiKeyPaymentRequiredParser.parse({ detail: "read-only", title: "Payment Required" }, context))
+      .toEqual({ message: "read-only" });
+    expect(fmeSdkApiKeyPaymentRequiredParser.parse({ detail: " ", title: "Payment Required" }, context))
+      .toEqual({ message: "Payment Required" });
+    expect(fmeSdkApiKeyPaymentRequiredParser.parse({}, context)).toBeUndefined();
+    const message = fmeSdkApiKeyPaymentRequiredParser.parse({ detail: "x".repeat(1000) }, context)?.message ?? "";
+    expect(message).toHaveLength(MAX_FME_MESSAGE_CHARS + 1);
+    expect(message.endsWith("…")).toBe(true);
   });
 });
 

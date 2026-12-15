@@ -1031,6 +1031,21 @@ describe("HarnessClient", () => {
       expect(fetchSpy).toHaveBeenCalledOnce();
     });
 
+    it.each([401, 403, 404])("preserves non-FME HTTP %i guidance", async status => {
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify({
+        status,
+        title: "Upstream title",
+        detail: "Upstream detail must not replace the guidance",
+      }), { status }));
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+
+      const error = await client.request({ path: "/ng/api/connectors" })
+        .then(() => { throw new Error("Expected failure"); }, err => err as HarnessApiError);
+      expect(error.message).toContain(`HTTP ${status}`);
+      expect(error.message).not.toContain("Upstream detail");
+      expect(error.message).not.toContain("Upstream title");
+    });
+
     describe("FME 422 problem+json errors (error-parsers.ts)", () => {
       const reject = async (body: unknown, status = 422, init: { path?: string; errorPath?: string; stream?: boolean } = {}) => {
         fetchSpy.mockResolvedValue(new Response(JSON.stringify(body), {

@@ -44,6 +44,11 @@ function nonEmptyString(value: unknown): string | undefined {
   return text || undefined;
 }
 
+function fmeProblemMessage(body: Record<string, unknown>): string | undefined {
+  const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
+  return rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+}
+
 /**
  * FME API 422 responses are RFC 7807 `application/problem+json`:
  * `{ title, detail, errors: [{ title, detail }] }` with no `message` field.
@@ -55,8 +60,7 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
   name: "fme-422",
   match: ({ path, status }) => path.startsWith("/fme/") && status === 422,
   parse(body) {
-    const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
-    const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+    const message = fmeProblemMessage(body);
 
     const lines: string[] = [];
     for (const entry of Array.isArray(body.errors) ? body.errors : []) {
@@ -75,6 +79,19 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
 
     if (!message && !detail) return undefined;
     return { message: message || undefined, detail: detail || undefined };
+  },
+};
+
+/** SDK-key create returns RFC 7807 402 errors when license enforcement makes the account read-only. */
+const FME_SDK_API_KEY_PATH = "/fme/api/v4/sdk-api-keys";
+
+export const fmeSdkApiKeyPaymentRequiredParser: ErrorParser = {
+  name: "fme-sdk-api-key-402",
+  match: ({ path, status }) =>
+    status === 402 && (path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`)),
+  parse(body) {
+    const message = fmeProblemMessage(body);
+    return message ? { message } : undefined;
   },
 };
 
@@ -126,7 +143,11 @@ export const unifiedSearchErrorParser: ErrorParser = {
 };
 
 /** Registered parsers, checked in order. Add new API-specific parsers here. */
-export const ERROR_PARSERS: readonly ErrorParser[] = [fmeUnprocessableEntityParser, unifiedSearchErrorParser];
+export const ERROR_PARSERS: readonly ErrorParser[] = [
+  fmeUnprocessableEntityParser,
+  fmeSdkApiKeyPaymentRequiredParser,
+  unifiedSearchErrorParser,
+];
 
 /** Run the first matching parser that produces a result; undefined means "use generic parsing". */
 export function runErrorParsers(
