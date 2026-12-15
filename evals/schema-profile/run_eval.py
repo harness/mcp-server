@@ -23,7 +23,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import JSONRPCRequest
 from pydantic import AnyUrl, BaseModel
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 
 from harness_evals.core.eval_case import EvalCase
 from harness_evals.core.types import ToolCall
@@ -175,6 +175,22 @@ def score_case(golden: dict, all_calls: list[dict]) -> dict:
     }
 
 
+def build_anthropic_client(model: str) -> tuple[AsyncAnthropic, str]:
+    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    base_url = (os.environ.get("ANTHROPIC_BASE_URL") or "").strip() or None
+    if base_url and key.startswith(("pat.", "sat.")):
+        async def _rewrite(req: object) -> None:
+            headers = getattr(req, "headers")
+            headers.pop("authorization", None)
+            headers["anthropic-version"] = os.environ.get("ANTHROPIC_API_VERSION", "vertex-2023-10-16")
+            headers["x-api-key"] = key
+            headers.setdefault("x-source", "harness-evals")
+            headers.setdefault("x-source-class", "LocalDev")
+
+        wire_model = model if "/" in model else f"online/anthropic/{model}"
+        http_client = DefaultAsyncHttpxClient(event_hooks={"request": [_rewrite]}, timeout=120.0)
+        return AsyncAnthropic(api_key="unused", base_url=base_url, http_client=http_client), wire_model
+    return AsyncAnthropic(), model
 def system_blocks(system: str) -> list[dict]:
     return [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
 
@@ -246,7 +262,7 @@ async def main() -> None:
     env.pop("HARNESS_ORG", None)
     env.pop("HARNESS_PROJECT", None)
     params = StdioServerParameters(command="node", args=[args.build], env=env)
-    client = AsyncAnthropic()
+    client, wire_model = build_anthropic_client(args.model)
 
     async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
         init = await session.initialize()
@@ -274,7 +290,7 @@ async def main() -> None:
 
         async def one(g: dict) -> tuple[dict, dict]:
             async with sem:
-                return await run_case(client, session, args.model, tools, system, g, args.tool_result_chars)
+                return await run_case(client, session, wire_model, tools, system, g, args.tool_result_chars)
 
         results = await asyncio.gather(*(one(g) for g in goldens))
 

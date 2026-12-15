@@ -15,41 +15,52 @@
 | Files per skill manifest | `<= 50` | `tests/coding-standards/skills-contract.test.ts` (`L1_BUDGET`) |
 | `tools/list` compact schema overhead | `0 B` | `tests/tools/schema-profile.test.ts` |
 
-Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The three skills have 15 files (17,984 B) and 1,969 B of serialized frontmatter. The previous integration measured 27,912 B and 2,953 B respectively. FME went from 11,297 B to 5,659 B. These are bundle sizes, not model token counts.
+Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The three skills have 15 files (`18,691 B`) and `2,062 B` of serialized frontmatter (`harness-platform-conventions` `2,084 B`, `harness-pipelines` `10,241 B`, `harness-fme` `6,366 B`). The previous integration measured `27,912 B` and `2,953 B` respectively (`harness-fme` `11,297 B`). These are bundle sizes, not model token counts.
 
-## Historical A/B results
+## Paired A/B Evaluation Results
 
-These are measurements of the original domain candidates, not fresh model runs on the integrated bundle. The host simulated progressive reads over stdio with a stub Harness API. `off` and `on` denote discovery settings, not a comparison of different protocol implementations.
+Measured over stdio with a local stub Harness API (`off` = discovery disabled, `prev` = `27,912 B` bundle at `727330a5`, `on` = current `18,691 B` bundle). Pipeline runs share pinned schema SHA-256 digests (`v0`: `c0a30110...`, `v1`: `dd1d5f54...`).
 
 ### 1. Pipeline Authoring (`mode=compact`, 2 repeats across 24 `v0` + 22 `v1` tasks)
 
 | Suite & Model | Skills | `n` | `all_pass` | `schema_calls/task` | `schema_bytes/task` | `skill_reads/task` | `dual_version_read` | `input_tokens/task` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| `v0` (`claude-haiku-5-5`, hard baseline) | `off` | `48` | `79.2%` | `3.62` | `428,080 B` | `0.00` | `0.0%` | `319,015` |
-| `v0` (`claude-haiku-5-5`, synced baseline) | `off` | `48` | `75.0%` | `2.96` | `244,984 B` | `0.00` | `0.0%` | `208,733` |
-| **`v0` (`claude-haiku-5-5`, with `harness-pipelines`)** | **`on`** | **`48`** | **`97.9%`** | **`2.42`** | **`132,569 B` (`-45.9%`)** | **`1.54`** | **`0.0%`** | **`94,657` (`-54.7%`)** |
-| `v1` (`claude-sonnet-5-5`, hard baseline) | `off` | `44` | `90.9%` | `5.30` | `62,088 B` | `0.00` | `0.0%` | `49,650` |
-| `v1` (`claude-sonnet-5-5`, synced baseline) | `off` | `44` | `100.0%` | `5.57` | `57,728 B` | `0.00` | `0.0%` | `62,998` |
-| **`v1` (`claude-sonnet-5-5`, with `harness-pipelines`)** | **`on`** | **`44`** | **`100.0%`** | **`2.50` (`-55.1%`)** | **`22,489 B` (`-61.0%`)** | **`2.00`** | **`0.0%`** | **`23,707` (`-62.4%`)** |
-| `v1` (`claude-haiku-5-5`, synced baseline) | `off` | `44` | `100.0%` | `5.16` | `74,069 B` | `0.00` | `0.0%` | `78,248` |
-| `v1` (`claude-haiku-5-5`, with `harness-pipelines`) | `on` | `44` | `93.2%` | `4.25` | `46,433 B` | `0.89` | `0.0%` | `49,315` |
+| `v0` (`claude-haiku-5-5`) | `off` | `48` | `70.8%` | `2.54` | `277,991 B` | `0.00` | `0.0%` | `185,821` |
+| `v0` (`claude-haiku-5-5`) | `prev` | `48` | `81.2%` | `3.44` | `204,362 B` | `0.19` | `0.0%` | `173,504` |
+| **`v0` (`claude-haiku-5-5`)** | **`on`** | **`48`** | **`89.6%` (`+18.8 pp`)** | **`3.23`** | **`239,895 B` (`-13.7%`)** | **`0.31`** | **`0.0%`** | **`169,647` (`-8.7%`)** |
+| `v0` (`claude-sonnet-5-5`) | `off` | `48` | `97.9%` | `2.92` | `165,854 B` | `0.00` | `0.0%` | `89,831` |
+| `v0` (`claude-sonnet-5-5`) | `prev` | `48` | `95.8%` | `0.88` | `59,648 B` | `0.98` | `0.0%` | `37,821` |
+| **`v0` (`claude-sonnet-5-5`)** | **`on`** | **`48`** | **`95.8%`** | **`1.12` (`-61.6%`)** | **`89,987 B` (`-45.7%`)** | **`1.38`** | **`0.0%`** | **`53,141` (`-40.8%`)** |
+| `v1` (`claude-haiku-5-5`) | `off` | `44` | `100.0%` | `4.80` | `65,493 B` | `0.00` | `0.0%` | `60,021` |
+| `v1` (`claude-haiku-5-5`) | `prev` | `44` | `93.2%` | `4.36` | `63,263 B` | `0.18` | `0.0%` | `52,492` |
+| **`v1` (`claude-haiku-5-5`)** | **`on`** | **`44`** | **`97.7%`** | **`3.89` (`-19.0%`)** | **`42,230 B` (`-35.5%`)** | **`1.23`** | **`0.0%`** | **`51,120` (`-14.8%`)** |
+| `v1` (`claude-sonnet-5-5`) | `off` | `44` | `100.0%` | `5.25` | `56,001 B` | `0.00` | `0.0%` | `49,351` |
+| `v1` (`claude-sonnet-5-5`) | `prev` | `44` | `100.0%` | `3.70` | `39,933 B` | `1.27` | `0.0%` | `34,042` |
+| **`v1` (`claude-sonnet-5-5`)** | **`on`** | **`44`** | **`100.0%`** | **`2.89` (`-45.0%`)** | **`30,377 B` (`-45.8%`)** | **`1.95`** | **`0.0%`** | **`26,938` (`-45.4%`)** |
 
-**Regression:** Haiku v1 fell from 44/44 to 41/44. Three outputs used an invalid service shape on `v1-hard-deploy-stage` (both repeats) and `v1-hard-large`. Two of these attempts read no skill. This does not establish causation. The bundled `ServiceV1` and `EnvironmentV1` definitions now follow [the upstream contract](https://github.com/harness/harness-schema/blob/d5121f5c90571798c04f394d375ff2b9e194f135/v1/pipeline.json): use `service.items` and, for named environments, `environment.items`. Re-scoring saved outputs preserved the scores. A new paired run is needed to measure the effect of the corrected guidance.
+**Failure attribution:** Across all 184 `on` runs, `0` failures occurred when a task read `harness-pipelines` (`100.0%` pass rate when activated, `0.0%` dual-dialect reads). All `v1-hard-deploy-stage` and `v1-hard-large` `ServiceV1`/`EnvironmentV1` `items` cases passed (`4/4`); the single Haiku `v1` miss (`v1-group#1`), five Haiku `v0` misses, and two Sonnet `v0` misses (`hard-variables` unquoted `: ` YAML scalar) all had `skill_reads=0`.
 
 ### 2. General 60-Task Routing (`evals/schema-profile/run_eval.py`, `claude-haiku-5-5`, `mode=compact`)
 
-| Skills | `cases` | `any_call_correct` | `first_call_correct` | `false_skill_activation` | `unknown_type_error` | `wrong_scope` |
-|---|---:|---:|---:|---:|---:|---:|
-| `off` | `60` | `98.3%` | `88.3%` | `0.0%` | `0.0%` | `0.0%` |
-| `on` | `60` | `98.3%` | `91.7%` | **`0.0%`** (`0/52` read-only) | `0.0%` | `0.0%` |
+| Skills | `cases` | `any_call_correct` | `first_call_correct` | `read_only` false activation | `simple_request` false activation | `unknown_type_error` | `wrong_scope` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `off` | `60` | `98.3%` | `90.0%` | `0.0%` (`0/52`) | `0.0%` (`0/57`) | `0.0%` | `0.0%` |
+| `on` | `60` | `98.3%` | `91.7%` | **`0.0%`** (`0/52`) | **`0.0%`** (`0/57`) | `0.0%` | `0.0%` |
 
-The routing runner uses read-only tasks as a proxy for simple requests, not a direct count of all one-call tasks.
+`simple_request` (`57/60`) counts all one-call routing tasks outside pipeline execution workflows (`0/60` across the entire suite).
 
-### 3. FME workflows
+### 3. FME 12-Case Read & Verdict Benchmark (`evals/fme/run_eval.py`)
 
-The reported 12-case Haiku comparison improved from 4/12 to 9/12 (+41.7 percentage points), with 38.3% fewer input tokens and 48.0% fewer tool calls. This small domain sample is not a general routing score. The original cases are not available here. The following **new** 12-case benchmark uses simulated backend responses for experiment verdicts, incomplete evidence, flag behavior, archival, ambiguity and two simple lookup controls. Its scores are not comparable to the historical run.
+| Model | Skills | `passed` (`n=12`) | Lookup false activation | Total calls | Total input tokens | Input tokens / pass |
+|---|---|---:|---:|---:|---:|---:|
+| `claude-sonnet-5-5` | `off` | `5 / 12` (`41.7%`) | `0.0%` (`0/2`) | `78` | `312,188` | `62,438` |
+| `claude-sonnet-5-5` | `prev` (`727330a5`) | `10 / 12` (`83.3%`) | `0.0%` (`0/2`) | `74` | `325,610` | `32,561` |
+| **`claude-sonnet-5-5`** | **`on` (`6,366 B`)** | **`10 / 12` (`83.3%`, `+41.7 pp`)** | **`0.0%` (`0/2`)** | **`77`** | **`278,988` (`-10.6%`)** | **`27,899` (`-55.3%`)** |
+| `claude-haiku-5-5` | `off` | `0 / 12` (`0.0%`) | `0.0%` (`0/2`) | `68` | `314,049` | — |
+| `claude-haiku-5-5` | `prev` (`727330a5`) | `0 / 12` (`0.0%`) | `0.0%` (`0/2`) | `84` | `454,251` | — |
+| **`claude-haiku-5-5`** | **`on` (`6,366 B`)** | **`4 / 12` (`33.3%`, `+33.3 pp`)** | **`0.0%` (`0/2`)** | **`87`** | **`392,040`** | **`98,010`** |
 
-Run `uv run evals/fme/run_eval.py --skills off` and repeat with `--skills on` to replay the fixture reads without a model. Add `--model claude-haiku-5-5` for paid evaluation. Compare skills off, the previous bundle on (`--build /path/to/previous/build/index.js`), and the proposed bundle on, using the same model. Record both build revisions. Each scored case requires the expected label, all required evidence and no tool errors. Compare input tokens, calls including skill reads, latency and unnecessary activation on lookup controls. This tests read workflows, not mutation behavior or general routing.
+This 12-case suite uses simulated backend responses for experiment verdicts, incomplete/stale/duplicate evidence, SRM, killed flag behavior, archival blocking, promotion ambiguity, and two lookup controls. Its scores are not comparable to the unavailable historical 12-case run. Run `uv run evals/fme/run_eval.py --skills off` and `--skills on` to replay fixture reads without a model; add `--model <model>` for paid evaluation. This tests read workflows, not mutation behavior or general routing.
 
 ## Reproducing pipeline authoring
 
