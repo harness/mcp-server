@@ -572,9 +572,12 @@ const lbResource: ResourceDefinition = {
       skipScopeBodyInjection: true,
       bodyBuilder: (input) => {
         const entity = lbEntity(input, LB_OMIT);
-        return { ...entity, id: toText(entity.id) ?? requireText(input.load_balancer_id, "load_balancer_id is required (pass it as resource_id).") };
+        const id = requireText(input.load_balancer_id, "load_balancer_id is required (pass it as resource_id).");
+        const bodyId = toText(entity.id);
+        if (bodyId && bodyId !== id) throw new Error(`body.id (${bodyId}) does not match resource_id (${id}). Update one load balancer at a time.`);
+        return { ...entity, id };
       },
-      bodySchema: LB_BODY_SCHEMA([{ name: "id", type: "string", required: false, description: "Load balancer id (defaults to resource_id)" }]),
+      bodySchema: LB_BODY_SCHEMA([{ name: "id", type: "string", required: false, description: "Load balancer id (must equal resource_id; defaults to it)" }]),
       responseExtractor: lwResponseExtract,
       description: "Edit a load balancer: harness_get it, change fields, send it back. The change is applied by a background job.",
     },

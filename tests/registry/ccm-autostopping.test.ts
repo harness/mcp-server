@@ -329,12 +329,16 @@ describe("autostopping_load_balancer", () => {
     expect(schemaFields).not.toContain("access_token");
   });
 
-  it("update defaults the id from resource_id and keeps an explicit one", async () => {
+  it("update takes the id from resource_id and rejects a different body.id", async () => {
     const { client, request } = makeClient();
     await registry.dispatch(client, "autostopping_load_balancer", "update", { load_balancer_id: "lb1", body: { ...LB, ...LB_SERVER_OWNED } });
     expect(request.mock.calls[0][0]).toMatchObject({ method: "PUT", path: `${LW}/autostopping/loadbalancers`, body: { ...LB, id: "lb1" } });
-    await registry.dispatch(client, "autostopping_load_balancer", "update", { load_balancer_id: "lb1", body: { ...LB, id: "lb2" } });
-    expect(request.mock.calls[1][0].body.id).toBe("lb2");
+    await registry.dispatch(client, "autostopping_load_balancer", "update", { load_balancer_id: "lb1", body: { ...LB, id: "lb1" } });
+    expect(request.mock.calls[1][0].body.id).toBe("lb1");
+    await expect(
+      registry.dispatch(client, "autostopping_load_balancer", "update", { load_balancer_id: "lb1", body: { ...LB, id: "lb2" } }),
+    ).rejects.toThrow(/does not match resource_id/);
+    expect(request).toHaveBeenCalledTimes(2);
     await expect(registry.dispatch(client, "autostopping_load_balancer", "update", { body: LB })).rejects.toThrow(/load_balancer_id is required/);
   });
 
