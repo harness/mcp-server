@@ -396,6 +396,99 @@ describe("fme_feature_flag dual-mode routing", () => {
       registry.dispatch(client, "fme_feature_flag", "list", { workspace_id: "ws1", org_id: "o1" }),
     ).rejects.toThrow("fme_feature_flag: pass either workspace_id (deprecated) OR org_id+project_id, not both.");
   });
+
+  it.each([
+    { offset: 0, size: 10, expectedCount: 10 },
+    { offset: 10, size: 10, expectedCount: 10 },
+    { offset: 0, size: 5, expectedCount: 5 },
+    { offset: 30, size: 10, expectedCount: 3 },
+    { offset: 33, size: 10, expectedCount: 0 },
+  ])("native list promotes data to items and preserves totalCount=33 across offset=$offset size=$size", async ({ offset, size, expectedCount }) => {
+    const allFlags = Array.from({ length: 33 }, (_, idx) => ({
+      id: `00000000-0000-0000-0000-${String(idx).padStart(12, "0")}`,
+      name: `flag_${idx}`,
+      trafficType: { id: `tt-${idx}`, name: "user" },
+    }));
+    const pageData = allFlags.slice(offset, offset + size);
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: pageData,
+      totalCount: 33,
+      offset,
+      limit: size,
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "fme_feature_flag", "list", {
+      org_id: "o1",
+      project_id: "p1",
+      offset,
+      size,
+    })) as { items: Array<Record<string, unknown>>; total: number; data?: unknown };
+
+    expect(result.total).toBe(33);
+    expect(result.items).toHaveLength(expectedCount);
+    expect(result.data).toBeUndefined();
+    if (expectedCount > 0) {
+      expect(result.items[0]!.name).toBe(`flag_${offset}`);
+      expect(result.items[0]!.trafficTypeId).toBe(`tt-${offset}`);
+    }
+  });
+
+  it("native list respects explicit zero totalCount, explicit total, and absent total metadata", async () => {
+    const zeroTotalClient = makeClient(
+      vi.fn().mockResolvedValue({ data: [], totalCount: 0, offset: 0, limit: 10 }),
+    );
+    expect(
+      await registry.dispatch(zeroTotalClient, "fme_feature_flag", "list", { org_id: "o1", project_id: "p1" }),
+    ).toEqual({ items: [], total: 0 });
+
+    const explicitTotalClient = makeClient(
+      vi.fn().mockResolvedValue({
+        data: [{ id: "id-1", name: "flag_1", trafficType: "user" }],
+        total: 19,
+      }),
+    );
+    const explicitResult = (await registry.dispatch(explicitTotalClient, "fme_feature_flag", "list", {
+      org_id: "o1",
+      project_id: "p1",
+    })) as { items: Array<Record<string, unknown>>; total: number };
+    expect(explicitResult.total).toBe(19);
+    expect(explicitResult.items).toHaveLength(1);
+
+    const absentTotalClient = makeClient(
+      vi.fn().mockResolvedValue({
+        data: [
+          { id: "id-1", name: "flag_1" },
+          { id: "id-2", name: "flag_2" },
+        ],
+      }),
+    );
+    const absentResult = (await registry.dispatch(absentTotalClient, "fme_feature_flag", "list", {
+      org_id: "o1",
+      project_id: "p1",
+    })) as { items: Array<Record<string, unknown>>; total: number };
+    expect(absentResult.total).toBe(2);
+    expect(absentResult.items).toHaveLength(2);
+  });
+
+  it("legacy list preserves Split objects envelope and flattens trafficType.id", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      objects: [{ id: "legacy-1", name: "legacy_flag", trafficType: { id: "tt-legacy", name: "user" } }],
+      offset: 0,
+      limit: 20,
+      totalCount: 14,
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "fme_feature_flag", "list", {
+      workspace_id: "ws1",
+    })) as { objects: Array<Record<string, unknown>>; offset: number; limit: number; totalCount: number; items?: unknown };
+
+    expect(result.items).toBeUndefined();
+    expect(result.totalCount).toBe(14);
+    expect(result.objects).toHaveLength(1);
+    expect(result.objects[0]!.trafficTypeId).toBe("tt-legacy");
+  });
 });
 
 describe("fme_feature_flag kill/restore/reallocate/archive/unarchive dual-mode", () => {
@@ -2394,10 +2487,13 @@ describe("fme_feature_flag deep link", () => {
     const result = (await registry.dispatch(client, "fme_feature_flag", "list", {
       org_id: "anotherorg",
       project_id: "projectA",
-    })) as { data: Record<string, unknown>[] };
+    })) as { items: Record<string, unknown>[]; total: number; data?: unknown };
 
-    expect(result.data[0]!.openInHarness).toBe(expectedLink);
-    expect(result.data[1]!.openInHarness).toBe(
+    expect(result.data).toBeUndefined();
+    expect(result.total).toBe(2);
+    expect(result.items[0]!.openInHarness).toBe(expectedLink);
+    expect(result.items[0]!.trafficTypeId).toBe("64bf1ba0-6e15-11f0-9751-56ca2eed5650");
+    expect(result.items[1]!.openInHarness).toBe(
       "https://app.harness.io/ng/account/test-account/module/fme/orgs/anotherorg/projects/projectA" +
         "/feature-flags/aaaaaaaa-5e72-11f1-a78d-62a1a48ed05e",
     );

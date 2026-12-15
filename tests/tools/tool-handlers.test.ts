@@ -201,6 +201,169 @@ describe("harness_list", () => {
     mockRequest.mockRejectedValueOnce(new HarnessApiError("Server error", 500));
     await expect(server.call("harness_list", { resource_type: "pipeline" })).rejects.toThrow();
   });
+
+  it("preserves Harness-native fme_feature_flag collection totals across pages and compact modes over MCP tools/call", async () => {
+    const { McpServer, createMcpHandler, CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } =
+      await import("@modelcontextprotocol/server");
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+
+    const catalog = Array.from({ length: 33 }, (_, idx) => ({
+      type: "FEATURE_FLAG",
+      id: `00000000-0000-0000-0000-${String(idx).padStart(12, "0")}`,
+      name: `flag_${idx}`,
+      description: `Flag ${idx}`,
+      trafficType: { id: `tt-${idx}`, type: "TRAFFIC_TYPE", name: "user" },
+      rolloutStatus: { id: "rs-1", name: "Active" },
+    }));
+
+    let mode: "paged" | "zero" | "explicit_total" | "absent_total" | "legacy" = "paged";
+    const fmeRequest = vi.fn(async (opts: { path: string; params?: Record<string, unknown> }) => {
+      if (mode === "legacy") {
+        return {
+          objects: [{ id: "split-1", name: "legacy_flag", trafficType: { id: "tt-legacy", name: "user" }, rolloutStatus: { id: "rs-1" } }],
+          offset: 0,
+          limit: 20,
+        };
+      }
+      if (mode === "zero") {
+        return { data: [], totalCount: 0, offset: 0, limit: 10 };
+      }
+      if (mode === "explicit_total") {
+        return { data: [catalog[0]!], total: 17 };
+      }
+      if (mode === "absent_total") {
+        return { data: catalog.slice(0, 4) };
+      }
+      const offset = Number(opts.params?.offset ?? 0);
+      const limit = Number(opts.params?.limit ?? 20);
+      return {
+        data: catalog.slice(offset, offset + limit),
+        totalCount: 33,
+        offset,
+        limit,
+      };
+    });
+
+    const fmeRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const fmeClient = makeClient(fmeRequest);
+    const mcpHandler = createMcpHandler(() => {
+      const mcpServer = new McpServer({ name: "fme-list-test", version: "1.0.0" });
+      registerListTool(mcpServer, fmeRegistry, fmeClient);
+      return mcpServer;
+    }, { legacy: "reject" });
+
+    let nextId = 1;
+    const callList = async (args: Record<string, unknown>) => {
+      const res = await mcpHandler.fetch(
+        new Request("http://mcp.local/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "harness_list",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: nextId++,
+            method: "tools/call",
+            params: {
+              name: "harness_list",
+              arguments: args,
+              _meta: {
+                [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+                [CLIENT_INFO_META_KEY]: { name: "test", version: "1.0.0" },
+                [CLIENT_CAPABILITIES_META_KEY]: {},
+              },
+            },
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const rpcBody = (await res.json()) as {
+        result: { content: Array<{ text: string }>; structuredContent: Record<string, unknown>; isError?: boolean };
+      };
+      expect(rpcBody.result.isError).toBeUndefined();
+      expect(listOutputSchema.safeParse(rpcBody.result.structuredContent).success).toBe(true);
+      return rpcBody.result;
+    };
+
+    const pageSpecs = [
+      { offset: 0, size: 10, count: 10 },
+      { offset: 10, size: 10, count: 10 },
+      { offset: 0, size: 5, count: 5 },
+      { offset: 30, size: 10, count: 3 },
+      { offset: 33, size: 10, count: 0 },
+    ] as const;
+
+    for (const compact of [true, false]) {
+      const seenFirstIds: string[] = [];
+      for (const spec of pageSpecs) {
+        const out = await callList({
+          resource_type: "fme_feature_flag",
+          org_id: "acme",
+          project_id: "web",
+          size: spec.size,
+          filters: { offset: spec.offset },
+          compact,
+        });
+        const sc = out.structuredContent as { items: Array<Record<string, unknown>>; total: number; data?: unknown };
+        expect(sc.total).toBe(33);
+        expect(sc.items).toHaveLength(spec.count);
+        expect(sc.data).toBeUndefined();
+        expect(JSON.parse(out.content[0]!.text)).toEqual(sc);
+        if (spec.count > 0) {
+          seenFirstIds.push(String(sc.items[0]!.id));
+          expect(sc.items[0]!.trafficTypeId).toBe(`tt-${spec.offset}`);
+          if (compact) {
+            expect(sc.items[0]!.rolloutStatus).toBeUndefined();
+            expect(sc.items[0]!.trafficType).toBeUndefined();
+          } else {
+            expect(sc.items[0]!.rolloutStatus).toEqual({ id: "rs-1", name: "Active" });
+            expect(sc.items[0]!.trafficType).toEqual({ id: `tt-${spec.offset}`, type: "TRAFFIC_TYPE", name: "user" });
+          }
+        }
+      }
+      expect(seenFirstIds[0]).not.toBe(seenFirstIds[1]);
+      expect(seenFirstIds[1]).not.toBe(seenFirstIds[3]);
+    }
+
+    mode = "zero";
+    expect((await callList({ resource_type: "fme_feature_flag", org_id: "acme", project_id: "web" })).structuredContent).toEqual({
+      items: [],
+      total: 0,
+    });
+
+    mode = "explicit_total";
+    const explicitOut = (await callList({ resource_type: "fme_feature_flag", org_id: "acme", project_id: "web" })).structuredContent as {
+      items: unknown[];
+      total: number;
+    };
+    expect(explicitOut.total).toBe(17);
+    expect(explicitOut.items).toHaveLength(1);
+
+    mode = "absent_total";
+    const absentOut = (await callList({ resource_type: "fme_feature_flag", org_id: "acme", project_id: "web" })).structuredContent as {
+      items: unknown[];
+      total: number;
+    };
+    expect(absentOut.total).toBe(4);
+    expect(absentOut.items).toHaveLength(4);
+
+    mode = "legacy";
+    for (const compact of [true, false]) {
+      const legacyOut = (await callList({
+        resource_type: "fme_feature_flag",
+        filters: { workspace_id: "ws-legacy" },
+        compact,
+      })).structuredContent as { items: Array<Record<string, unknown>>; objects: Array<Record<string, unknown>>; total: number };
+      expect(legacyOut.total).toBe(1);
+      expect(legacyOut.items).toHaveLength(1);
+      expect(legacyOut.items[0]!.trafficTypeId).toBe("tt-legacy");
+      expect(legacyOut.objects).toHaveLength(1);
+    }
+  });
 });
 
 describe("harness_get", () => {
