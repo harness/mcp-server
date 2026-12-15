@@ -20,7 +20,7 @@
  */
 import { encodePathSegment } from "../../utils/path.js";
 import type { BodySchema, EndpointSpec, ParamsSchema, PathBuilderConfig, ResourceDefinition } from "../types.js";
-import { lwResponseExtract } from "../extractors.js";
+import { lwActionExtract, lwResponseExtract } from "../extractors.js";
 
 const KG_HINT =
   "for listing, search, status and savings analytics use the knowledge-graph toolset (HQL types ccm:autostop_rule, ccm:autostop_proxy, ccm:autostop_schedule, ccm:autostop_savings_record).";
@@ -106,7 +106,7 @@ const PARAM_DESCRIPTIONS: Record<string, string> = {
   cluster_name: "Container cluster name",
   service: "Container service name",
   service_name: "Container service name",
-  kind: "Load balancer kind: alb, app_gateway, autostopping_proxy or envoy",
+  kind: "Load balancer kind: alb, app_gateway or autostopping_proxy",
   filter: "Tag filter",
   app_gateway_id: "Azure application gateway id",
   domain: "Domain to find hosted zones for",
@@ -142,7 +142,7 @@ function picker({ path, query, required, description, textBody }: PickerOptions)
         description: PARAM_DESCRIPTIONS[name] ?? name,
       })),
     } satisfies ParamsSchema,
-    responseExtractor: lwResponseExtract,
+    responseExtractor: lwActionExtract,
     actionDescription: description,
   };
 }
@@ -204,6 +204,8 @@ const RULE_BODY_SCHEMA: BodySchema = {
   ],
 };
 
+const IMPORT_OMIT = ["access_token"];
+
 const IMPORT_BODY_SCHEMA: BodySchema = {
   description: "Existing cloud load balancer rules to import as an AutoStopping rule.",
   fields: [
@@ -214,7 +216,6 @@ const IMPORT_BODY_SCHEMA: BodySchema = {
     { name: "idle_time_mins", type: "number", required: false, description: "Idle time in minutes (import only)" },
     { name: "deps", type: "array", required: false, description: "Dependencies on other rules (import only)", itemType: "object" },
     { name: "usergroups", type: "array", required: false, description: "User groups (import only)", itemType: "string" },
-    { name: "access_token", type: "string", required: false, description: "Harness API token; only needed when the import onboards the load balancer as a new access point. import_validate reports when it is." },
   ],
 };
 
@@ -242,7 +243,7 @@ function ruleAction(
     path,
     pathBuilder: lwPath(path),
     operationPolicy: { risk, retryPolicy: risk === "read" ? "safe" : "do_not_retry" },
-    responseExtractor: lwResponseExtract,
+    responseExtractor: lwActionExtract,
     bodySchema: NO_BODY_SCHEMA,
     actionDescription,
     ...extra,
@@ -389,7 +390,7 @@ const ruleResource: ResourceDefinition = {
       skipScopeBodyInjection: true,
       bodyBuilder: bodyOf,
       bodySchema: DNS_BODY_SCHEMA,
-      responseExtractor: lwResponseExtract,
+      responseExtractor: lwActionExtract,
       actionDescription: "Check that custom domains resolve to the load balancer before putting them on a rule.",
     },
     import_validate: {
@@ -398,10 +399,10 @@ const ruleResource: ResourceDefinition = {
       pathBuilder: lwPath("/autostopping/v2/rules/import/validate"),
       operationPolicy: { risk: "read", retryPolicy: "safe" },
       skipScopeBodyInjection: true,
-      bodyBuilder: bodyOf,
+      bodyBuilder: (input) => omitKeys(bodyOf(input), IMPORT_OMIT),
       bodySchema: IMPORT_BODY_SCHEMA,
-      responseExtractor: lwResponseExtract,
-      actionDescription: "Check whether cloud load balancer rules can be imported, and whether the import needs an access_token.",
+      responseExtractor: lwActionExtract,
+      actionDescription: "Check whether cloud load balancer rules can be imported, and whether it would need a new access point, which must be set up in the Harness UI.",
     },
     import: {
       method: "POST",
@@ -409,9 +410,9 @@ const ruleResource: ResourceDefinition = {
       pathBuilder: lwPath("/autostopping/v2/rules/import"),
       operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
       skipScopeBodyInjection: true,
-      bodyBuilder: bodyOf,
+      bodyBuilder: (input) => omitKeys(bodyOf(input), IMPORT_OMIT),
       bodySchema: IMPORT_BODY_SCHEMA,
-      responseExtractor: lwResponseExtract,
+      responseExtractor: lwActionExtract,
       actionDescription: "Import existing cloud load balancer rules as an AutoStopping rule. Run import_validate first.",
     },
     resource_search: picker({
@@ -496,18 +497,25 @@ const ruleResource: ResourceDefinition = {
 // ---------------------------------------------------------------------------
 
 /** Server-owned fields of a load balancer. */
-const LB_OMIT = ["account_id", "status", "status_msg", "created_at", "updated_at"];
+const LB_OMIT = ["account_id", "status", "status_msg", "created_at", "updated_at", "access_token"];
+
+/** Key under which an autostopping_proxy carries its Harness API key; MCP never forwards it. */
+const LB_SECRET_METADATA_KEY = "api-key";
+
+function lbEntity(input: Input, omit: readonly string[]): Body {
+  const entity = omitKeys(bodyOf(input), omit);
+  return isObject(entity.metadata) ? { ...entity, metadata: omitKeys(entity.metadata, [LB_SECRET_METADATA_KEY]) } : entity;
+}
 
 const LB_BODY_FIELDS: BodySchema["fields"] = [
   { name: "name", type: "string", required: true, description: "Load balancer name" },
-  { name: "cloud_account_id", type: "string", required: true, description: "Cloud connector identifier (cannot change after creation)" },
+  { name: "cloud_account_id", type: "string", required: true, description: "Cloud connector identifier (cannot change)" },
   { name: "region", type: "string", required: true, description: "Region" },
   { name: "vpc", type: "string", required: true, description: "VPC / virtual network" },
-  { name: "type", type: "string", required: true, description: "aws | azure | gcp (cannot change after creation)" },
-  { name: "kind", type: "string", required: false, description: "alb | app_gateway | autostopping_proxy | envoy; defaults from the connector's cloud (aws=alb, azure=app_gateway, gcp=envoy)" },
+  { name: "type", type: "string", required: true, description: "aws | azure | gcp (cannot change)" },
+  { name: "kind", type: "string", required: false, description: "alb | app_gateway | autostopping_proxy; copy it from harness_get" },
   { name: "host_name", type: "string", required: false, description: "Host name only (no scheme, port or path)" },
-  { name: "metadata", type: "object", required: false, description: "Kind-specific settings; required on update, copy it from harness_get" },
-  { name: "access_token", type: "string", required: false, description: "Harness API token, write-only and never returned. Required on create for kind alb and app_gateway." },
+  { name: "metadata", type: "object", required: false, description: "Kind-specific settings the backend requires on edit: copy it from harness_get. An api-key entry is never forwarded." },
 ];
 
 const LB_BODY_SCHEMA = (extra: BodySchema["fields"]): BodySchema => ({
@@ -527,7 +535,7 @@ const lbResource: ResourceDefinition = {
   resourceType: "autostopping_load_balancer",
   displayName: "AutoStopping Load Balancer",
   description:
-    `Load balancer / proxy that AutoStopping rules route through. get/create/update/delete plus rules, map_dns, supported_resources and discovery-picker actions. Create and update run as background jobs that change cloud resources; there is no list: ${KG_HINT}`,
+    `Load balancer / proxy that AutoStopping rules route through. get/update/delete plus rules, map_dns, supported_resources and discovery-picker actions. No create (it needs a Harness API key MCP does not accept): use the Harness UI. Update runs as a background job; there is no list: ${KG_HINT}`,
   toolset: "ccm",
   scope: "account",
   identifierFields: ["load_balancer_id"],
@@ -556,17 +564,6 @@ const lbResource: ResourceDefinition = {
       responseExtractor: lwResponseExtract,
       description: "Get one load balancer. This is the shape update accepts.",
     },
-    create: {
-      method: "POST",
-      path: "/autostopping/loadbalancers",
-      pathBuilder: lwPath("/autostopping/loadbalancers"),
-      operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
-      skipScopeBodyInjection: true,
-      bodyBuilder: (input) => omitKeys(bodyOf(input), [...LB_OMIT, "id"]),
-      bodySchema: LB_BODY_SCHEMA([]),
-      responseExtractor: lwResponseExtract,
-      description: "Create a load balancer. Cloud resources are created by a background job; poll harness_get for status.",
-    },
     update: {
       method: "PUT",
       path: "/autostopping/loadbalancers",
@@ -574,7 +571,7 @@ const lbResource: ResourceDefinition = {
       operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
       skipScopeBodyInjection: true,
       bodyBuilder: (input) => {
-        const entity = omitKeys(bodyOf(input), LB_OMIT);
+        const entity = lbEntity(input, LB_OMIT);
         return { ...entity, id: toText(entity.id) ?? requireText(input.load_balancer_id, "load_balancer_id is required (pass it as resource_id).") };
       },
       bodySchema: LB_BODY_SCHEMA([{ name: "id", type: "string", required: false, description: "Load balancer id (defaults to resource_id)" }]),
@@ -606,7 +603,7 @@ const lbResource: ResourceDefinition = {
       pathBuilder: lwPath("/autostopping/loadbalancers/{load_balancer_id}/rules"),
       operationPolicy: { risk: "read", retryPolicy: "safe" },
       bodySchema: NO_BODY_SCHEMA,
-      responseExtractor: lwResponseExtract,
+      responseExtractor: lwActionExtract,
       actionDescription: "Rules routed through the load balancer.",
     },
     map_dns: {
@@ -617,7 +614,7 @@ const lbResource: ResourceDefinition = {
       skipScopeBodyInjection: true,
       bodyBuilder: bodyOf,
       bodySchema: DNS_MAP_BODY_SCHEMA,
-      responseExtractor: lwResponseExtract,
+      responseExtractor: lwActionExtract,
       actionDescription: "Create the DNS mapping from a custom domain to the load balancer at the given DNS provider.",
     },
     supported_resources: picker({
@@ -775,7 +772,7 @@ const scheduleResource: ResourceDefinition = {
       bodyWrapperKey: "schedule",
       bodySchema: SCHEDULE_BODY_SCHEMA,
       confirmNote: scheduleNote,
-      responseExtractor: lwResponseExtract,
+      responseExtractor: lwActionExtract,
       actionDescription: "Replace a schedule: harness_get it, change fields, send it back. resource_id is the schedule id.",
     },
     for_rule: {
@@ -786,7 +783,7 @@ const scheduleResource: ResourceDefinition = {
       queryParams: { rule_id: "res_id" },
       staticQueryParams: { res_type: RULE_RES_TYPE },
       paramsSchema: { fields: [{ name: "rule_id", required: true, description: PARAM_DESCRIPTIONS.rule_id! }] },
-      responseExtractor: lwResponseExtract,
+      responseExtractor: lwActionExtract,
       actionDescription: "List the schedules attached to a rule. Pass the rule as params.rule_id.",
     },
   },

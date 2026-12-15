@@ -68,7 +68,6 @@ describe("autostopping registration", () => {
     expect(rule.operations.update!.operationPolicy.risk).toBe("high_write");
     for (const t of types) expect(registry.getResource(t).operations.delete!.operationPolicy.risk, t).toBe("destructive");
     const lb = registry.getResource("autostopping_load_balancer");
-    expect(lb.operations.create!.operationPolicy.risk).toBe("high_write");
     expect(lb.operations.update!.operationPolicy.risk).toBe("high_write");
     expect(lb.executeActions!.map_dns!.operationPolicy.risk).toBe("medium_write");
     const schedule = registry.getResource("autostopping_schedule");
@@ -183,6 +182,19 @@ describe("autostopping_rule", () => {
     expect(resolveConfirmNote(def.executeActions!.enable_dry_run, {})).toMatch(/dry run ON/);
   });
 
+  it("action results are always objects, since structured content cannot be an array or null", async () => {
+    const rows = [{ id: 1 }, { id: 2 }];
+    await expect(
+      registry.dispatchExecute(makeClient(rows).client, "autostopping_rule", "resources", { rule_id: "42" }),
+    ).resolves.toEqual({ items: rows, total: 2 });
+    await expect(
+      registry.dispatchExecute(makeClient(null).client, "autostopping_rule", "diagnostics", { rule_id: "42" }),
+    ).resolves.toEqual({ result: null });
+    await expect(
+      registry.dispatchExecute(makeClient({ state: "down" }).client, "autostopping_rule", "health", { rule_id: "42" }),
+    ).resolves.toEqual({ state: "down" });
+  });
+
   it("enable and disable set the disable query on toggle_state", async () => {
     const { client, request } = makeClient();
     await registry.dispatchExecute(client, "autostopping_rule", "enable", { rule_id: "42" });
@@ -287,10 +299,34 @@ describe("autostopping_load_balancer", () => {
     expect(result).toEqual({ id: "lb1" });
   });
 
-  it("create strips server-owned fields and the id, but keeps the write-only access_token", async () => {
+  it("has no create: load balancers need a Harness API key, so they are created in the UI", () => {
+    expect(registry.getResource("autostopping_load_balancer").operations.create).toBeUndefined();
+  });
+
+  it("update drops a metadata api-key but keeps the other metadata", async () => {
     const { client, request } = makeClient();
-    await registry.dispatch(client, "autostopping_load_balancer", "create", { body: { ...LB, ...LB_SERVER_OWNED, id: "x", access_token: "tok" } });
-    expect(request.mock.calls[0][0]).toMatchObject({ method: "POST", path: `${LW}/autostopping/loadbalancers`, body: { ...LB, access_token: "tok" } });
+    const lb = { ...LB, kind: "autostopping_proxy", metadata: { a: 1, "api-key": "sat.secret" } };
+    await registry.dispatch(client, "autostopping_load_balancer", "update", { load_balancer_id: "lb1", body: lb });
+    expect(request.mock.calls[0][0].body.metadata).toEqual({ a: 1 });
+    expect(JSON.stringify(request.mock.calls)).not.toContain("sat.secret");
+  });
+
+  it("update and import never forward an access_token and do not advertise one", async () => {
+    const { client, request } = makeClient();
+    await registry.dispatch(client, "autostopping_load_balancer", "update", { load_balancer_id: "lb1", body: { ...LB, access_token: "tok" } });
+    expect(request.mock.calls[0][0].body).toEqual({ ...LB, id: "lb1" });
+    const importBody = { cloud_account_id: "aws1", region: "us-east-1", rule_ids: ["r1"] };
+    await registry.dispatchExecute(client, "autostopping_rule", "import", { body: { ...importBody, access_token: "tok" } });
+    await registry.dispatchExecute(client, "autostopping_rule", "import_validate", { body: { ...importBody, access_token: "tok" } });
+    expect(request.mock.calls[1][0].body).toEqual(importBody);
+    expect(request.mock.calls[2][0].body).toEqual(importBody);
+
+    const schemaFields = [
+      registry.getResource("autostopping_load_balancer").operations.update!.bodySchema,
+      registry.getResource("autostopping_rule").executeActions!.import!.bodySchema,
+      registry.getResource("autostopping_rule").executeActions!.import_validate!.bodySchema,
+    ].flatMap((schema) => schema!.fields.map((f) => f.name));
+    expect(schemaFields).not.toContain("access_token");
   });
 
   it("update defaults the id from resource_id and keeps an explicit one", async () => {
