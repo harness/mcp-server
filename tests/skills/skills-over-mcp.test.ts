@@ -362,4 +362,147 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     const contents = (readRes.body.result as { contents?: Array<{ text?: string }> }).contents;
     expect(contents?.[0]?.text).toBe("# Guide\nPercent-encoded segment content.\n");
   });
+
+  it.each(["auto", "off"] as const)(
+    "enforces partial-page totals, missing-field negative controls, and pipeline dialect guardrails over public MCP with skills=%s",
+    async (mode) => {
+      const flags = [
+        { id: "f-0", name: "flag_0", trafficType: { id: "tt-user", name: "user" } },
+        { id: "f-1", name: "flag_1", trafficType: { id: "tt-user", name: "user" } },
+        { id: "f-2", name: "flag_2", trafficType: { id: "tt-user", name: "user" } },
+      ];
+      const backend = vi.fn(async (url: string, init: RequestInit) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith("/fme/api/v4/feature-flags")) {
+          const offset = Number(u.searchParams.get("offset") ?? "0");
+          const limit = Number(u.searchParams.get("limit") ?? "20");
+          return Response.json({
+            data: flags.slice(offset, offset + limit),
+            totalCount: flags.length,
+            offset,
+            limit,
+          });
+        }
+        if (u.pathname.endsWith("/fme/api/v4/feature-flag-definitions")) {
+          expect(u.searchParams.get("feature_flag_name")).toBe("flag_2");
+          return Response.json({
+            data: [{ id: "def-2", environment: { id: "env-qa", name: "QA" }, isKilled: false, defaultTreatment: "off" }],
+            totalCount: 1,
+            offset: 0,
+            limit: 100,
+          });
+        }
+        if (u.pathname.startsWith("/v1/orgs/org/projects/project/pipelines") && init.method === "POST") {
+          return Response.json({ id: "ci_smoke" });
+        }
+        throw new Error(`Unexpected backend call: ${init.method ?? "GET"} ${u.pathname}`);
+      });
+      vi.stubGlobal("fetch", backend);
+
+      const mcp = buildHandler({
+        HARNESS_TOOLSETS: "pipelines,feature-flags",
+        HARNESS_MCP_SKILLS: mode,
+      });
+
+      const callTool = async (id: number, name: string, args: Record<string, unknown>, extraParams: Record<string, unknown> = {}) => {
+        const res = await post(
+          mcp,
+          rpc(id, "tools/call", {
+            name,
+            arguments: { org_id: "org", project_id: "project", ...args },
+            ...extraParams,
+          }),
+          protocolHeaders("tools/call", name),
+        );
+        expect(res.status).toBe(200);
+        return res.body.result as {
+          resultType?: string;
+          isError?: boolean;
+          content?: Array<{ text: string }>;
+          structuredContent?: Record<string, unknown>;
+          requestState?: unknown;
+        };
+      };
+
+      const missingSegType = await callTool(1, "harness_list", { resource_type: "fme_segment" });
+      expect(missingSegType.isError).toBe(true);
+      expect(missingSegType.content?.[0]?.text).toContain("segment_type");
+
+      const missingParentType = await callTool(2, "harness_list", { resource_type: "fme_experiment" });
+      expect(missingParentType.isError).toBe(true);
+      expect(missingParentType.content?.[0]?.text).toContain("parent_type");
+
+      const page1 = await callTool(3, "harness_list", {
+        resource_type: "fme_feature_flag",
+        size: 2,
+        filters: { offset: 0 },
+      });
+      expect(page1.structuredContent).toMatchObject({ total: 3, items: [expect.objectContaining({ id: "f-0" }), expect.objectContaining({ id: "f-1" })] });
+
+      const partialPage2 = await callTool(4, "harness_list", {
+        resource_type: "fme_feature_flag",
+        size: 2,
+        filters: { offset: 2 },
+      });
+      expect(partialPage2.structuredContent).toMatchObject({ total: 3, items: [expect.objectContaining({ id: "f-2" })] });
+
+      const emptyPage3 = await callTool(5, "harness_list", {
+        resource_type: "fme_feature_flag",
+        size: 2,
+        filters: { offset: 3 },
+      });
+      expect(emptyPage3.structuredContent).toEqual({ total: 3, items: [] });
+
+      const defs = await callTool(6, "harness_list", {
+        resource_type: "fme_feature_flag_definition",
+        filters: { feature_flag_name: "flag_2" },
+        compact: false,
+      });
+      expect(defs.isError).toBeUndefined();
+
+      const wrongDialect = await callTool(7, "harness_create", {
+        resource_type: "pipeline",
+        body: "pipeline:\n  id: ci_smoke\n  name: CI Smoke\n  stages:\n    - id: test\n      steps:\n        - id: unit\n          run:\n            script: echo ok\n",
+      });
+      expect(wrongDialect.resultType).toBe("complete");
+      expect(wrongDialect.isError).toBe(true);
+      expect(wrongDialect.content?.[0]?.text).toContain("pipeline_v1");
+
+      const schemaHint = await callTool(8, "harness_schema", { resource_type: "pipeline_v1" });
+      expect(schemaHint.isError).toBeUndefined();
+      expect(schemaHint.content?.[0]?.text).toContain("service: { items:");
+
+      const created = await callTool(9, "harness_create", {
+        resource_type: "pipeline_v1",
+        body: {
+          identifier: "ci_smoke",
+          name: "CI Smoke",
+          pipeline_yaml:
+            "pipeline:\n  id: ci_smoke\n  name: CI Smoke\n  stages:\n    - id: test\n      steps:\n        - id: unit\n          run:\n            script: echo ok\n",
+        },
+      });
+      expect(created.isError).toBeUndefined();
+    },
+  );
+
+  it("keeps mechanical CI free of paid model calls and raw eval transcripts out of git", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const root = join(import.meta.dirname, "../..");
+
+    const ciYaml = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+    expect(ciYaml).toContain("pnpm standards:check");
+    expect(ciYaml).toContain("pnpm skills:baseline");
+    expect(ciYaml).toContain("name: skills-disabled");
+    expect(ciYaml).not.toContain("ANTHROPIC_API_KEY");
+    expect(ciYaml).not.toMatch(/run_eval\.py/);
+
+    const gitignore = readFileSync(join(root, ".gitignore"), "utf8");
+    expect(gitignore).toContain("evals/schema-profile/results/");
+    expect(gitignore).toContain("evals/pipeline-authoring/results/");
+
+    const authoringEval = readFileSync(join(root, "evals/pipeline-authoring/run_eval.py"), "utf8");
+    expect(authoringEval).toContain('"schema_sha256"');
+    expect(authoringEval).toContain('"model"');
+  });
 });

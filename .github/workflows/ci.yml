@@ -25,6 +25,7 @@ jobs:
       - run: pnpm npm-shrinkwrap:check
       - run: pnpm test
       - run: pnpm standards:check
+      - run: pnpm skills:baseline
       - run: pnpm typecheck
       - run: pnpm docs:check
 
@@ -38,18 +39,27 @@ jobs:
           - name: default
             toolsets: ""
             read_only: "false"
+            skills: "auto"
           - name: read-only
             toolsets: ""
             read_only: "true"
+            skills: "auto"
           - name: single-toolset
             toolsets: "pipelines"
             read_only: "false"
+            skills: "auto"
+          - name: skills-disabled
+            toolsets: ""
+            read_only: "false"
+            skills: "off"
           - name: multi-toolset
             toolsets: "pipelines,repositories,services"
             read_only: "false"
+            skills: "auto"
           - name: opt-in-toolset
             toolsets: "+ai-evals"
             read_only: "false"
+            skills: "auto"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -64,6 +74,7 @@ jobs:
         env:
           HARNESS_TOOLSETS: ${{ matrix.toolsets }}
           HARNESS_READ_ONLY: ${{ matrix.read_only }}
+          HARNESS_MCP_SKILLS: ${{ matrix.skills }}
 
   pack-smoke-test:
     # Installs the packed tarball and starts it through the npm bin shim (a
