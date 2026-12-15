@@ -108,6 +108,17 @@ OPEN_SKILL_FILE_TOOL = {
 }
 
 
+def is_simple_non_workflow_golden(golden: dict) -> bool:
+    """True for single-call routing goldens that do not target multi-step pipeline/FME skill workflows."""
+    if golden["read_only"]:
+        return True
+    exp_args = golden.get("expected_args") or {}
+    rt = exp_args.get("resource_type")
+    if golden["expected_tool"] == "harness_execute" and rt in {"pipeline", "pipeline_v1"}:
+        return False
+    return True
+
+
 def score_case(golden: dict, all_calls: list[dict]) -> dict:
     skill_calls = [c for c in all_calls if c["name"] == "open_skill_file"]
     calls = [c for c in all_calls if c["name"] != "open_skill_file"]
@@ -157,7 +168,9 @@ def score_case(golden: dict, all_calls: list[dict]) -> dict:
         "catalog_skipped": catalog_skipped,
         "skill_reads": len(skill_calls),
         "read_only": bool(golden["read_only"]),
+        "simple_request": is_simple_non_workflow_golden(golden),
         "false_skill_activation": bool(golden["read_only"] and len(skill_calls) > 0),
+        "simple_request_false_activation": bool(is_simple_non_workflow_golden(golden) and len(skill_calls) > 0),
         "tool_calls": all_calls,
     }
 
@@ -270,15 +283,23 @@ async def main() -> None:
     n = len(scored)
     tin = sum(u["input"] for _, u in results)
     tout = sum(u["output"] for _, u in results)
+    read_only_n = sum(1 for s in scored if s["read_only"])
+    simple_n = sum(1 for s in scored if s["simple_request"])
     summary = {
         "mode": args.mode,
         "instructions": args.instructions,
         "skills": args.skills,
         "model": args.model,
         "cases": n,
+        "read_only_cases": read_only_n,
+        "simple_request_cases": simple_n,
         "tools_list_bytes": schema_bytes,
         "skills_frontmatter_bytes": skills_frontmatter_bytes,
-        "false_skill_activation_rate": sum(s["false_skill_activation"] for s in scored) / max(1, sum(1 for s in scored if s["read_only"])),
+        "false_skill_activation_rate": sum(s["false_skill_activation"] for s in scored) / max(1, read_only_n),
+        "simple_request_false_activation_count": sum(1 for s in scored if s["simple_request_false_activation"]),
+        "simple_request_false_activation_rate": sum(s["simple_request_false_activation"] for s in scored) / max(1, simple_n),
+        "any_skill_activation_count": sum(1 for s in scored if s["skill_reads"] > 0),
+        "any_skill_activation_rate": sum(1 for s in scored if s["skill_reads"] > 0) / max(1, n),
         "skill_reads_per_task": statistics.mean(s["skill_reads"] for s in scored),
         "wasted_calls_per_task": statistics.mean(s["wasted_calls"] for s in scored),
         "by_category": {c: round(sum(s["any_call_correct"] for s in scored if s["category"] == c) / sum(1 for s in scored if s["category"] == c), 2) for c in sorted({s["category"] for s in scored})},
