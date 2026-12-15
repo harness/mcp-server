@@ -512,6 +512,13 @@ describe("policy and policy_set multi-scope support", () => {
 // ─── Rego v1: rego_version on create/update, dry_run action ─────────────────
 
 describe("policy rego_version", () => {
+  it("code-edit carries rego_version only when the stored value is v1", () => {
+    const def = governanceToolset.resources.find((r) => r.resourceType === "policy")!;
+    const shape = def.codeSpec!.writeShape as { carryFields?: string[]; carryFieldsWhen?: Record<string, string[]> };
+    expect(shape.carryFields).toEqual(["name"]);
+    expect(shape.carryFieldsWhen).toEqual({ rego_version: ["v1"] });
+  });
+
   it.each(["create", "update"] as const)("%s body schema declares an optional v0/v1 rego_version", (op) => {
     const field = getOp("policy", op).bodySchema!.fields.find((f) => f.name === "rego_version");
     expect(field).toMatchObject({ type: "string", required: false, enum: ["v0", "v1"] });

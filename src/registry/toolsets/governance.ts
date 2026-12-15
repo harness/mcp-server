@@ -9,7 +9,8 @@ const REGO_VERSION_DESCRIPTION =
   "Rego language version, 'v0' or 'v1'. Write v1 syntax with `import rego.v1` and send 'v1'. "
   + "If the API says v1 is not enabled for the account, resend the same body with rego_version omitted: the v0 parser accepts `import rego.v1`, so it evaluates the same. "
   + "Omitting is not the same as sending 'v0': an explicit 'v0' together with `import rego.v1` is rejected. "
-  + "Omitted on create stores v0; omitted on update keeps the stored version (a v1 policy stays v1).";
+  + "Omitted on create stores v0; omitted on update keeps the stored version, but the API does not check the new source against it. "
+  + "When editing a v1 policy with a raw body, always send rego_version 'v1' so v0-style code is rejected; harness_update patches do this automatically.";
 
 const policyCreateSchema: BodySchema = {
   description: "OPA policy definition",
@@ -181,7 +182,9 @@ export const governanceToolset: ToolsetDefinition = {
       codeSpec: {
         format: "rego",
         sourcePaths: ["rego"],
-        writeShape: { field: "rego", carryFields: ["name"] },
+        // Only a stored v1 is carried: the API validates an update that omits rego_version as v0,
+        // and rejects an explicit v0 next to `import rego.v1`.
+        writeShape: { field: "rego", carryFields: ["name"], carryFieldsWhen: { rego_version: ["v1"] } },
       },
       deepLinkTemplate: "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/settings/governance/policies/edit/{identifier}",
       listFilterFields: [
