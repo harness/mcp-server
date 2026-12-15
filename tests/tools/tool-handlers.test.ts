@@ -5098,7 +5098,7 @@ describe("AutoStopping through the public harness_* handlers", () => {
 });
 
 describe("harness_list FME raw data", () => {
-  it("sends filters and limit through harness_list and returns uncompacted rows with hasMore and the window", async () => {
+  it("sends filters, explicit limit, and the default size as limit through harness_list and returns uncompacted rows with hasMore and the window", async () => {
     const server = makeMcpServer();
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
     const row = {
@@ -5132,13 +5132,15 @@ describe("harness_list FME raw data", () => {
     });
 
     request.mockClear();
-    await server.call("harness_list", {
+    const inputSchema = (server._tools.get("harness_list").schema as { inputSchema: { parse(value: unknown): unknown } }).inputSchema;
+    const eventArgs = inputSchema.parse({
       resource_type: "fme_event",
       org_id: "o1",
       project_id: "p1",
-      size: 20,
       filters: { event_type_id: "purchase", environment_id: "env-1" },
-    });
+    }) as Record<string, unknown>;
+    expect(eventArgs.size).toBe(20);
+    await server.call("harness_list", eventArgs);
     const eventCall = request.mock.calls[0]![0] as { path?: string; params?: Record<string, unknown> };
     expect(eventCall.path).toBe("/fme/api/v4/events");
     expect(eventCall.params).toMatchObject({ event_type_id: "purchase", environment_id: "env-1", limit: 20 });
