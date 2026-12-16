@@ -1077,6 +1077,23 @@ The get response is projected to:
 
 `execution_inputs` is get-only and read-risk. If `resolve_expressions` is omitted, the server omits the API query parameters and Harness uses its default `UNKNOWN` resolution mode.
 
+### Run Selected Pipeline Stages
+
+Pass stage identifiers in `params.stage_identifiers` when calling `harness_execute` with `pipeline.run`.
+
+```json
+{
+  "resource_type": "pipeline",
+  "action": "run",
+  "resource_id": "build_and_deploy",
+  "params": { "stage_identifiers": ["Build"] },
+  "input_set_ids": ["build_config"],
+  "wait": true
+}
+```
+
+The server checks the identifiers against the pipeline definition before starting the run. Saved input sets and inline `inputs` can be combined, with inline values taking precedence. The response includes `execution_id` and `stage_identifiers`. Omit `params.stage_identifiers` to run the whole pipeline.
+
 ### Pipeline Execute Wait Mode
 
 For `pipeline.run`, `pipeline.retry`, and `pipeline_v1.run`, pass `wait: true` to let the server poll until the execution reaches a terminal status. This keeps a pipeline launch and status check in one tool call instead of asking the client or LLM to run a polling loop.

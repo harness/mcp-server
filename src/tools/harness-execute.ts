@@ -15,6 +15,7 @@ import { asRecord, asString, coerceRecord } from "../utils/type-guards.js";
 import { isFlatKeyValueInputs, isResolvableInputs, flattenInputs, resolveRuntimeInputs, resolveRuntimeInputsWithBaseYaml, type ResolutionResult } from "../utils/runtime-input-resolver.js";
 import { applyInputExpansions } from "../utils/input-expander.js";
 import { materializeInputSetsToRuntimeYaml, mergeRuntimePipelineFragments } from "../utils/materialize-input-sets.js";
+import { readStageSelection } from "../utils/pipeline-stage-selection.js";
 import { normalizeV1PipelineRunInputs } from "../utils/pipeline-v1-runtime-inputs.js";
 import { orgIdField, projectIdField, resourceScopeField, resourceTypeSchema } from "./input-schemas.js";
 import { fieldCopy } from "./field-copy.js";
@@ -234,6 +235,13 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           return errorResult(`Resource "${resourceType}" has no execute action "${args.action}". Available: ${available}`);
         }
 
+        if (
+          input.stage_identifiers !== undefined &&
+          (resourceType === "pipeline_v1" || (resourceType === "pipeline" && args.action !== "run"))
+        ) {
+          return errorResult("params.stage_identifiers is supported only for resource_type='pipeline' with action='run'.");
+        }
+
         if (resourceType === "pipeline_v1" && args.action === "run") {
           const normalizationError = normalizeV1PipelineRunInputs(input);
           if (normalizationError) return errorResult(normalizationError);
@@ -355,7 +363,9 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           input.input_set_ids = [...args.input_set_ids];
         }
 
-        if (resourceType === "pipeline" && args.action === "run") {
+        const isPipelineRun = resourceType === "pipeline" && args.action === "run";
+        const stageIdentifiers = isPipelineRun ? readStageSelection(input) : undefined;
+        if (isPipelineRun) {
           normalizeRemotePipelineRunParams(input);
         }
 
@@ -474,6 +484,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
               repoName: asString(input.repo_name),
               connectorRef: asString(input.connector_ref),
               storeType: asString(input.store_type),
+              stageIdentifiers,
             };
             resolved = materializedInputSetYaml
               ? await resolveRuntimeInputsWithBaseYaml(client, inputsToResolve, resolveOptions, materializedInputSetYaml)
@@ -533,6 +544,11 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
         const envelope: Record<string, unknown> = {};
 
         result = await registry.dispatchExecute(client, resourceType, args.action, input, auditCtx);
+
+        if (stageIdentifiers) {
+          envelope.stage_identifiers = stageIdentifiers;
+          envelope.execution_id = extractExecutionId(result, resourceType);
+        }
 
         if (resolved) {
           envelope._inputResolution = {
