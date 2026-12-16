@@ -5190,3 +5190,53 @@ describe("AutoStopping through the public harness_* handlers", () => {
     expect(writes(request)).toHaveLength(0);
   });
 });
+
+describe("harness_list FME raw data", () => {
+  it("sends filters, explicit limit, and the default size as limit through harness_list and returns uncompacted rows with hasMore and the window", async () => {
+    const server = makeMcpServer();
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const row = {
+      key: "user-1", bucketingKey: null, treatment: "on", label: "default rule", changeNumber: 1765480000000,
+      evaluatedAt: "2026-12-11T20:12:44.928Z", receivedAt: "2026-12-11T20:12:45.100Z",
+      sdk: "java", sdkVersion: "4.13.0", machineName: "host-1", machineIp: "10.0.0.1", properties: "{\"plan\":\"pro\"}",
+    };
+    const request = vi.fn().mockResolvedValue({
+      data: [row], limit: 200, hasMore: true, startAt: "2026-12-11T19:12:00Z", endAt: "2026-12-11T20:12:00Z",
+    });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(request));
+
+    const result = await server.call("harness_list", {
+      resource_type: "fme_impression",
+      org_id: "o1",
+      project_id: "p1",
+      size: 20,
+      filters: { feature_flag_name: "checkout", environment_id: "env-1", treatment: ["on", "off"], limit: 200 },
+    });
+
+    expect(result.isError).toBeUndefined();
+    const call = request.mock.calls[0]![0] as { path?: string; params?: Record<string, unknown> };
+    expect(call.path).toBe("/fme/api/v4/impressions");
+    expect(call.params).toMatchObject({
+      organization_identifier: "o1", project_identifier: "p1",
+      feature_flag_name: "checkout", environment_id: "env-1", treatment: ["on", "off"], limit: 200,
+    });
+    expect(parseResult(result)).toMatchObject({
+      items: [row], total: 1, hasMore: true, limit: 200, startAt: "2026-12-11T19:12:00Z", endAt: "2026-12-11T20:12:00Z",
+    });
+
+    request.mockClear();
+    const inputSchema = (server._tools.get("harness_list").schema as { inputSchema: { parse(value: unknown): unknown } }).inputSchema;
+    const eventArgs = inputSchema.parse({
+      resource_type: "fme_event",
+      org_id: "o1",
+      project_id: "p1",
+      filters: { event_type_id: "purchase", environment_id: "env-1" },
+    }) as Record<string, unknown>;
+    expect(eventArgs.size).toBe(20);
+    await server.call("harness_list", eventArgs);
+    const eventCall = request.mock.calls[0]![0] as { path?: string; params?: Record<string, unknown> };
+    expect(eventCall.path).toBe("/fme/api/v4/events");
+    expect(eventCall.params).toMatchObject({ event_type_id: "purchase", environment_id: "env-1", limit: 20 });
+  });
+});

@@ -2026,6 +2026,25 @@ export const fmeExperimentResultExtract = (raw: unknown): unknown => {
 };
 
 /**
+ * FME raw impressions/events (`{ data, limit, hasMore, startAt, endAt }`) — not paginated, no
+ * `totalCount`. Promote `data`→`items` and keep `hasMore` plus the effective window, which tell the
+ * caller whether to narrow the window or add filters.
+ */
+export const fmeRawDataListExtract = (raw: unknown): unknown => {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.data)) return raw;
+  return {
+    items: r.data,
+    total: r.data.length,
+    hasMore: r.hasMore ?? false,
+    limit: r.limit,
+    startAt: r.startAt,
+    endAt: r.endAt,
+  };
+};
+
+/**
  * Public v4 mutation envelopes (`ExperimentResponse`, `ExperimentSettingsResponse`, and other
  * `{ entity, governance }` shapes): flatten `entity`'s fields to the top level and keep
  * `governance` alongside them, so callers get the resource directly instead of having to reach

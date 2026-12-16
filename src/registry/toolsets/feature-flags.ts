@@ -1,6 +1,6 @@
 import { encodePathSegment } from "../../utils/path.js";
 import type { ToolsetDefinition, BodySchema } from "../types.js";
-import { passthrough, fmeListExtract, fmeGetExtract, fmeV4PaginatedListExtract, fmeV4EntityExtract, fmeExperimentResultExtract, fmeActionExtract } from "../extractors.js";
+import { passthrough, fmeListExtract, fmeGetExtract, fmeV4PaginatedListExtract, fmeV4EntityExtract, fmeExperimentResultExtract, fmeRawDataListExtract, fmeActionExtract } from "../extractors.js";
 import { isFmeHarnessNativeSelected, logFmeDeprecation, requireFmeIdentifier, requireHarnessNativeSegmentScope, resolveFmeDualMode } from "../scope-utils.js";
 
 // The confirmed Harness-native FME v4 API (/fme/api/v4/...) does not use the
@@ -2613,6 +2613,111 @@ export const featureFlagsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: passthrough,
           description: "Get a single event type by ID.",
+        },
+      },
+    },
+    // ── FME raw impressions and events (Harness-native only; read-only, list only) ──
+    // Spot checks over recent raw SDK data, not bulk export: one time window of at most 24h within
+    // the last 7 days, at most 500 rows, newest first, no pagination (hasMore says to narrow down).
+    {
+      resourceType: "fme_impression",
+      displayName: "FME Impression",
+      description:
+        "Recent raw impressions of one feature flag in one environment: who was evaluated, which treatment " +
+        "and rule they got, and when. Harness-native only (org_id + project_id). Read-only, list only. " +
+        "Use it to confirm a flag is being evaluated and each treatment is served. Window: default last " +
+        "hour, max 24h, within the last 7 days; at most 500 rows, newest first. Backed by /fme/api/v4/impressions.",
+      toolset: "feature-flags",
+      scope: "project",
+      scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
+      identifierFields: [],
+      listFilterFields: [
+        { name: "feature_flag_name", description: "Feature flag name (get from fme_feature_flag)", required: true },
+        { name: "environment_id", description: "Environment ID (get from fme_environment)", required: true },
+        { name: "start_time", description: "Inclusive window start, ISO-8601 (default: end_time minus 1 hour, not older than 7 days)" },
+        { name: "end_time", description: "Exclusive window end, ISO-8601 (default: now). Must be within the last 7 days; the window is at most 24 hours" },
+        { name: "treatment", description: "Only these treatments (array, up to 20)" },
+        { name: "key", description: "Only this matching key" },
+        { name: "limit", description: "Max rows, 1-500. Overrides harness_list size (default 20, max 100)", type: "number" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          routeResolver: (input) => {
+            requireHarnessNativeSegmentScope(input, "fme_impression");
+            return { path: "/fme/api/v4/impressions" };
+          },
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            feature_flag_name: "feature_flag_name",
+            environment_id: "environment_id",
+            start_time: "start_time",
+            end_time: "end_time",
+            treatment: "treatment",
+            key: "key",
+            size: "limit",
+            limit: "limit",
+          },
+          responseExtractor: fmeRawDataListExtract,
+          // Rows are small and every field (key, treatment, label, timestamps) is the answer; the
+          // generic compact whitelist would drop most of them.
+          skipCompact: true,
+          description:
+            "List recent impressions, newest first. Returns {items, total, hasMore, limit, startAt, endAt}; startAt/endAt " +
+            "are the effective window. When hasMore is true, narrow the window or add treatment/key filters. Rate " +
+            "limit: 60 requests per minute per account, shared with fme_event.",
+        },
+      },
+    },
+    {
+      resourceType: "fme_event",
+      displayName: "FME Event",
+      description:
+        "Recent raw events of one event type in one environment, as tracked by the SDKs: key, traffic type, " +
+        "value, properties and timestamps. Harness-native only (org_id + project_id). Read-only, list only. " +
+        "Use it to confirm events arrive with the expected values and properties. Window: default last hour, " +
+        "max 24h, within the last 7 days; at most 500 rows, newest first. Backed by /fme/api/v4/events.",
+      toolset: "feature-flags",
+      scope: "project",
+      scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
+      identifierFields: [],
+      listFilterFields: [
+        { name: "event_type_id", description: "Event type ID (get from fme_event_type)", required: true },
+        { name: "environment_id", description: "Environment ID (get from fme_environment)", required: true },
+        { name: "start_time", description: "Inclusive window start, ISO-8601 (default: end_time minus 1 hour, not older than 7 days)" },
+        { name: "end_time", description: "Exclusive window end, ISO-8601 (default: now). Must be within the last 7 days; the window is at most 24 hours" },
+        { name: "traffic_type", description: "Only this traffic type name (get from fme_traffic_type)" },
+        { name: "key", description: "Only this key" },
+        { name: "limit", description: "Max rows, 1-500. Overrides harness_list size (default 20, max 100)", type: "number" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          routeResolver: (input) => {
+            requireHarnessNativeSegmentScope(input, "fme_event");
+            return { path: "/fme/api/v4/events" };
+          },
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            event_type_id: "event_type_id",
+            environment_id: "environment_id",
+            start_time: "start_time",
+            end_time: "end_time",
+            traffic_type: "traffic_type",
+            key: "key",
+            size: "limit",
+            limit: "limit",
+          },
+          responseExtractor: fmeRawDataListExtract,
+          // Rows are small and every field (key, value, properties, timestamps) is the answer; the
+          // generic compact whitelist would drop most of them.
+          skipCompact: true,
+          description:
+            "List recent events, newest first. Returns {items, total, hasMore, limit, startAt, endAt}; startAt/endAt " +
+            "are the effective window. When hasMore is true, narrow the window or add traffic_type/key filters. Rate " +
+            "limit: 60 requests per minute per account, shared with fme_impression.",
         },
       },
     },
