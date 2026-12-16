@@ -1779,6 +1779,26 @@ export function chaosApmQueriesExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+/** Keep only creation outcomes and identifiers needed for follow-up calls. */
+export function chaosApmCreateExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const results = Array.isArray(raw.results)
+    ? raw.results.map((item) => {
+        if (!isRecord(item)) return item;
+        const out: Record<string, unknown> = {};
+        for (const key of ["index", "status", "id", "identifier", "identity", "name", "probeId", "connectorRef", "error"] as const) {
+          if (item[key] != null && item[key] !== "") out[key] = item[key];
+        }
+        return out;
+      })
+    : [];
+  return {
+    created: raw.created,
+    failed: raw.failed,
+    results,
+  };
+}
+
 /**
  * Extract chaos infrastructure list response: { totalNoOfInfras, infras: [...] }
  */

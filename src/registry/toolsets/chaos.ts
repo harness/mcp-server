@@ -16,6 +16,7 @@ import {
   chaosProbeListExtract,
   chaosApmRecommendationsExtract,
   chaosApmQueriesExtract,
+  chaosApmCreateExtract,
   chaosInfraListExtract,
   chaosK8sInfraListExtract,
   chaosLoadTestListExtract,
@@ -121,7 +122,7 @@ import {
   descEnableProbe, descVerifyProbe,
   descRecommendApmProbe, descListApmProbeQueries, descCreateApmProbe,
   descBodyRecommendApm, descBodyListApmQueries, descBodyCreateApm,
-  descApmConnectorRef, descApmConnectorRefs, descApmPrompt, descApmTopK,
+  descApmConnectorRef, descApmConnectorRefs, descApmListConnectorRefs, descApmPrompt, descApmTopK,
   descApmServiceId, descApmGcp, descApmQueryLimit, descApmQuery, descApmProbeName,
   descApmProbeId, descApmDirection, descApmAggregation, descApmResultField,
   descApmApplicationName, descApmLookback, descApmDurationInMin, descApmComparator,
@@ -597,10 +598,24 @@ function buildApmRecommendBody(input: Record<string, unknown>): Record<string, u
   return body;
 }
 
+function apmConnectorRefList(value: unknown): string[] {
+  if (value == null || value === "") return [];
+  if (!Array.isArray(value) && typeof value !== "string") {
+    throw new Error("connector_refs must be a string or an array of non-empty strings");
+  }
+  const items = Array.isArray(value) ? value : value.split(",");
+  return items.map((item, i) => {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new Error(`connector_refs[${i}] must be a non-empty string`);
+    }
+    return item.trim();
+  });
+}
+
 function buildApmListQueriesBody(input: Record<string, unknown>): Record<string, unknown> {
   const b = coerceBody(input);
   const shorthand = trimString(b.connector_ref ?? b.connectorRef);
-  const refs = asStringList(b.connector_refs ?? b.connectorRefs);
+  const refs = apmConnectorRefList(b.connector_refs ?? b.connectorRefs);
   if (shorthand && refs.length > 0) {
     throw new Error("send either connector_ref or connector_refs, not both");
   }
@@ -2917,7 +2932,7 @@ export const chaosToolset: ToolsetDefinition = {
             description: descBodyListApmQueries,
             fields: [
               { name: "connector_ref", type: "string", required: false, description: descApmConnectorRef },
-              { name: "connector_refs", type: "array", required: false, itemType: "string", description: descApmConnectorRefs },
+              { name: "connector_refs", type: "array", required: false, itemType: "string", description: descApmListConnectorRefs },
               { name: "limit", type: "number", required: false, description: descApmQueryLimit },
             ],
           },
@@ -2930,7 +2945,7 @@ export const chaosToolset: ToolsetDefinition = {
           timeoutMs: APM_PROBE_TIMEOUT_MS,
           userFixableStatuses: [405],
           bodyBuilder: buildApmCreateBody,
-          responseExtractor: passthrough,
+          responseExtractor: chaosApmCreateExtract,
           actionDescription: descCreateApmProbe,
           bodySchema: {
             description: descBodyCreateApm,

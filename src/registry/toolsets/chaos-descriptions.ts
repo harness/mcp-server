@@ -1187,6 +1187,7 @@ export const descBodyListApmQueries = `APM query catalogue body. Scope is the qu
 export const descBodyCreateApm = `APM probe create body. One probe object or { probes: [...] }. Scope is the query string only.`;
 export const descApmConnectorRef = `Scoped Harness connector id: account.{identifier}, org.{identifier}, or the project-level identifier. Discover via harness_list resource_type=connector include_all_connectors_available_at_scope=true.`;
 export const descApmConnectorRefs = `1-5 connectors. Each entry is a string connector_ref or { connector_ref, queries? } (queries filters the catalogue to those metric/query names). Send either connector_ref or connector_refs, not both.`;
+export const descApmListConnectorRefs = `1-5 connector references as strings. Send either connector_ref or connector_refs, not both.`;
 export const descApmPrompt = `Natural-language check the probe should enforce, e.g. "checkout error rate stays under 1% for five minutes".`;
 export const descApmTopK = `How many recommendations to return per connector (1-10, default 3).`;
 export const descApmServiceId = `Optional chaos_service identity. The server loads discovery spec so ranking can filter to that workload.`;

@@ -867,8 +867,21 @@ describe("chaos_probe APM recommendation flow", () => {
 
     const call = mockRequest.mock.calls[0][0];
     expect(call.path).toBe("/chaos/manager/api/v3/probes/apm/queries");
+    expect(call.params).toMatchObject({ organizationIdentifier: "default", projectIdentifier: "p" });
     expect(call.body).toEqual({ connectorRef: "prom" });
     expect(result.results[0]).toMatchObject({ truncated: true, shown: 1 });
+  });
+
+  it("list_apm_queries: rejects object connector_refs instead of stringifying them", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+
+    await expect(registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_refs: [{ connector_ref: "prom" }] },
+    })).rejects.toThrow(/connector_refs\[0\] must be a non-empty string/);
+    expect(mockRequest).not.toHaveBeenCalled();
   });
 
   it("create_apm: POSTs a JSON array and maps snake_case vendor fields", async () => {
@@ -892,6 +905,7 @@ describe("chaos_probe APM recommendation flow", () => {
     const call = mockRequest.mock.calls[0][0];
     expect(call.method).toBe("POST");
     expect(call.path).toBe("/chaos/manager/api/v3/probes/apm/create");
+    expect(call.params).toMatchObject({ organizationIdentifier: "default", projectIdentifier: "p" });
     expect(call.body).toEqual([
       {
         name: "checkout-error-rate",
@@ -934,6 +948,23 @@ describe("chaos_probe APM recommendation flow", () => {
         body: { name: "x" },
       }),
     ).rejects.toThrow(/query is required/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("rejects zero numeric options without calling the API", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+
+    await expect(registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", prompt: "availability", top_k: 0 },
+    })).rejects.toThrow(/top_k must be an integer from 1 to 10/);
+    await expect(registry.dispatchExecute(client, "chaos_probe", "create_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", query: "up", name: "up", duration_in_min: 0 },
+    })).rejects.toThrow(/duration_in_min must be an integer >= 1/);
     expect(mockRequest).not.toHaveBeenCalled();
   });
 });

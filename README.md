@@ -1822,7 +1822,7 @@ In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARN
 | `chaos_component_variable`       |      | x   |        |        |        |                                                                              |
 | `chaos_input_set`                | x    | x   | x      | x      | x      |                                                                              |
 | `chaos_experiment_template`      | x    | x   | x      | x      | x      | `create_from_template`, `list_revisions`, `get_variables`, `get_yaml`, `compare_revisions` |
-| `chaos_probe`                    | x    | x   | x      |        | x      | `list_metadata`, `enable`, `verify`, `get_manifest`                          |
+| `chaos_probe`                    | x    | x   | x      |        | x      | `list_metadata`, `enable`, `verify`, `get_manifest`, `recommend_apm`, `list_apm_queries`, `create_apm` |
 | `chaos_probe_in_run`             | x    |     |        |        |        |                                                                              |
 | `chaos_probe_template`           | x    | x   | x      | x      | x      | `get_variables`                                                              |
 | `chaos_infrastructure`           | x    | x   | x      | x      | x      |                                                                              |

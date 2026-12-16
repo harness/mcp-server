@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chaosActionExtract,
+  chaosApmCreateExtract,
   chaosApmQueriesExtract,
   chaosApmRecommendationsExtract,
   chaosDashboardListExtract,
@@ -293,6 +294,38 @@ describe("chaosApmQueriesExtract", () => {
     expect(out.results[0]).toMatchObject({ truncated: true, shown: 2, totalQueries: 3 });
     expect(out.results[0]!.queries).toHaveLength(2);
     expect(out.results[0]!.queries[0]).toEqual({ id: "m0", name: "m0", expression: "m0" });
+  });
+});
+
+describe("chaosApmCreateExtract", () => {
+  it("keeps actionable outcomes and drops bulky backend details", () => {
+    expect(chaosApmCreateExtract({
+      created: 0,
+      failed: 1,
+      requestId: "internal-request",
+      results: [{
+        index: 0,
+        status: 422,
+        name: "checkout-errors",
+        probeId: "checkout-errors",
+        error: { message: "invalid query" },
+        apmProbe: { type: "Prometheus", prometheusProbeInputs: { query: "up" } },
+        rawResponse: { headers: { internal: "value" } },
+      }],
+    })).toEqual({
+      created: 0,
+      failed: 1,
+      results: [{
+        index: 0,
+        status: 422,
+        name: "checkout-errors",
+        probeId: "checkout-errors",
+        error: { message: "invalid query" },
+      }],
+    });
+
+    expect(chaosApmCreateExtract({ created: 0, failed: 0, results: [] }))
+      .toEqual({ created: 0, failed: 0, results: [] });
   });
 });
 
