@@ -36,6 +36,14 @@ export type RetryPolicy =
 export interface OperationPolicy {
   risk: RiskLevel;
   retryPolicy: RetryPolicy;
+  /** Boolean parameter that escalates this write to destructive when enabled. */
+  destructiveWhen?: string;
+}
+
+export function resolveOperationRisk(policy: OperationPolicy, input: Readonly<Record<string, unknown>>): RiskLevel {
+  if (!policy.destructiveWhen) return policy.risk;
+  const value = input[policy.destructiveWhen];
+  return value === undefined || value === false || value === "false" ? policy.risk : "destructive";
 }
 
 /**
@@ -429,6 +437,8 @@ export interface EndpointSpec {
   userFixableStatuses?: number[];
   /** Override HARNESS_API_TIMEOUT_MS for this endpoint only (milliseconds). */
   timeoutMs?: number;
+  /** Pure check on merged input before confirmation and again at dispatch, before any preflight I/O. */
+  validateInput?: (input: Readonly<Record<string, unknown>>) => void;
   /** Declares the risk level and retry behavior for this operation. */
   operationPolicy: OperationPolicy;
   /**

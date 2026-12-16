@@ -28,7 +28,7 @@ interface CachedTemplate {
 const templateCache = new Map<string, CachedTemplate>();
 
 function templateCacheKey(opts: ResolveOptions): string {
-  return `${opts.pipelineId}|${opts.orgId ?? ""}|${opts.projectId ?? ""}|${opts.branch ?? ""}`;
+  return `${opts.pipelineId}|${opts.orgId ?? ""}|${opts.projectId ?? ""}|${opts.branch ?? ""}|${opts.repoName ?? ""}|${opts.connectorRef ?? ""}|${opts.storeType ?? ""}`;
 }
 
 /** Evict expired entries. Called on cache writes to prevent unbounded growth. */
@@ -49,6 +49,9 @@ export interface ResolveOptions {
   orgId?: string;
   projectId?: string;
   branch?: string;
+  repoName?: string;
+  connectorRef?: string;
+  storeType?: string;
 }
 
 export interface ResolutionResult {
@@ -88,6 +91,9 @@ export async function fetchRuntimeInputTemplate(
   if (options.orgId) params.orgIdentifier = options.orgId;
   if (options.projectId) params.projectIdentifier = options.projectId;
   if (options.branch) params.branch = options.branch;
+  if (options.repoName) params.repoName = options.repoName;
+  if (options.connectorRef) params.connectorRef = options.connectorRef;
+  if (options.storeType) params.storeType = options.storeType;
 
   const raw = await client.request<unknown>({
     method: "POST",

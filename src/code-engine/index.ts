@@ -567,6 +567,7 @@ export async function preparePatchCandidate(params: {
     baseRevision: revision,
     baseInput: input,
   });
+  def.operations.update?.validateInput?.(updateInput);
 
   return {
     codeSpec,
