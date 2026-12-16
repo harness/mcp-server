@@ -382,6 +382,10 @@ function buildUpdateBodyAndLockInputs(params: {
     const val = carrySource?.[key] ?? asRecord(getResult)?.[key];
     if (val !== undefined) bodyObj[key] = val;
   }
+  for (const [key, allowed] of Object.entries(writeShape.carryFieldsWhen ?? {})) {
+    const val = carrySource?.[key] ?? asRecord(getResult)?.[key];
+    if (typeof val === "string" && allowed.includes(val)) bodyObj[key] = val;
+  }
   nextInput.body = bodyObj;
   return nextInput;
 }

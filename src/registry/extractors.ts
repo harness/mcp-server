@@ -3287,6 +3287,7 @@ export {
 } from "./extractors/scs.js";
 
 export {
+  actionItemExtract,
   addRootCauseTheoryExtract,
   alertGetExtract,
   deployGetExtract,
@@ -3297,6 +3298,7 @@ export {
   incidentGetExtract,
   infrastructureExtract,
   infrastructurePageExtract,
+  keyEventExtract,
   observabilityEvalExtract,
   observabilityEvalListExtract,
   projectAlert,
