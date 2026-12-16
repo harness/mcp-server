@@ -97,11 +97,11 @@ describe("fme_feature_flag_definition native-only operations", () => {
         feature_flag_name: "my_flag",
       }),
     ).rejects.toThrow(
-      "fme_feature_flag_definition.list: Harness-native (org_id/project_id) only — pass org_id+project_id instead of workspace_id.",
+      "fme_feature_flag_definition: Harness-native (org_id/project_id) only",
     );
   });
 
-  it("rejects mixed workspace and native list scope", async () => {
+  it("rejects a workspace_id mixed with native list scope", async () => {
     const client = makeClient();
 
     await expect(
@@ -111,7 +111,7 @@ describe("fme_feature_flag_definition native-only operations", () => {
         feature_flag_name: "my_flag",
       }),
     ).rejects.toThrow(
-      "fme_feature_flag_definition: pass either workspace_id (deprecated) OR org_id+project_id, not both.",
+      "fme_feature_flag_definition: Harness-native (org_id/project_id) only",
     );
   });
 
@@ -138,7 +138,7 @@ describe("fme_feature_flag_definition native-only operations", () => {
         environment_id: "env1",
       }),
     ).rejects.toThrow(
-      "fme_feature_flag_definition.delete: Harness-native (org_id/project_id) only — pass org_id+project_id instead of workspace_id.",
+      "fme_feature_flag_definition: Harness-native (org_id/project_id) only",
     );
   });
 
@@ -172,7 +172,7 @@ describe("fme_feature_flag_definition native-only operations", () => {
         environment_id: "env1",
       }),
     ).rejects.toThrow(
-      "fme_feature_flag_definition.kill: Harness-native (org_id/project_id) only — pass org_id+project_id instead of workspace_id.",
+      "fme_feature_flag_definition: Harness-native (org_id/project_id) only",
     );
   });
 

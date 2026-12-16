@@ -56,7 +56,7 @@ function firstRequest(mockRequest: ReturnType<typeof vi.fn>): RequestOptions {
 
 const nativeScope = { org_id: "o1", project_id: "p1" };
 const TT_ID = "bd3fc9a1-0d4b-12fe-984d-f345bcbbe430";
-const NATIVE_ONLY = /requires org_id and project_id/;
+const NATIVE_ONLY = /fme_traffic_type: Harness-native \(org_id\/project_id\) only/;
 
 function findOperation(operation: "create" | "delete") {
   return featureFlagsToolset.resources.find((r) => r.resourceType === "fme_traffic_type")?.operations[operation];

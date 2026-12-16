@@ -50,8 +50,10 @@ export type FmeDualModeResult =
 
 /**
  * Detects whether FME call uses deprecated `workspace_id` contract or
- * new Harness-native `org_id`+`project_id` contract. Shared by every
- * `fme_*` resource's `routeResolver` in `feature-flags.ts`.
+ * new Harness-native `org_id`+`project_id` contract. Used only by the few FME
+ * resources that still accept `workspace_id` (the deprecated rule-based/standard
+ * segment shims); every other `fme_*` resource is Harness-native only and uses
+ * `requireHarnessNativeSegmentScope`.
  */
 export function resolveFmeDualMode(input: Record<string, unknown>, resourceType: string): FmeDualModeResult {
   const workspaceId = input.workspace_id as string | undefined;
@@ -101,8 +103,9 @@ export function requireFmeIdentifier(input: Record<string, unknown>, field: stri
 }
 
 /**
- * Mode selector for FME operations that have no Harness-native implementation yet
- * and therefore cannot use `resolveFmeDualMode`. Returns true when the caller
+ * Mode selector for the remaining legacy FME operations (`fme_workspace`,
+ * `fme_identity`, `fme_segment_keys`, rule-based segment enable/disable) that
+ * cannot use `resolveFmeDualMode`. Returns true when the caller
  * selected the Harness-native contract (org_id+project_id), false for the legacy
  * contract. A partial pair is rejected: half a scope would otherwise leak a stray
  * orgIdentifier/projectIdentifier query param onto a legacy Split.io API call.
@@ -120,8 +123,9 @@ export function isFmeHarnessNativeSelected(input: Record<string, unknown>, resou
 }
 
 /**
- * Guards Harness-native-only operations that have no legacy Split.io fallback.
- * Rejects workspace_id (including mixed with org/project) so new ops cannot
+ * Guards Harness-native-only operations that have no legacy Split.io fallback
+ * (every fme_* resource except the legacy ones listed on `isFmeHarnessNativeSelected`).
+ * Rejects workspace_id (including mixed with org/project) so ops cannot
  * dual-route. Unlike `resolveFmeDualMode`, missing org_id/project_id must throw
  * rather than falling back to config.HARNESS_ORG/HARNESS_PROJECT, and the error
  * must not offer workspace_id as an alternative.

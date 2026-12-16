@@ -67,47 +67,47 @@ describe("templateV1BasePathFromScope", () => {
 
 describe("resolveFmeDualMode", () => {
   it("throws workspace_id mixed with org_id or project_id", () => {
-    expect(() => resolveFmeDualMode({ workspace_id: "ws1", org_id: "o1" }, "fme_feature_flag")).toThrow(
-      "fme_feature_flag: pass either workspace_id (deprecated) OR org_id+project_id, not both.",
+    expect(() => resolveFmeDualMode({ workspace_id: "ws1", org_id: "o1" }, "fme_standard_segment")).toThrow(
+      "fme_standard_segment: pass either workspace_id (deprecated) OR org_id+project_id, not both.",
     );
     expect(() =>
-      resolveFmeDualMode({ workspace_id: "ws1", project_id: "p1" }, "fme_feature_flag"),
-    ).toThrow("fme_feature_flag: pass either workspace_id (deprecated) OR org_id+project_id, not both.");
+      resolveFmeDualMode({ workspace_id: "ws1", project_id: "p1" }, "fme_standard_segment"),
+    ).toThrow("fme_standard_segment: pass either workspace_id (deprecated) OR org_id+project_id, not both.");
   });
 
   it("returns legacy mode and logs deprecation warning when workspace_id passed", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const result = resolveFmeDualMode({ workspace_id: "ws1" }, "fme_feature_flag");
+    const result = resolveFmeDualMode({ workspace_id: "ws1" }, "fme_standard_segment");
     expect(result).toEqual({ mode: "legacy", workspaceId: "ws1" });
     expect(spy).toHaveBeenCalledWith(
-      "[DEPRECATION] fme_feature_flag: workspace_id-based FME calls are deprecated — pass org_id+project_id instead.",
+      "[DEPRECATION] fme_standard_segment: workspace_id-based FME calls are deprecated \u2014 pass org_id+project_id instead.",
     );
     spy.mockRestore();
   });
 
   it("returns harness_native mode when org_id and project_id passed without workspace_id", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const result = resolveFmeDualMode({ org_id: "o1", project_id: "p1" }, "fme_feature_flag");
+    const result = resolveFmeDualMode({ org_id: "o1", project_id: "p1" }, "fme_standard_segment");
     expect(result).toEqual({ mode: "harness_native", orgId: "o1", projectId: "p1" });
     expect(spy).not.toHaveBeenCalled();
     spy.mockRestore();
   });
 
   it("throws when only project_id is passed", () => {
-    expect(() => resolveFmeDualMode({ project_id: "p1" }, "fme_feature_flag")).toThrow(
-      "fme_feature_flag: org_id and project_id are required (account is taken from config), or pass the deprecated workspace_id instead.",
+    expect(() => resolveFmeDualMode({ project_id: "p1" }, "fme_standard_segment")).toThrow(
+      "fme_standard_segment: org_id and project_id are required (account is taken from config), or pass the deprecated workspace_id instead.",
     );
   });
 
   it("throws when only org_id is passed", () => {
-    expect(() => resolveFmeDualMode({ org_id: "o1" }, "fme_feature_flag")).toThrow(
-      "fme_feature_flag: org_id and project_id are required (account is taken from config), or pass the deprecated workspace_id instead.",
+    expect(() => resolveFmeDualMode({ org_id: "o1" }, "fme_standard_segment")).toThrow(
+      "fme_standard_segment: org_id and project_id are required (account is taken from config), or pass the deprecated workspace_id instead.",
     );
   });
 
   it("throws when neither workspace_id nor org_id/project_id are passed", () => {
-    expect(() => resolveFmeDualMode({}, "fme_feature_flag")).toThrow(
-      "fme_feature_flag: org_id and project_id are required (account is taken from config), or pass the deprecated workspace_id instead.",
+    expect(() => resolveFmeDualMode({}, "fme_standard_segment")).toThrow(
+      "fme_standard_segment: org_id and project_id are required (account is taken from config), or pass the deprecated workspace_id instead.",
     );
   });
 });
@@ -138,13 +138,13 @@ describe("requireHarnessNativeSegmentScope", () => {
 
 describe("requireFmeIdentifier", () => {
   it("returns the stringified value when present", () => {
-    expect(requireFmeIdentifier({ feature_flag_name: "my_flag" }, "feature_flag_name", "fme_feature_flag")).toBe("my_flag");
-    expect(requireFmeIdentifier({ traffic_type_id: 42 }, "traffic_type_id", "fme_feature_flag")).toBe("42");
+    expect(requireFmeIdentifier({ feature_flag_name: "my_flag" }, "feature_flag_name", "fme_standard_segment")).toBe("my_flag");
+    expect(requireFmeIdentifier({ traffic_type_id: 42 }, "traffic_type_id", "fme_standard_segment")).toBe("42");
   });
 
   it.each([undefined, null, ""])("throws for %p", (value) => {
-    expect(() => requireFmeIdentifier({ feature_flag_name: value }, "feature_flag_name", "fme_feature_flag")).toThrow(
-      'fme_feature_flag: "feature_flag_name" is required.',
+    expect(() => requireFmeIdentifier({ feature_flag_name: value }, "feature_flag_name", "fme_standard_segment")).toThrow(
+      'fme_standard_segment: "feature_flag_name" is required.',
     );
   });
 
