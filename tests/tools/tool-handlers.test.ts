@@ -4877,6 +4877,9 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_repository.disable", "aicr_repository.enable", "aicr_review.request_review",
       "aicr_rule.create", "aicr_rule.delete", "aicr_rule.override", "aicr_rule.update",
       "aicr_setting.set",
+      "autostopping_load_balancer.delete", "autostopping_rule.create", "autostopping_rule.delete",
+      "autostopping_rule.disable_dry_run", "autostopping_rule.enable_dry_run", "autostopping_rule.update",
+      "autostopping_schedule.create", "autostopping_schedule.update",
       "chaos_loadtest.update",
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
@@ -4977,5 +4980,119 @@ describe("approval prompt notes (confirmNote)", () => {
       'Delete aicr_rule "5"?\nRule on the account: ' +
         "archives it (not erased), so reviews stop using it. Set status active to restore.",
     );
+  });
+});
+
+describe("AutoStopping through the public harness_* handlers", () => {
+  const LW = "/lw/api/accounts/test-account";
+  const RULE = { name: "web", kind: "instance", cloud_account_id: "conn1", idle_time_mins: 15, routing: { instance: {} } };
+  const LB = { name: "lb", cloud_account_id: "conn1", region: "us-east-1", vpc: "vpc-1", type: "aws", kind: "alb" };
+
+  async function setup(elicit: "accept" | "none", response: unknown = {}) {
+    const server = makeMcpServer(elicit);
+    const request = vi.fn().mockResolvedValue({ ts: 1, success: true, errors: null, response });
+    const client = makeClient(request);
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "ccm" }));
+    const config = makeConfig();
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    const { registerDeleteTool } = await import("../../src/tools/harness-delete.js");
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerGetTool(server, registry, client);
+    for (const register of [registerCreateTool, registerUpdateTool, registerDeleteTool, registerExecuteTool]) {
+      register(server, registry, client, config);
+    }
+    return { server, request };
+  }
+
+  const writes = (request: ReturnType<typeof vi.fn>) => request.mock.calls.filter(([o]) => o.method !== "GET");
+
+  it("harness_get maps resource_id to the rule id", async () => {
+    const { server, request } = await setup("accept", { service: { name: "web" }, deps: [] });
+    const result = await server.call("harness_get", { resource_type: "autostopping_rule", resource_id: "42" });
+    expect(result.isError).toBeUndefined();
+    expect(request.mock.calls[0]![0]).toMatchObject({ method: "GET", path: `${LW}/autostopping/v2/rules/42` });
+    expect(parseResult(result)).toMatchObject({ service: { name: "web" } });
+  });
+
+  it("harness_update of a load balancer sends the confirmed resource_id and refuses a different body.id", async () => {
+    const { server, request } = await setup("accept");
+    const ok = await server.call("harness_update", { resource_type: "autostopping_load_balancer", resource_id: "lb1", body: { ...LB, id: "lb1" } });
+    expect(ok.isError).toBeUndefined();
+    expect(writes(request)[0]![0]).toMatchObject({ method: "PUT", path: `${LW}/autostopping/loadbalancers`, body: { ...LB, id: "lb1" } });
+
+    const before = writes(request).length;
+    const bad = await server.call("harness_update", { resource_type: "autostopping_load_balancer", resource_id: "lb1", body: { ...LB, id: "lb2" } });
+    expect(bad.isError).toBe(true);
+    expect(parseResult(bad)).toMatchObject({ error: expect.stringContaining("does not match resource_id") });
+    expect(writes(request)).toHaveLength(before);
+  });
+
+  it("harness_update of a rule without opts.dry_run is refused before anything is sent", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_update", { resource_type: "autostopping_rule", resource_id: "42", body: { service: RULE } });
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("dry_run is required") });
+    expect(writes(request)).toHaveLength(0);
+  });
+
+  it("harness_update never forwards an access_token or a proxy api-key", async () => {
+    const { server, request } = await setup("accept");
+    await server.call("harness_update", {
+      resource_type: "autostopping_load_balancer", resource_id: "lb1",
+      body: { ...LB, access_token: "tok-secret", metadata: { a: 1, "api-key": "sat.secret" } },
+    });
+    expect(JSON.stringify(writes(request))).not.toMatch(/tok-secret|sat\.secret/);
+  });
+
+  it("the approval prompt says whether a rule is dry-run or LIVE, and a declined prompt sends nothing", async () => {
+    const { server, request } = await setup("none");
+    const live = await server.call("harness_create", { resource_type: "autostopping_rule", body: { service: { ...RULE, opts: { dry_run: false } } } });
+    expect(live).toMatchObject({ resultType: "input_required" });
+    expect(confirmationMessage(live)).toMatch(/LIVE rule "web".*STOP/);
+    const dry = await server.call("harness_create", { resource_type: "autostopping_rule", body: { service: RULE } });
+    expect(confirmationMessage(dry)).toMatch(/Dry-run rule "web"/);
+    const exec = await server.call("harness_execute", { resource_type: "autostopping_rule", action: "disable_dry_run", resource_id: "42" });
+    expect(confirmationMessage(exec)).toMatch(/LIVE/);
+    expect(writes(request)).toHaveLength(0);
+  });
+
+  it("harness_execute maps resource_id to rule_id and returns an object for list and null results", async () => {
+    const rows = [{ id: 1 }, { id: 2 }];
+    const list = await setup("accept", rows);
+    const items = await list.server.call("harness_execute", { resource_type: "autostopping_rule", action: "resources", resource_id: "42" });
+    expect(items.isError).toBeUndefined();
+    expect(list.request.mock.calls[0]![0]).toMatchObject({ method: "GET", path: `${LW}/autostopping/rules/42/resources` });
+    expect(items.structuredContent).toEqual({ items: rows, total: 2 });
+
+    const empty = await setup("accept", null);
+    const none = await empty.server.call("harness_execute", { resource_type: "autostopping_rule", action: "diagnostics", resource_id: "42" });
+    expect(none.isError).toBeUndefined();
+    expect(none.structuredContent).toEqual({ result: null });
+  });
+
+  it("harness_execute import never forwards an access_token", async () => {
+    const { server, request } = await setup("accept");
+    await server.call("harness_execute", {
+      resource_type: "autostopping_rule", action: "import",
+      body: { cloud_account_id: "aws1", region: "us-east-1", rule_ids: ["r1"], access_token: "tok-secret" },
+    });
+    expect(writes(request).length).toBeGreaterThan(0);
+    expect(JSON.stringify(writes(request))).not.toContain("tok-secret");
+  });
+
+  it("harness_delete of a load balancer sends the resource_id as ids", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_delete", { resource_type: "autostopping_load_balancer", resource_id: "lb1" });
+    expect(result.isError).toBeUndefined();
+    expect(writes(request)[0]![0]).toMatchObject({ method: "DELETE", path: `${LW}/autostopping/loadbalancers`, body: { ids: ["lb1"] } });
+  });
+
+  it("harness_create is not offered for load balancers", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_create", { resource_type: "autostopping_load_balancer", body: LB });
+    expect(result.isError).toBe(true);
+    expect(writes(request)).toHaveLength(0);
   });
 });
