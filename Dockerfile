@@ -45,7 +45,7 @@ WORKDIR /app
 
 # The GHA build cache replays this layer until a referenced ARG changes, so a
 # Debian security update never lands. Bump the date when a new apt CVE appears.
-ARG DEBIAN_SECURITY_REFRESH=2026-12-09
+ARG DEBIAN_SECURITY_REFRESH=2026-12-16
 RUN echo "debian-security-refresh=${DEBIAN_SECURITY_REFRESH}" \
   && apt-get update \
   && apt-get upgrade -y --no-install-recommends \
