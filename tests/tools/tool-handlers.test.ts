@@ -2922,6 +2922,146 @@ pipeline:
     },
   );
 
+  describe("selected pipeline stages", () => {
+    const yamlPipeline = `pipeline:
+  identifier: stages_pipe
+  stages:
+    - parallel:
+        - stage:
+            identifier: Build
+        - stage:
+            identifier: Deploy
+`;
+    const selectedRun = {
+      resource_type: "pipeline",
+      action: "run",
+      resource_id: "stages_pipe",
+      org_id: "example_org",
+      project_id: "example_project",
+      params: { stage_identifiers: ["Build"] },
+    };
+
+    it("validates the pipeline definition and returns an execution ID without waiting", async () => {
+      mockRequest
+        .mockResolvedValueOnce({ data: { yamlPipeline } })
+        .mockResolvedValueOnce({ data: { planExecution: { uuid: "selected-exec" } } });
+
+      const result = await server.call("harness_execute", selectedRun);
+
+      expect(result.isError).toBeUndefined();
+      expect(parseResult(result)).toMatchObject({ execution_id: "selected-exec", stage_identifiers: ["Build"] });
+      expect(mockRequest).toHaveBeenCalledTimes(2);
+      expect(mockRequest.mock.calls[0]![0]).toMatchObject({
+        method: "GET",
+        path: "/pipeline/api/pipelines/stages_pipe",
+        params: { orgIdentifier: "example_org", projectIdentifier: "example_project" },
+      });
+      expect(mockRequest.mock.calls[1]![0]).toMatchObject({
+        method: "POST",
+        path: "/pipeline/api/pipeline/execute/stages_pipe/stages",
+        headers: { "Content-Type": "application/json" },
+        params: { orgIdentifier: "example_org", projectIdentifier: "example_project" },
+      });
+      expect(mockRequest.mock.calls[1]![0].body).toEqual({ stageIdentifiers: ["Build"], runtimeInputYaml: "" });
+    });
+
+    it("rejects unknown stage identifiers before posting an execution", async () => {
+      mockRequest.mockResolvedValueOnce({ data: { yamlPipeline } });
+
+      const result = await server.call("harness_execute", {
+        ...selectedRun, params: { stage_identifiers: ["Build", "Missing"] },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(parseResult(result)).toMatchObject({ error: 'Unknown stage identifiers for pipeline "stages_pipe": Missing.' });
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects empty stage selection before making a request", async () => {
+      const result = await server.call("harness_execute", {
+        ...selectedRun, params: { stage_identifiers: [] },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0]?.text).toContain("non-empty array");
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("inlines input sets and resolves overrides against only the selected stages, then waits", async () => {
+      const inputSetYaml = `inputSet:
+  pipeline:
+    identifier: stages_pipe
+    variables:
+      - name: shared
+        value: from_set
+      - name: version
+        value: from_set
+`;
+      const inputSetTemplateYaml = `pipeline:
+  identifier: stages_pipe
+  variables:
+    - name: version
+      value: <+input>
+  stages:
+    - parallel:
+        - stage:
+            identifier: Build
+            spec:
+              buildTarget: <+input>
+        - stage:
+            identifier: Deploy
+            spec:
+              deployTarget: <+input>
+`;
+      mockRequest
+        .mockResolvedValueOnce({ data: { inputSetYaml } })
+        .mockResolvedValueOnce({ data: { inputSetTemplateYaml } })
+        .mockResolvedValueOnce({ data: { yamlPipeline } })
+        .mockResolvedValueOnce({ data: { planExecution: { uuid: "selected-wait" } } })
+        .mockResolvedValueOnce({
+          data: { pipelineExecutionSummary: { planExecutionId: "selected-wait", status: "Success" } },
+        });
+
+      const result = await server.call("harness_execute", {
+        ...selectedRun,
+        params: { ...selectedRun.params, pipeline_branch: "feature/build", repo_name: "repo", store_type: "REMOTE", connector_ref: "git" },
+        input_set_ids: ["saved_set"],
+        inputs: { version: "inline", buildTarget: "app" },
+        wait: true,
+        wait_timeout_seconds: 10,
+      });
+
+      expect(result.isError).toBeUndefined();
+      expect(parseResult(result)).toMatchObject({
+        execution_id: "selected-wait",
+        stage_identifiers: ["Build"],
+        execution_status: "Success",
+        execution_terminal: true,
+      });
+      expect(mockRequest).toHaveBeenCalledTimes(5);
+      for (const [call] of mockRequest.mock.calls.slice(0, 4)) {
+        expect(call.params).toMatchObject({
+          branch: "feature/build", repoName: "repo", storeType: "REMOTE", connectorRef: "git",
+        });
+      }
+      const run = mockRequest.mock.calls[3]![0];
+      expect(run.path).toBe("/pipeline/api/pipeline/execute/stages_pipe/stages");
+      expect(run.params).not.toHaveProperty("inputSetIdentifiers");
+      expect(run.body).toEqual({ stageIdentifiers: ["Build"], runtimeInputYaml: expect.any(String) });
+      expect(YAML.parse(run.body.runtimeInputYaml)).toMatchObject({
+        pipeline: {
+          variables: [
+            { name: "shared", value: "from_set" },
+            { name: "version", value: "inline" },
+          ],
+          stages: [{ parallel: [{ stage: { identifier: "Build", spec: { buildTarget: "app" } } }] }],
+        },
+      });
+      expect(run.body.runtimeInputYaml).not.toContain("Deploy");
+      expect(mockRequest.mock.calls[4]![0].path).toBe("/pipeline/api/pipelines/execution/v2/selected-wait");
+    });
+  });
+
   it("materializes input_set_ids by GETting each input set then POSTing merged pipeline YAML", async () => {
     const inputSetYaml = `inputSet:\n  pipeline:\n    identifier: mat_pipe\n    variables:\n      - name: x\n        type: String\n        value: "1"\n`;
     mockRequest
@@ -4069,6 +4209,22 @@ pipeline:
       expect(req.body).toEqual({ yaml: "pipeline:\n  identifier: dynamic\n" });
     });
 
+    it("rejects stage selection before invoking the dynamic execution endpoint", async () => {
+      const result = await server.call("harness_execute", {
+        resource_type: "pipeline_dynamic_execution",
+        action: "run",
+        resource_id: "p1",
+        body: { yaml: "pipeline: {}\n" },
+        params: { stage_identifiers: ["Build"] },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(parseResult(result)).toMatchObject({
+        error: "params.stage_identifiers is supported only for resource_type='pipeline' with action='run'.",
+      });
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
     it("end-to-end: passes module_type / notes / notify_only_user via params", async () => {
       mockRequest.mockResolvedValueOnce({
         execution_details: { execution_id: "exec-tool-2", status: "RUNNING" },
@@ -4983,6 +5139,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "package.rebuild_index",
       "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
       "package_version.copy", "package_version.terraform_rollback",
+      "pipeline.run",
       "registry.rebuild_index", "registry.rebuild_metadata",
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
