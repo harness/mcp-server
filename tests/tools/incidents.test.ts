@@ -87,6 +87,23 @@ describe("incident resource definition", () => {
     expect(description).toContain("status and confidence left unchanged");
   });
 
+  it.each(["create", "update"] as const)("advertises cosmosSessionId through harness_describe on %s", async (op) => {
+    const describeServer = makeMcpServer();
+    const { registerDescribeTool } = await import("../../src/tools/harness-describe.js");
+    registerDescribeTool(describeServer, new Registry(makeConfig()));
+
+    const result = await describeServer.call("harness_describe", { resource_type: "incident" });
+
+    expect(result.isError).toBeUndefined();
+    const data = parseResult(result) as {
+      operations: Array<{ operation: string; bodySchema?: { fields: Array<{ name: string; description?: string }> } }>;
+    };
+    const field = data.operations.find((o) => o.operation === op)?.bodySchema?.fields.find((f) => f.name === "cosmosSessionId");
+    expect(field).toBeDefined();
+    // Update takes an AI SRE-offered incident; create declares one. The wording must not be swapped.
+    expect(field?.description).toContain(op === "update" ? "offered your session" : "declares the incident");
+  });
+
   it.each(["create", "update"] as const)("names the severity option ids in the %s body schema", (op) => {
     const registry = new Registry(makeConfig());
     const def = registry.getResource("incident");
