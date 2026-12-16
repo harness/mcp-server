@@ -233,11 +233,11 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
   it.each(["auto", "off"] as const)("retrieves complete FME experiment evidence with skills=%s", async (mode) => {
     const calculatedAt = "2026-01-01T12:00:00Z";
     const metric = { metricId: { id: "m1" }, category: "KEY", comparison: "on", metricResultState: "SUCCESS", pvalue: 0.01 };
+    const summary = { calculatedAt, sampleCounts: [{ treatment: "on", srmState: "BALANCED", count: 900 }] };
     const fixtures = {
-      "/experiments/e1": { keyMetrics: ["m1"], comparisonTreatments: ["on"] },
+      "/experiments/e1": { keyMetrics: ["m1"], comparisonTreatments: ["on"], summary },
       "/experiments/e1/settings": { source: "ORGANIZATION_DEFAULT", reviewPeriod: 14 },
       "/experiments/e1/metric-results": { data: [metric], calculatedAt },
-      "/experiments/e1/summary": { calculatedAt, sampleCounts: [{ treatment: "on", srmState: "BALANCED", count: 900 }] },
     };
     const backend = vi.fn(async (url: string, init: RequestInit) => {
       const { pathname, searchParams } = new URL(url);
@@ -264,7 +264,7 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     expect(await call(3, "harness_list", { resource_type: "fme_experiment_result", filters: { experiment_id: "e1" } }))
       .toMatchObject({ calculatedAt, items: [metric], total: 1 });
     expect(await call(4, "harness_execute", { resource_type: "fme_experiment_result", action: "summary", params: { experiment_id: "e1" } }))
-      .toMatchObject(fixtures["/experiments/e1/summary"]);
+      .toEqual(summary);
     expect(backend).toHaveBeenCalledTimes(4);
   });
 
