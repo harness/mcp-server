@@ -4978,6 +4978,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
       "fme_segment_definition.add_keys",
+      "incident.remove_action_item", "incident.remove_key_event", "incident.remove_root_cause_theory",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
       "package.rebuild_index",
       "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
