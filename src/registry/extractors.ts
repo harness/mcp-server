@@ -170,6 +170,17 @@ export const lwResponseExtract = (raw: unknown): unknown => {
   return raw;
 };
 
+/**
+ * Lightwing envelope for `harness_execute` actions: MCP structured content must be an object,
+ * so a bare array becomes `{ items, total }` and a missing or scalar payload becomes `{ result }`.
+ */
+export const lwActionExtract = (raw: unknown): Record<string, unknown> => {
+  const inner = lwResponseExtract(raw);
+  if (Array.isArray(inner)) return { items: inner, total: inner.length };
+  if (isRecord(inner)) return inner;
+  return { result: inner ?? null };
+};
+
 /** Lightwing paginated list inside LWResponse or at root (`items`, `total`). */
 export const lwPaginatedExtract = (raw: unknown): { items: unknown[]; total: number } => {
   const inner = lwResponseExtract(raw);
@@ -1756,6 +1767,7 @@ export const chaosLoadTestExtract = (raw: unknown): unknown => {
     infraIdentifier: t.infraIdentifier,
     infraType: t.infraType,
     targetType: t.targetType,
+    managedInfra: Boolean(t.managedInfra),
     toolType: t.toolType,
     scriptSource: t.scriptSource,
     importType: t.importType,

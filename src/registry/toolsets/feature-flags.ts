@@ -258,6 +258,14 @@ const fmeSegmentDefinitionDeleteSchema: BodySchema = {
   ],
 };
 
+const fmeEnvironmentDeleteSchema: BodySchema = {
+  description: "Optional comment and/or title recorded with the delete, passed as params.body.",
+  fields: [
+    { name: "comment", type: "string", required: false, description: "Optional comment explaining the change" },
+    { name: "title", type: "string", required: false, description: "Optional short title for the change" },
+  ],
+};
+
 const fmeEnvironmentCreateSchema: BodySchema = {
   description:
     "Create an FME environment (Harness-native org_id+project_id only). name is required (max 15 characters). isProduction is optional (default false). production is accepted as an alias for isProduction.",
@@ -444,6 +452,11 @@ const fmeSegmentUpdateSchema: BodySchema = {
   ],
 };
 
+const segmentKeyParams = [
+  { name: "segment_name", required: true, description: "Name of the STANDARD segment" },
+  { name: "environment_id", required: true, description: "Environment containing the definition" },
+];
+
 const fmeSegmentDefinitionKeysAddSchema: BodySchema = {
   description: "Add or replace membership keys on a segment definition. Body.keys is required (empty allowed only with replace=true). Optional comment/title.",
   fields: [
@@ -471,25 +484,26 @@ function pickTitleComment(body: unknown): Record<string, unknown> {
   };
 }
 
-function fmeSegmentDefinitionKeysBody(input: Record<string, unknown>, opts: { requireNonEmpty: boolean }): Record<string, unknown> {
-  const body = input.body as Record<string, unknown> | undefined;
-  const keys = body?.keys;
-  const replace = input.replace === true || input.replace === "true";
-  if (!Array.isArray(keys) || (opts.requireNonEmpty && keys.length === 0)) {
-    throw new Error(
-      opts.requireNonEmpty
-        ? "fme_segment_definition.remove_keys requires body.keys with at least one key."
-        : "fme_segment_definition.add_keys requires body.keys (array; empty only when replace=true).",
-    );
+function validateSegmentKeys(input: Readonly<Record<string, unknown>>, action: "add_keys" | "remove_keys"): void {
+  const { replace } = input;
+  if (action === "add_keys" && replace !== undefined && typeof replace !== "boolean" && replace !== "true" && replace !== "false") {
+    throw new Error("fme_segment_definition.add_keys: params.replace must be true or false.");
   }
-  if (!opts.requireNonEmpty && keys.length === 0 && !replace) {
-    throw new Error("fme_segment_definition.add_keys requires body.keys (array; empty only when replace=true).");
+  const keys = (input.body as Record<string, unknown> | undefined)?.keys;
+  const canClear = action === "add_keys" && (replace === true || replace === "true");
+  if (!Array.isArray(keys) || (!canClear && keys.length === 0)) {
+    throw new Error(action === "remove_keys"
+      ? "fme_segment_definition.remove_keys requires body.keys with at least one key."
+      : "fme_segment_definition.add_keys requires body.keys (array; empty only when replace=true).");
   }
-  return {
-    keys,
-    ...(body?.comment !== undefined ? { comment: body.comment } : {}),
-    ...(body?.title !== undefined ? { title: body.title } : {}),
-  };
+  if (keys.length > 10_000 || keys.some((key) => typeof key !== "string")) {
+    throw new Error(`fme_segment_definition.${action}: body.keys must contain at most 10000 strings.`);
+  }
+}
+
+function fmeSegmentDefinitionKeysBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body as Record<string, unknown>;
+  return { keys: body.keys, ...pickTitleComment(body) };
 }
 
 const fmeSegmentDefinitionCreateSchema: BodySchema = {
@@ -824,7 +838,12 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           routeResolver: (input) => resolveNativeOnlyEnvironmentRoute(input, "delete"),
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          bodyBuilder: (input) => {
+            const picked = pickTitleComment(input.body);
+            return Object.keys(picked).length > 0 ? picked : undefined;
+          },
           responseExtractor: passthrough,
+          bodySchema: fmeEnvironmentDeleteSchema,
           description:
             "Delete (archive) an environment by environment_id (Harness-native only). Returns 400 hasDependents while SDK API keys, flags, or segments still target it. Create via EnvironmentStarterKit always provisions client/server API keys, so a brand-new environment cannot be deleted until those keys are removed.",
         },
@@ -2116,6 +2135,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
             return { path: `/fme/api/v4/segment-definitions/${segmentName}/keys` };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
+          paramsSchema: { fields: segmentKeyParams },
           queryParams: { environment_id: "environment_id", offset: "offset", limit: "limit" },
           responseExtractor: passthrough,
           actionDescription:
@@ -2130,14 +2150,24 @@ export const featureFlagsToolset: ToolsetDefinition = {
             requireFmeIdentifier(input, "environment_id", "fme_segment_definition");
             return { path: `/fme/api/v4/segment-definitions/${segmentName}/keys` };
           },
-          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry", destructiveWhen: "replace" },
+          validateInput: (input) => validateSegmentKeys(input, "add_keys"),
+          confirmNote: (input) => input.replace === true || input.replace === "true"
+            ? "Replace the entire segment membership. Any key not in the new set will be removed."
+            : undefined,
           skipScopeBodyInjection: true,
+          paramsSchema: {
+            fields: [
+              ...segmentKeyParams,
+              { name: "replace", required: false, description: "Boolean. True replaces all membership; false (default) appends." },
+            ],
+          },
           queryParams: { environment_id: "environment_id", replace: "replace" },
-          bodyBuilder: (input) => fmeSegmentDefinitionKeysBody(input, { requireNonEmpty: false }),
+          bodyBuilder: fmeSegmentDefinitionKeysBody,
           responseExtractor: passthrough,
           bodySchema: fmeSegmentDefinitionKeysAddSchema,
           actionDescription:
-            "Add membership keys to a segment definition. Requires org_id, project_id, segment_name, environment_id, and body.keys. Pass replace=true to replace the full key set (empty keys allowed only then). Optional body comment/title.",
+            "Add membership keys to a segment definition. Requires org_id, project_id, segment_name, environment_id, and body.keys. Pass replace=true for destructive full replacement (empty keys clear all members). Optional body comment/title.",
         },
         remove_keys: {
           method: "POST",
@@ -2151,7 +2181,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           skipScopeBodyInjection: true,
           queryParams: { environment_id: "environment_id" },
-          bodyBuilder: (input) => fmeSegmentDefinitionKeysBody(input, { requireNonEmpty: true }),
+          paramsSchema: { fields: segmentKeyParams },
+          validateInput: (input) => validateSegmentKeys(input, "remove_keys"),
+          bodyBuilder: fmeSegmentDefinitionKeysBody,
           responseExtractor: passthrough,
           bodySchema: fmeSegmentDefinitionKeysRemoveSchema,
           actionDescription:
@@ -2630,6 +2662,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
         summary: {
           method: "GET",
           path: "",
+          paramsSchema: { fields: [{ name: "experiment_id", required: true, description: "Experiment ID" }] },
           routeResolver: (input) => {
             requireHarnessNativeSegmentScope(input, "fme_experiment_result");
             const id = encodePathSegment(requireFmeIdentifier(input, "experiment_id", "fme_experiment_result"));

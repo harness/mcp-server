@@ -14,6 +14,7 @@ import { orgIdField, projectIdField, resourceScopeField, resourceTypeSchema } fr
 import { fieldCopy } from "./field-copy.js";
 import { createOutputSchema, compactOutputSchema } from "./output-schemas.js";
 import { canonicalizeResourceTypes } from "../utils/canonical-resource-type.js";
+import { resolveOperationRisk } from "../registry/types.js";
 
 export function registerCreateTool(server: McpServer, registry: Registry, client: HarnessClient, config: Config): void {
   const creatableTypes = registry.getTypesForOperation("create");
@@ -64,7 +65,6 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
           return errorResult(`Resource "${args.resource_type}" does not support "create". Supported: ${Object.keys(def.operations).join(", ")}`);
         }
 
-        const risk = def.operations.create!.operationPolicy.risk;
         // Fail fast on HARNESS_READ_ONLY before elicitation. The registry
         // re-checks at dispatch time and is the source of truth, but we
         // mirror the gate here so users aren't asked to approve a write
@@ -82,6 +82,8 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
           );
           return errorResult(reason);
         }
+        def.operations.create.validateInput?.(input);
+        const risk = resolveOperationRisk(def.operations.create.operationPolicy, input);
         const bodyPreview = formatBodyPreview(args.body);
         const elicit = await confirmViaElicitation({
           server,

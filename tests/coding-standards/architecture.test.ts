@@ -53,6 +53,7 @@ const ALLOWED_HARNESS_HANDLER_FILES = new Set([
 
 /** Toolset helper modules — not required to export a ToolsetDefinition. */
 const TOOLSET_HELPER_FILES = new Set([
+  "src/registry/toolsets/ccm-autostopping.ts",
   "src/registry/toolsets/ccm-cost-category.ts",
   "src/registry/toolsets/ccm-governance.ts",
   "src/registry/toolsets/chaos-descriptions.ts",

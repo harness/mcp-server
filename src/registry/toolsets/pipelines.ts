@@ -3,6 +3,7 @@ import type { ToolsetDefinition, BodySchema, ParamsSchema, PreflightContext } fr
 import { ngExtract, pipelineGetExtract, pageExtract, passthrough, v1ListExtract, runtimeInputExtract, runtimeInputV1Extract, runtimeInputTemplatePreflight, pipelineResolvedYamlExtract, executionInputsExtract, dynamicExecutionExtract, triggerListExtract } from "../extractors.js";
 import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
+import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import YAML from "yaml";
 
@@ -74,7 +75,7 @@ function normalizeTriggerBody(
 // ---------------------------------------------------------------------------
 
 const pipelineV1CreateSchema: BodySchema = {
-  description: "V1 pipeline definition. Pass pipeline_yaml (YAML string of the v1 pipeline definition), identifier, and name. The version field defaults to '1'. Alternatively, pass a raw YAML string as body — identifier (from pipeline.identifier or v1 pipeline.id) and name will be extracted from the YAML. You can also pass {pipeline: {...}} as a JSON object which will be serialized to YAML automatically. For remote/Git-backed pipelines, pass Git Experience fields via params (store_type, repo_name, branch, file_path, connector_ref) or body.git_details — they are sent in the JSON body, not as query params.",
+  description: "V1 pipeline definition. Pass pipeline_yaml (YAML string of the v1 pipeline definition), identifier, and name. The version field defaults to '1'. Alternatively, pass a raw YAML string as body — identifier (from pipeline.id) and name will be extracted from the YAML. You can also pass {pipeline: {...}} as a JSON object which will be serialized to YAML automatically. For remote/Git-backed pipelines, pass Git Experience fields via params (store_type, repo_name, branch, file_path, connector_ref) or body.git_details — they are sent in the JSON body, not as query params.",
   fields: [
     { name: "pipeline_yaml", type: "string", required: true, description: "Pipeline YAML string (the v1 pipeline definition including 'pipeline:' root key)" },
     { name: "identifier", type: "string", required: true, description: "Unique pipeline identifier" },
@@ -598,6 +599,7 @@ export const pipelinesToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "/pipeline/api/pipelines/v2",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline", body),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           headers: { "Content-Type": "application/yaml" },
           queryParams: {
@@ -630,6 +632,7 @@ export const pipelinesToolset: ToolsetDefinition = {
         update: {
           method: "PUT",
           path: "/pipeline/api/pipelines/v2/{pipelineIdentifier}",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline", body),
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           pathParams: { pipeline_id: "pipelineIdentifier" },
           preflight: pipelineGitUpdatePreflight,
@@ -876,17 +879,19 @@ export const pipelinesToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "/v1/orgs/{org}/projects/{project}/pipelines",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline_v1", body),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { org_id: "org", project_id: "project" },
           bodyBuilder: buildV1PipelineBody,
           responseExtractor: passthrough,
           paramsSchema: PIPELINE_V1_CREATE_PARAMS,
-          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from pipeline.identifier or v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
+          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
           bodySchema: pipelineV1CreateSchema,
         },
         update: {
           method: "PUT",
           path: "/v1/orgs/{org}/projects/{project}/pipelines/{pipeline}",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline_v1", body),
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           pathParams: { org_id: "org", project_id: "project", pipeline_id: "pipeline" },
           preflight: pipelineV1GitUpdatePreflight,

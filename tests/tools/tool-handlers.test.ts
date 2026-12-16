@@ -1312,6 +1312,116 @@ describe("iacm_provider create/update via MCP tools", () => {
     expect(callArgs.body).toEqual({ description: "AWS provider" });
   });
 
+  it("harness_create creates a managed_infra chaos_loadtest through the real MCP tool-entry path", async () => {
+    const created = { identity: "k6managed", name: "k6-managed", managedInfra: true, targetType: "kubernetes" };
+    const cfg = makeConfig({ HARNESS_TOOLSETS: "chaos" });
+    const registry = new Registry(cfg);
+    const mockRequest = vi.fn().mockResolvedValue(created);
+    const client = makeClient(mockRequest);
+    const server = makeMcpServer("accept");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    registerCreateTool(server, registry, client, cfg);
+
+    const result = await server.call("harness_create", {
+      resource_type: "chaos_loadtest",
+      body: {
+        name: "k6-managed",
+        tool_type: "K6",
+        managed_infra: true,
+        target_url: "https://api.example.com",
+        script: "export default function () {}",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(parseResult(result)).toMatchObject({ identity: "k6managed", managedInfra: true });
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: Record<string, unknown> };
+    expect(callArgs.method).toBe("POST");
+    expect(callArgs.path).toBe("/loadTest/manager/api/v1/load-tests");
+    expect(callArgs.body.managedInfra).toBe(true);
+    expect(callArgs.body.targetType).toBe("kubernetes");
+    expect(callArgs.body.environmentIdentifier).toBeUndefined();
+    expect(callArgs.body.infraIdentifier).toBeUndefined();
+  });
+
+  it("harness_list retains managedInfra on chaos_loadtest default compact responses and harness_update names cleared infra in the approval prompt", async () => {
+    const cfg = makeConfig({ HARNESS_TOOLSETS: "chaos" });
+    const registry = new Registry(cfg);
+    const mockRequest = vi.fn().mockImplementation(async (opts: { method: string; path: string }) => {
+      if (opts.method === "GET" && opts.path === "/loadTest/manager/api/v1/load-tests") {
+        return {
+          items: [
+            {
+              identity: "lt-1",
+              name: "Managed K6",
+              toolType: "K6",
+              targetType: "kubernetes",
+              managedInfra: true,
+              yaml: "a2luZDogTG9hZFRlc3Q=",
+              toolConfig: { k6: { mode: "script" } },
+            },
+          ],
+          pagination: { totalItems: 1 },
+        };
+      }
+      if (opts.method === "GET" && opts.path === "/loadTest/manager/api/v1/load-tests/lt-owned") {
+        return {
+          identity: "lt-owned",
+          name: "Owned Locust",
+          toolType: "Locust",
+          targetType: "machine-chaos-linux",
+          managedInfra: false,
+          environmentIdentifier: "env91x",
+          infraIdentifier: "infra91x",
+          serviceReferences: ["svc-checkout"],
+        };
+      }
+      return {};
+    });
+    const client = makeClient(mockRequest);
+
+    const listServer = makeMcpServer("accept");
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(listServer, registry, client);
+    const listOut = parseResult(await listServer.call("harness_list", {
+      resource_type: "chaos_loadtest",
+      org_id: "o",
+      project_id: "p",
+    })) as { items: Array<Record<string, unknown>> };
+    expect(listOut.items[0]!.managedInfra).toBe(true);
+    expect(listOut.items[0]!.yaml).toBeUndefined();
+    expect(listOut.items[0]!.toolConfig).toBeUndefined();
+
+    const promptServer = makeMcpServer("none");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    registerUpdateTool(promptServer, registry, client, cfg);
+    const prompt = await promptServer.call("harness_update", {
+      resource_type: "chaos_loadtest",
+      resource_id: "lt-owned",
+      org_id: "o",
+      project_id: "p",
+      body: { managed_infra: true },
+    });
+    const msg = confirmationMessage(prompt);
+    expect(msg).toContain("Switches to Harness-managed Kubernetes infrastructure");
+    expect(msg).toContain("environment_id=env91x");
+    expect(msg).toContain("infra_id=infra91x");
+    expect(msg).toContain("service_references=[svc-checkout]");
+    expect(msg).toContain("target_type=machine-chaos-linux -> kubernetes");
+
+    // Non-managed updates keep the byte-for-byte standard prompt with zero prefetch GETs.
+    mockRequest.mockClear();
+    const normalPrompt = await promptServer.call("harness_update", {
+      resource_type: "chaos_loadtest",
+      resource_id: "lt-owned",
+      org_id: "o",
+      project_id: "p",
+      body: { description: "new desc" },
+    });
+    expect(confirmationMessage(normalPrompt)).toBe('Update chaos_loadtest "lt-owned"?\n\n{\n  "description": "new desc"\n}');
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
   it("harness_update creates a provider version when params.version is omitted", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "iacm" }));
     const mockRequest = vi.fn().mockResolvedValue({ status: "SUCCESS", message: "No content" });
@@ -2014,6 +2124,72 @@ describe("harness_delete", () => {
       method: "DELETE",
       path: "/code/api/v1/repos/r/branches/feature/foo",
     }));
+  });
+});
+
+describe("harness_execute — segment membership risk", () => {
+  const args = {
+    resource_type: "fme_segment_definition", action: "add_keys", org_id: "o", project_id: "p",
+    params: { segment_name: "beta", environment_id: "env" }, body: { keys: ["new-member"] },
+  };
+
+  async function setup(readOnly = false) {
+    const config = makeConfig({ HARNESS_TOOLSETS: "feature-flags", HARNESS_AUTO_APPROVE_RISK: "high_write", HARNESS_READ_ONLY: readOnly });
+    const emit = vi.fn();
+    const registry = new Registry(config, { auditManager: { emit } as never });
+    const request = vi.fn().mockResolvedValue({});
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    const server = makeMcpServer("none");
+    registerExecuteTool(server, registry, makeClient(request), config);
+    return { server, request, emit };
+  }
+
+  it.each([true, "true"])("requires destructive approval for replace=%j, including an empty set", async (replace) => {
+    const { server, request, emit } = await setup();
+    const call = { ...args, params: { ...args.params, replace }, body: { keys: [] } };
+    expect(confirmationMessage(await server.call("harness_execute", call))).toContain("Replace the entire segment membership");
+    expect(request).not.toHaveBeenCalled();
+    await server.call("harness_execute", call, toolHandlerContext(undefined, ACCEPTED_CONFIRMATION));
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ params: expect.objectContaining({ replace }), body: { keys: [] } }));
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "destructive", outcome: "success" }));
+  });
+
+  it.each([false, "false", undefined])("preserves the append policy for replace=%j", async (replace) => {
+    const { server, request, emit } = await setup();
+    await server.call("harness_execute", { ...args, params: { ...args.params, replace } });
+    expect(request).toHaveBeenCalledOnce();
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "medium_write", outcome: "success" }));
+  });
+
+  it.each([
+    ["add_keys", true, ["first", "second"]],
+    ["add_keys", true, Array.from({ length: 10_000 }, (_, i) => String(i))],
+  ] as const)("requests destructive confirmation for %s with nonempty replacement %#", async (action, replace, keys) => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, action, params: { ...args.params, replace }, body: { keys } });
+    expect(confirmationMessage(result)).toContain("Replace the entire segment membership");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["add_keys", false, []], ["remove_keys", true, []], ["add_keys", true, [1]],
+    ["add_keys", true, Array(10_001).fill("key")], ["remove_keys", false, Array(10_001).fill("key")],
+  ])("rejects invalid %s keys before prompting or writing %#", async (action, replace, keys) => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, action, params: { ...args.params, replace }, body: { keys } });
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("body.keys") });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous replace values and audits read-only blocks at effective risk", async () => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, params: { ...args.params, replace: "yes" } });
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("params.replace") });
+    expect(request).not.toHaveBeenCalled();
+    const ro = await setup(true);
+    await ro.server.call("harness_execute", { ...args, params: { ...args.params, replace: true } });
+    expect(ro.request).not.toHaveBeenCalled();
+    expect(ro.emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "destructive", outcome: "blocked" }));
   });
 });
 
@@ -3406,6 +3582,9 @@ pipeline:
     expect(templateCall.method).toBe("POST");
     expect(templateCall.path).toBe("/pipeline/api/inputSets/template");
     expect(templateCall.params?.branch).toBe("feature/x");
+    expect(templateCall.params?.repoName).toBe("my-repo");
+    expect(templateCall.params?.connectorRef).toBe("gh_conn");
+    expect(templateCall.params?.storeType).toBe("REMOTE");
 
     const runCall = mockRequest.mock.calls[2]![0] as {
       method?: string;
@@ -3420,6 +3599,47 @@ pipeline:
     expect(runCall.params?.branch).toBe("feature/x");
     expect(runCall.params).not.toHaveProperty("pipelineBranchName");
     expect(runCall.params?.inputSetIdentifiers).toBeUndefined();
+  });
+
+  it("forwards remote Git context during flat-input runtime template resolution without input_set_ids", async () => {
+    const templateWithRequired = `pipeline:
+  identifier: "remote_flat_pipe"
+  variables:
+    - name: "environment"
+      type: "String"
+      value: "<+input>"
+`;
+    mockRequest
+      .mockResolvedValueOnce({ status: "SUCCESS", data: { inputSetTemplateYaml: templateWithRequired } })
+      .mockResolvedValueOnce({ data: { planExecutionId: "exec-remote-flat" } });
+
+    const result = await server.call("harness_execute", {
+      resource_type: "pipeline",
+      action: "run",
+      resource_id: "remote_flat_pipe",
+      inputs: { environment: "staging" },
+      params: {
+        store_type: "REMOTE",
+        connector_ref: "gh_conn",
+        repo_name: "my-repo",
+        pipeline_branch: "feature/x",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(mockRequest).toHaveBeenCalledTimes(2);
+
+    const templateCall = mockRequest.mock.calls[0]![0] as {
+      method?: string;
+      path?: string;
+      params?: Record<string, string | undefined>;
+    };
+    expect(templateCall.method).toBe("POST");
+    expect(templateCall.path).toBe("/pipeline/api/inputSets/template");
+    expect(templateCall.params?.branch).toBe("feature/x");
+    expect(templateCall.params?.repoName).toBe("my-repo");
+    expect(templateCall.params?.connectorRef).toBe("gh_conn");
+    expect(templateCall.params?.storeType).toBe("REMOTE");
   });
 
   it("merges input_set_ids into a full pipeline YAML STRING passed as inputs", async () => {
@@ -4641,7 +4861,7 @@ describe("approval prompt notes (confirmNote)", () => {
     return confirmationMessage(result);
   }
 
-  it("only the AI Code Review, Cost Governance, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
+  it("only the expected writes set a confirmation note across all toolsets", async () => {
     const { ALL_TOOLSET_NAMES } = await import("../../src/registry/index.js");
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: ALL_TOOLSET_NAMES.join(",") }));
     const withNote: string[] = [];
@@ -4657,9 +4877,14 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_repository.disable", "aicr_repository.enable", "aicr_review.request_review",
       "aicr_rule.create", "aicr_rule.delete", "aicr_rule.override", "aicr_rule.update",
       "aicr_setting.set",
+      "autostopping_load_balancer.delete", "autostopping_rule.create", "autostopping_rule.delete",
+      "autostopping_rule.disable_dry_run", "autostopping_rule.enable_dry_run", "autostopping_rule.update",
+      "autostopping_schedule.create", "autostopping_schedule.update",
+      "chaos_loadtest.update",
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
+      "fme_segment_definition.add_keys",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
       "package.rebuild_index",
       "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
@@ -4769,5 +4994,119 @@ describe("approval prompt notes (confirmNote)", () => {
       'Delete aicr_rule "5"?\nRule on the account: ' +
         "archives it (not erased), so reviews stop using it. Set status active to restore.",
     );
+  });
+});
+
+describe("AutoStopping through the public harness_* handlers", () => {
+  const LW = "/lw/api/accounts/test-account";
+  const RULE = { name: "web", kind: "instance", cloud_account_id: "conn1", idle_time_mins: 15, routing: { instance: {} } };
+  const LB = { name: "lb", cloud_account_id: "conn1", region: "us-east-1", vpc: "vpc-1", type: "aws", kind: "alb" };
+
+  async function setup(elicit: "accept" | "none", response: unknown = {}) {
+    const server = makeMcpServer(elicit);
+    const request = vi.fn().mockResolvedValue({ ts: 1, success: true, errors: null, response });
+    const client = makeClient(request);
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "ccm" }));
+    const config = makeConfig();
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    const { registerDeleteTool } = await import("../../src/tools/harness-delete.js");
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerGetTool(server, registry, client);
+    for (const register of [registerCreateTool, registerUpdateTool, registerDeleteTool, registerExecuteTool]) {
+      register(server, registry, client, config);
+    }
+    return { server, request };
+  }
+
+  const writes = (request: ReturnType<typeof vi.fn>) => request.mock.calls.filter(([o]) => o.method !== "GET");
+
+  it("harness_get maps resource_id to the rule id", async () => {
+    const { server, request } = await setup("accept", { service: { name: "web" }, deps: [] });
+    const result = await server.call("harness_get", { resource_type: "autostopping_rule", resource_id: "42" });
+    expect(result.isError).toBeUndefined();
+    expect(request.mock.calls[0]![0]).toMatchObject({ method: "GET", path: `${LW}/autostopping/v2/rules/42` });
+    expect(parseResult(result)).toMatchObject({ service: { name: "web" } });
+  });
+
+  it("harness_update of a load balancer sends the confirmed resource_id and refuses a different body.id", async () => {
+    const { server, request } = await setup("accept");
+    const ok = await server.call("harness_update", { resource_type: "autostopping_load_balancer", resource_id: "lb1", body: { ...LB, id: "lb1" } });
+    expect(ok.isError).toBeUndefined();
+    expect(writes(request)[0]![0]).toMatchObject({ method: "PUT", path: `${LW}/autostopping/loadbalancers`, body: { ...LB, id: "lb1" } });
+
+    const before = writes(request).length;
+    const bad = await server.call("harness_update", { resource_type: "autostopping_load_balancer", resource_id: "lb1", body: { ...LB, id: "lb2" } });
+    expect(bad.isError).toBe(true);
+    expect(parseResult(bad)).toMatchObject({ error: expect.stringContaining("does not match resource_id") });
+    expect(writes(request)).toHaveLength(before);
+  });
+
+  it("harness_update of a rule without opts.dry_run is refused before anything is sent", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_update", { resource_type: "autostopping_rule", resource_id: "42", body: { service: RULE } });
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("dry_run is required") });
+    expect(writes(request)).toHaveLength(0);
+  });
+
+  it("harness_update never forwards an access_token or a proxy api-key", async () => {
+    const { server, request } = await setup("accept");
+    await server.call("harness_update", {
+      resource_type: "autostopping_load_balancer", resource_id: "lb1",
+      body: { ...LB, access_token: "tok-secret", metadata: { a: 1, "api-key": "sat.secret" } },
+    });
+    expect(JSON.stringify(writes(request))).not.toMatch(/tok-secret|sat\.secret/);
+  });
+
+  it("the approval prompt says whether a rule is dry-run or LIVE, and a declined prompt sends nothing", async () => {
+    const { server, request } = await setup("none");
+    const live = await server.call("harness_create", { resource_type: "autostopping_rule", body: { service: { ...RULE, opts: { dry_run: false } } } });
+    expect(live).toMatchObject({ resultType: "input_required" });
+    expect(confirmationMessage(live)).toMatch(/LIVE rule "web".*STOP/);
+    const dry = await server.call("harness_create", { resource_type: "autostopping_rule", body: { service: RULE } });
+    expect(confirmationMessage(dry)).toMatch(/Dry-run rule "web"/);
+    const exec = await server.call("harness_execute", { resource_type: "autostopping_rule", action: "disable_dry_run", resource_id: "42" });
+    expect(confirmationMessage(exec)).toMatch(/LIVE/);
+    expect(writes(request)).toHaveLength(0);
+  });
+
+  it("harness_execute maps resource_id to rule_id and returns an object for list and null results", async () => {
+    const rows = [{ id: 1 }, { id: 2 }];
+    const list = await setup("accept", rows);
+    const items = await list.server.call("harness_execute", { resource_type: "autostopping_rule", action: "resources", resource_id: "42" });
+    expect(items.isError).toBeUndefined();
+    expect(list.request.mock.calls[0]![0]).toMatchObject({ method: "GET", path: `${LW}/autostopping/rules/42/resources` });
+    expect(items.structuredContent).toEqual({ items: rows, total: 2 });
+
+    const empty = await setup("accept", null);
+    const none = await empty.server.call("harness_execute", { resource_type: "autostopping_rule", action: "diagnostics", resource_id: "42" });
+    expect(none.isError).toBeUndefined();
+    expect(none.structuredContent).toEqual({ result: null });
+  });
+
+  it("harness_execute import never forwards an access_token", async () => {
+    const { server, request } = await setup("accept");
+    await server.call("harness_execute", {
+      resource_type: "autostopping_rule", action: "import",
+      body: { cloud_account_id: "aws1", region: "us-east-1", rule_ids: ["r1"], access_token: "tok-secret" },
+    });
+    expect(writes(request).length).toBeGreaterThan(0);
+    expect(JSON.stringify(writes(request))).not.toContain("tok-secret");
+  });
+
+  it("harness_delete of a load balancer sends the resource_id as ids", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_delete", { resource_type: "autostopping_load_balancer", resource_id: "lb1" });
+    expect(result.isError).toBeUndefined();
+    expect(writes(request)[0]![0]).toMatchObject({ method: "DELETE", path: `${LW}/autostopping/loadbalancers`, body: { ids: ["lb1"] } });
+  });
+
+  it("harness_create is not offered for load balancers", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_create", { resource_type: "autostopping_load_balancer", body: LB });
+    expect(result.isError).toBe(true);
+    expect(writes(request)).toHaveLength(0);
   });
 });

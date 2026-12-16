@@ -10,6 +10,9 @@ export { SKILLS_EXTENSION_ID, type Skill };
 export const SKILL_BUDGETS = {
   /** Maximum discoverable domain-router SKILL.md entries across the server. */
   MAX_SKILLS: 20,
+  MAX_BUNDLED_SKILLS: 6,
+  MAX_MODULE_BYTES: 3_000,
+  MAX_CATALOG_BYTES: 29_999,
   /** Maximum UTF-8 bytes of serialized `frontmatter` across all skills in `skills/list`. */
   MAX_CATALOG_FRONTMATTER_BYTES: 8_192,
   /** Maximum UTF-8 bytes per individual file inside a skill (enterprise scanner cap: 100 KB). */
