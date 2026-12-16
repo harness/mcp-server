@@ -83,8 +83,7 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
         }
         def.operations.create.validateInput?.(input);
         const risk = resolveOperationRisk(def.operations.create.operationPolicy, input);
-        // Preview the body that will be sent: `params.body` overrides `body` in `input`.
-        const bodyPreview = formatBodyPreview(input.body);
+        const bodyPreview = formatBodyPreview(args.body);
         const elicit = await confirmViaElicitation({
           server,
           ctx,
