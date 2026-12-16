@@ -6,6 +6,8 @@ import { Registry } from "../../src/registry/index.js";
 import { featureFlagsToolset } from "../../src/registry/toolsets/feature-flags.js";
 import type { EndpointSpec, ResourceDefinition } from "../../src/registry/types.js";
 import { compactItems } from "../../src/utils/compact.js";
+import { fmeRawDataListExtract } from "../../src/registry/extractors.js";
+import { HarnessApiError } from "../../src/utils/errors.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -3653,8 +3655,8 @@ describe("fme_experiment_result", () => {
     expect(stripped).not.toHaveProperty("pvalue");
   });
 
-  it("execute summary: routes to /fme/api/v4/experiments/{experiment_id}/summary with account_id/organization_identifier/project_identifier params", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({ sampleCounts: [], calculatedAt: null });
+  it("execute summary: routes to GET /fme/api/v4/experiments/{experiment_id} with account_id/organization_identifier/project_identifier params", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ id: "e1", summary: { sampleCounts: [], calculatedAt: null } });
     const client = makeClient(mockRequest);
 
     await registry.dispatchExecute(client, "fme_experiment_result", "summary", {
@@ -3665,7 +3667,7 @@ describe("fme_experiment_result", () => {
 
     const req = firstRequest(mockRequest);
     expect(req.method).toBe("GET");
-    expect(req.path).toBe("/fme/api/v4/experiments/e1%2Fwith%20slash/summary");
+    expect(req.path).toBe("/fme/api/v4/experiments/e1%2Fwith%20slash");
     expect(req.params).toMatchObject({
       account_id: "test-account",
       organization_identifier: "o1",
@@ -3695,7 +3697,7 @@ describe("fme_experiment_result", () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
-  it("execute summary: returns per-treatment counts and srmState unchanged", async () => {
+  it("execute summary: extracts only {sampleCounts, calculatedAt} from the experiment's summary field", async () => {
     const summary = {
       sampleCounts: [
         { treatment: "off", count: 48213, srmState: null },
@@ -3703,7 +3705,13 @@ describe("fme_experiment_result", () => {
       ],
       calculatedAt: "2025-06-10T08:00:00Z",
     };
-    const mockRequest = vi.fn().mockResolvedValue(summary);
+    const mockRequest = vi.fn().mockResolvedValue({
+      id: "e1",
+      name: "checkout test",
+      status: "RUNNING",
+      comparisonTreatments: ["on"],
+      summary,
+    });
     const client = makeClient(mockRequest);
 
     const result = await registry.dispatchExecute(client, "fme_experiment_result", "summary", {
@@ -3713,6 +3721,79 @@ describe("fme_experiment_result", () => {
     });
 
     expect(result).toEqual(summary);
+    expect(result).not.toHaveProperty("id");
+    expect(result).not.toHaveProperty("summary");
+  });
+
+  it("execute summary: never-calculated experiment keeps zero counts, INSUFFICIENT_DATA and calculatedAt null", async () => {
+    const summary = {
+      sampleCounts: [
+        { treatment: "off", count: 0, srmState: null },
+        { treatment: "on", count: 0, srmState: "INSUFFICIENT_DATA" },
+      ],
+      calculatedAt: null,
+    };
+    const mockRequest = vi.fn().mockResolvedValue({ id: "e1", summary });
+    const client = makeClient(mockRequest);
+
+    const result = await registry.dispatchExecute(client, "fme_experiment_result", "summary", {
+      org_id: "o1",
+      project_id: "p1",
+      experiment_id: "e1",
+    });
+
+    expect(result).toEqual(summary);
+  });
+
+  it("execute summary: omitted calculatedAt is normalized to null", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ id: "e1", summary: { sampleCounts: [] } });
+    const client = makeClient(mockRequest);
+
+    const result = await registry.dispatchExecute(client, "fme_experiment_result", "summary", {
+      org_id: "o1",
+      project_id: "p1",
+      experiment_id: "e1",
+    });
+
+    expect(result).toEqual({ sampleCounts: [], calculatedAt: null });
+  });
+
+  it.each([
+    ["missing", { id: "e1" }],
+    ["null", { id: "e1", summary: null }],
+    ["an array", { id: "e1", summary: [] }],
+    ["missing sampleCounts", { id: "e1", summary: { calculatedAt: null } }],
+    ["a non-object response", "not an experiment"],
+    ["a null response", null],
+  ])("execute summary: throws when the experiment response's summary is %s", async (_label, response) => {
+    const mockRequest = vi.fn().mockResolvedValue(response);
+    const client = makeClient(mockRequest);
+
+    await expect(
+      registry.dispatchExecute(client, "fme_experiment_result", "summary", {
+        org_id: "o1",
+        project_id: "p1",
+        experiment_id: "e1",
+      }),
+    ).rejects.toThrow("Experiment response did not include a summary with sampleCounts.");
+  });
+
+  it.each([
+    [400, "validation error"],
+    [403, "forbidden"],
+    [404, "experiment not found"],
+  ])("execute summary: propagates HarnessApiError %i unchanged", async (status, message) => {
+    const apiError = new HarnessApiError(message, status);
+    const mockRequest = vi.fn().mockRejectedValue(apiError);
+    const client = makeClient(mockRequest);
+
+    await expect(
+      registry.dispatchExecute(client, "fme_experiment_result", "summary", {
+        org_id: "o1",
+        project_id: "p1",
+        experiment_id: "e1",
+      }),
+    ).rejects.toBe(apiError);
   });
 
   it("summary action is read/safe", () => {
@@ -3862,5 +3943,141 @@ describe("fme_event_type", () => {
     expect(resource.operations.create).toBeUndefined();
     expect(resource.operations.update).toBeUndefined();
     expect(resource.operations.delete).toBeUndefined();
+  });
+});
+
+describe.each([
+  {
+    resourceType: "fme_impression",
+    path: "/fme/api/v4/impressions",
+    required: { feature_flag_name: "my_flag", environment_id: "env1" },
+    filters: { treatment: ["on", "off"], key: "user-1" },
+    expectedFilterParams: { treatment: ["on", "off"], key: "user-1" },
+    row: { key: "user-1", treatment: "on", label: "default rule", evaluatedAt: "2026-12-11T20:12:44.928Z" },
+  },
+  {
+    resourceType: "fme_event",
+    path: "/fme/api/v4/events",
+    required: { event_type_id: "checkout", environment_id: "env1" },
+    filters: { traffic_type: "user", key: "user-1" },
+    expectedFilterParams: { traffic_type: "user", key: "user-1" },
+    row: { key: "user-1", eventTypeId: "checkout", value: 3, properties: { plan: "pro" }, trackedAt: "2026-12-11T20:12:44.928Z" },
+  },
+])("$resourceType", ({ resourceType, path, required, filters, expectedFilterParams, row }) => {
+  let registry: Registry;
+
+  beforeEach(() => {
+    registry = new Registry(makeConfig());
+  });
+
+  const page = {
+    data: [row],
+    limit: 50,
+    hasMore: true,
+    startAt: "2026-12-11T19:12:00Z",
+    endAt: "2026-12-11T20:12:00Z",
+  };
+
+  it("list: routes to the v4 endpoint with scope, required and optional filters", async () => {
+    const mockRequest = vi.fn().mockResolvedValue(page);
+    const client = makeClient(mockRequest);
+
+    await registry.dispatch(client, resourceType, "list", {
+      org_id: "o1",
+      project_id: "p1",
+      ...required,
+      ...filters,
+      start_time: "2026-12-11T19:00:00Z",
+      end_time: "2026-12-11T20:00:00Z",
+      limit: 500,
+    });
+
+    const req = firstRequest(mockRequest);
+    expect(req.method).toBe("GET");
+    expect(req.path).toBe(path);
+    expect(req.params).toMatchObject({
+      account_id: "test-account",
+      organization_identifier: "o1",
+      project_identifier: "p1",
+      ...required,
+      ...expectedFilterParams,
+      start_time: "2026-12-11T19:00:00Z",
+      end_time: "2026-12-11T20:00:00Z",
+      limit: 500,
+    });
+  });
+
+  it("list: an explicit limit wins over harness_list size", async () => {
+    const mockRequest = vi.fn().mockResolvedValue(page);
+    const client = makeClient(mockRequest);
+
+    await registry.dispatch(client, resourceType, "list", { org_id: "o1", project_id: "p1", ...required, size: 20, limit: 300 });
+    expect(firstRequest(mockRequest).params).toMatchObject({ limit: 300 });
+
+    mockRequest.mockClear();
+    await registry.dispatch(client, resourceType, "list", { org_id: "o1", project_id: "p1", ...required, size: 20 });
+    expect(firstRequest(mockRequest).params).toMatchObject({ limit: 20 });
+  });
+
+  it("list: keeps hasMore and the effective window next to the rows", async () => {
+    const client = makeClient(vi.fn().mockResolvedValue(page));
+
+    const result = await registry.dispatch(client, resourceType, "list", { org_id: "o1", project_id: "p1", ...required });
+
+    expect(result).toEqual({
+      items: [row],
+      total: 1,
+      hasMore: true,
+      limit: 50,
+      startAt: "2026-12-11T19:12:00Z",
+      endAt: "2026-12-11T20:12:00Z",
+    });
+  });
+
+  it.each(Object.keys(required))("list: requires %s before any HTTP call", async (field) => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+    const input: Record<string, unknown> = { org_id: "o1", project_id: "p1", ...required };
+    delete input[field];
+
+    await expect(registry.dispatch(client, resourceType, "list", input)).rejects.toThrow(
+      `Missing required filter(s) for listing ${resourceType}: ${field}.`,
+    );
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("list: throws when org_id/project_id missing (no legacy workspace_id mode)", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+
+    await expect(registry.dispatch(client, resourceType, "list", { ...required })).rejects.toThrow(
+      `${resourceType}: org_id and project_id are required (account is taken from config).`,
+    );
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("is read-only and list-only, with rows left uncompacted", () => {
+    const resource = findResource(resourceType);
+
+    expect(Object.keys(resource.operations)).toEqual(["list"]);
+    expect(resource.operations.list?.operationPolicy?.risk).toBe("read");
+    expect(resource.operations.list?.skipCompact).toBe(true);
+    expect(resource.executeActions).toBeUndefined();
+  });
+});
+
+describe("fmeRawDataListExtract", () => {
+  it("returns an empty page with hasMore false when the API omits hasMore", () => {
+    expect(fmeRawDataListExtract({ data: [], limit: 50, startAt: "s", endAt: "e" })).toEqual({
+      items: [], total: 0, hasMore: false, limit: 50, startAt: "s", endAt: "e",
+    });
+  });
+
+  it("keeps an explicit hasMore false", () => {
+    expect(fmeRawDataListExtract({ data: [{ key: "k" }], hasMore: false })).toMatchObject({ total: 1, hasMore: false });
+  });
+
+  it.each([null, "text", [{ key: "k" }], {}, { data: "not-an-array" }])("passes a non-envelope response through: %j", (raw) => {
+    expect(fmeRawDataListExtract(raw)).toEqual(raw);
   });
 });
