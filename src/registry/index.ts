@@ -8,6 +8,7 @@ import type { AuditManager } from "../audit/manager.js";
 import type { AuditContext, AuditEvent, AuditOutcome } from "../audit/types.js";
 import { createLogger } from "../utils/logger.js";
 import { buildDeepLink, appendStoreType, appendAgentTypeQuery, LIST_ARRAY_KEYS } from "../utils/deep-links.js";
+import { resolveOperationRisk } from "./types.js";
 import { applyHeaderPagination } from "./pagination.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { canonicalizeListFilterEnums } from "./enum-utils.js";
@@ -848,7 +849,7 @@ export class Registry {
       throw new Error(`Resource "${resourceType}" has no execute action "${action}". Available: ${available}`);
     }
 
-    if (this.config.HARNESS_READ_ONLY && actionSpec.operationPolicy.risk !== "read") {
+    if (this.config.HARNESS_READ_ONLY && resolveOperationRisk(actionSpec.operationPolicy, input) !== "read") {
       throw new Error(`Read-only mode is enabled (HARNESS_READ_ONLY=true). Execute action "${action}" is not allowed.`);
     }
 
@@ -1007,7 +1008,7 @@ export class Registry {
           ? undefined
           : (input.project_id as string | undefined) ?? (def.scopeOptional && !spec.scope ? undefined : this.config.HARNESS_PROJECT),
       account_id: this.getAccountId(),
-      risk: spec.operationPolicy?.risk ?? "read",
+      risk: resolveOperationRisk(spec.operationPolicy, input),
       confirmation: auditCtx?.confirmation,
       outcome,
       duration_ms: durationMs,
@@ -1027,6 +1028,7 @@ export class Registry {
     input: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    spec.validateInput?.(input);
     const resolvedAccountId = this.getAccountId();
     const resolvedConfig: Config = { ...this.config, HARNESS_ACCOUNT_ID: resolvedAccountId };
     const effectiveDefScope = spec.scope ?? def.scope;

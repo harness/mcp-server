@@ -4,7 +4,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
@@ -81,6 +81,8 @@ async function post(
 }
 
 describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire conformance", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it("advertises io.modelcontextprotocol/skills on server/discover and round-trips skills/list -> skills/get -> resources/read with verified SHA-256 digests", async () => {
     const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines" });
 
@@ -146,8 +148,13 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     }
 
     // Skill files must NOT clutter general @ resources/list
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      status: "SUCCESS",
+      data: { content: [{ identifier: "example", name: "Example" }], totalElements: 1 },
+    })));
     const resList = await post(mcp, rpc(99, "resources/list"), protocolHeaders("resources/list"));
     const listedResources = (resList.body.result as { resources?: Array<{ uri: string }> }).resources ?? [];
+    expect(listedResources).toContainEqual(expect.objectContaining({ uri: "pipeline:///example" }));
     expect(listedResources.some((r) => r.uri.startsWith("skill://"))).toBe(false);
 
     // resources/directory/read lists skill root and nested references/ directory
@@ -203,12 +210,62 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     expect((got.body.error as { code?: number } | undefined)?.code).toBe(-32602);
   });
 
-  it("omits requires_write skills when HARNESS_READ_ONLY=true", async () => {
-    const mcp = buildHandler({ HARNESS_TOOLSETS: "pipelines", HARNESS_READ_ONLY: true });
+  it.each([
+    ["pipelines", "harness-pipelines", "v1.md"],
+    ["feature-flags", "harness-fme", "flags.md"],
+  ])("serves %s modules only in eligible sessions", async (toolset, name, file) => {
+    const uri = `skill://${name}/modules/${file}`;
+    for (const readOnly of [false, true]) {
+      const mcp = buildHandler({ HARNESS_TOOLSETS: toolset, HARNESS_READ_ONLY: readOnly });
+      const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
+      const skills = (listed.body.result as { skills: Array<{ uri: string }> }).skills;
+      const read = await post(mcp, rpc(2, "resources/read", { uri }), protocolHeaders("resources/read", uri));
+      if (readOnly) {
+        expect(skills).toEqual([]);
+        expect(read.body.error).toBeDefined();
+      } else {
+        expect(skills.map((s) => s.uri)).toContain(`skill://${name}/SKILL.md`);
+        expect(read.body.result).toMatchObject({ contents: [{ uri, text: expect.any(String) }] });
+      }
+    }
+  });
 
-    const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
-    const skills = (listed.body.result as { skills?: Array<{ uri: string }> }).skills ?? [];
-    expect(skills.some((s) => s.uri.includes("harness-platform-conventions"))).toBe(false);
+  it.each(["auto", "off"] as const)("retrieves complete FME experiment evidence with skills=%s", async (mode) => {
+    const calculatedAt = "2026-01-01T12:00:00Z";
+    const metric = { metricId: { id: "m1" }, category: "KEY", comparison: "on", metricResultState: "SUCCESS", pvalue: 0.01 };
+    const fixtures = {
+      "/experiments/e1": { keyMetrics: ["m1"], comparisonTreatments: ["on"] },
+      "/experiments/e1/settings": { source: "ORGANIZATION_DEFAULT", reviewPeriod: 14 },
+      "/experiments/e1/metric-results": { data: [metric], calculatedAt },
+      "/experiments/e1/summary": { calculatedAt, sampleCounts: [{ treatment: "on", srmState: "BALANCED", count: 900 }] },
+    };
+    const backend = vi.fn(async (url: string, init: RequestInit) => {
+      const { pathname, searchParams } = new URL(url);
+      expect(init.method).toBe("GET");
+      expect(searchParams.get("organization_identifier")).toBe("org");
+      expect(searchParams.get("project_identifier")).toBe("project");
+      const fixture = Object.entries(fixtures).find(([path]) => pathname.endsWith(path));
+      expect(fixture).toBeDefined();
+      return Response.json(fixture![1]);
+    });
+    vi.stubGlobal("fetch", backend);
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "feature-flags", HARNESS_MCP_SKILLS: mode, HARNESS_READ_ONLY: true });
+    async function call(id: number, name: string, args: Record<string, unknown>) {
+      const res = await post(mcp, rpc(id, "tools/call", {
+        name, arguments: { org_id: "org", project_id: "project", ...args },
+      }), protocolHeaders("tools/call", name));
+      expect(res.body.result).toMatchObject({ resultType: "complete" });
+      return (res.body.result as { structuredContent: unknown }).structuredContent;
+    }
+    expect(await call(1, "harness_get", { resource_type: "fme_experiment", resource_id: "e1" }))
+      .toMatchObject(fixtures["/experiments/e1"]);
+    expect(await call(2, "harness_get", { resource_type: "fme_experiment_settings", resource_id: "e1" }))
+      .toMatchObject(fixtures["/experiments/e1/settings"]);
+    expect(await call(3, "harness_list", { resource_type: "fme_experiment_result", filters: { experiment_id: "e1" } }))
+      .toMatchObject({ calculatedAt, items: [metric], total: 1 });
+    expect(await call(4, "harness_execute", { resource_type: "fme_experiment_result", action: "summary", params: { experiment_id: "e1" } }))
+      .toMatchObject(fixtures["/experiments/e1/summary"]);
+    expect(backend).toHaveBeenCalledTimes(4);
   });
 
   it("disables io.modelcontextprotocol/skills completely when HARNESS_MCP_SKILLS=off", async () => {
