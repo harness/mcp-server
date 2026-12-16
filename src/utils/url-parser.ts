@@ -414,6 +414,11 @@ export interface ApplyUrlDefaultsOptions {
  * a real scoping mode for them.
  */
 const FME_HARNESS_NATIVE_ONLY_RESOURCE_TYPES = new Set([
+  "fme_feature_flag",
+  "fme_feature_flag_definition",
+  "fme_environment",
+  "fme_rollout_status",
+  "fme_traffic_type",
   "fme_segment",
   "fme_segment_definition",
   "fme_metric",
@@ -448,14 +453,14 @@ export function applyUrlDefaults(
   ) {
     merged.resource_scope = parsed.resource_scope;
   }
-  // A legacy workspace_id (FME's Split.io identifier) takes precedence over
-  // org/project incidentally present in a UI URL — the two are mutually
-  // exclusive scoping modes for FME resources (see resolveFmeDualMode).
+  // For the few FME resources that still accept a legacy workspace_id (FME's Split.io
+  // identifier), it takes precedence over org/project incidentally present in a UI URL -
+  // the two are mutually exclusive scoping modes there (see resolveFmeDualMode).
   // Use the caller's declared resource_type when present — the URL's own parsed
   // type may be absent or non-FME even when the call itself targets an FME resource.
-  // Harness-native-only resources (fme_segment/fme_segment_definition/fme_metric/
-  // fme_event_type) are excluded: they have no workspace_id contract, so a stray
-  // value must not suppress org/project.
+  // Harness-native-only resources (see FME_HARNESS_NATIVE_ONLY_RESOURCE_TYPES) are
+  // excluded: they have no workspace_id contract, so a stray value must not suppress
+  // org/project (the stray workspace_id itself is then rejected by the resource).
   const declaredResourceType = (args.resource_type as string | undefined) ?? parsed.resource_type;
   const hasWorkspaceId = typeof args.workspace_id === "string" && args.workspace_id !== "";
   const skipOrgProjectFromUrl =

@@ -552,7 +552,7 @@ describe("applyUrlDefaults", () => {
 
   it("skips URL org/project for an FME legacy workspace_id call whose URL carries no FME resource type", () => {
     const result = applyUrlDefaults(
-      { resource_type: "fme_feature_flag", workspace_id: "ws1" } as Record<string, unknown>,
+      { resource_type: "fme_identity", workspace_id: "ws1" } as Record<string, unknown>,
       "https://app.harness.io/ng/account/abc/all/orgs/myOrg/projects/myProject/services",
     );
 
@@ -614,14 +614,30 @@ describe("applyUrlDefaults", () => {
     },
   );
 
-  it("falls back to the URL-parsed resource type when the caller declares none", () => {
+  it("falls back to the URL-parsed resource type when the caller declares none (Harness-native-only: stray workspace_id does not suppress org/project)", () => {
     const result = applyUrlDefaults(
       { workspace_id: "ws1" } as Record<string, unknown>,
       "https://app.harness.io/ng/account/abc/cf/orgs/myOrg/projects/myProject/feature-flags/my_flag",
     );
 
-    expect(result.org_id).toBeUndefined();
-    expect(result.project_id).toBeUndefined();
+    expect(result.org_id).toBe("myOrg");
+    expect(result.project_id).toBe("myProject");
+  });
+
+  it.each([
+    "fme_feature_flag",
+    "fme_feature_flag_definition",
+    "fme_environment",
+    "fme_rollout_status",
+    "fme_traffic_type",
+  ])("merges URL org/project for Harness-native-only %s even with a stray workspace_id", (resourceType) => {
+    const result = applyUrlDefaults(
+      { resource_type: resourceType, workspace_id: "ws1" } as Record<string, unknown>,
+      "https://app.harness.io/ng/account/abc/all/orgs/myOrg/projects/myProject/services",
+    );
+
+    expect(result.org_id).toBe("myOrg");
+    expect(result.project_id).toBe("myProject");
   });
 
   it("parses RMG release phases URL into release_execution_phase + release_id slug", () => {

@@ -78,16 +78,28 @@ describe("FME registry metadata", () => {
   it("points feature flag create callers at fme_traffic_type for traffic_type_id discovery", () => {
     const createSpec = getOperation("fme_feature_flag", "create");
 
-    expect(createSpec.description).toContain("traffic_type_id (get from fme_traffic_type)");
-    expect(createSpec.description).not.toContain("traffic_type_id (get from fme_workspace)");
+    expect(createSpec.description).toContain("fme_traffic_type");
+    expect(createSpec.description).not.toContain("fme_workspace");
   });
 
-  it("documents fme_traffic_type list workspace_id as a deprecated (non-required) filter", () => {
-    const resource = findResource("fme_traffic_type");
+  it.each([
+    "fme_feature_flag",
+    "fme_feature_flag_definition",
+    "fme_environment",
+    "fme_rollout_status",
+    "fme_traffic_type",
+  ])("%s is Harness-native only: no workspace_id filter, identifier, product, or optional scope", (resourceType) => {
+    const resource = findResource(resourceType);
 
-    expect(resource.listFilterFields).toContainEqual({
-      name: "workspace_id",
-      description: "FME workspace ID (get from fme_workspace). Deprecated — omit and pass org_id+project_id instead for Harness-native scoping.",
+    expect(resource.listFilterFields?.map((f) => f.name) ?? []).not.toContain("workspace_id");
+    expect(resource.identifierFields).not.toContain("workspace_id");
+    expect(resource.product).toBeUndefined();
+    expect(resource.scope).toBe("project");
+    expect(resource.scopeOptional).toBeUndefined();
+    expect(resource.scopeParams).toEqual({
+      account: "account_id",
+      org: "organization_identifier",
+      project: "project_identifier",
     });
   });
 
@@ -173,7 +185,8 @@ describe("FME execute action response projection", () => {
     const client = makeClient(mockRequest);
 
     const result = await registry.dispatchExecute(client, "fme_feature_flag", action, {
-      workspace_id: "ws-1",
+      org_id: "o1",
+      project_id: "p1",
       feature_flag_name: "my-flag",
       environment_id: "env-prod",
     });
@@ -187,7 +200,8 @@ describe("FME execute action response projection", () => {
     const client = makeClient(mockRequest);
 
     const result = await registry.dispatchExecute(client, "fme_feature_flag", "kill", {
-      workspace_id: "ws-1",
+      org_id: "o1",
+      project_id: "p1",
       feature_flag_name: "my-flag",
       environment_id: "env-prod",
     });
@@ -196,33 +210,11 @@ describe("FME execute action response projection", () => {
   });
 });
 
-describe("fme_feature_flag dual-mode routing", () => {
+describe("fme_feature_flag native-only routing", () => {
   let registry: Registry;
 
   beforeEach(() => {
     registry = new Registry(makeConfig());
-  });
-
-  it("legacy mode: workspace_id routes to Split.io unchanged", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatch(client, "fme_feature_flag", "list", { workspace_id: "ws1" });
-
-    const req = firstRequest(mockRequest);
-    expect(req.path).toBe("/internal/api/v2/splits/ws/ws1");
-    expect(req.product).toBe("fme");
-    expect(req.params?.orgIdentifier).toBeUndefined();
-  });
-
-  it("sets errorPath to the dispatched path for legacy Split.io requests", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatch(client, "fme_feature_flag", "list", { workspace_id: "ws1" });
-
-    const req = firstRequest(mockRequest);
-    expect(req.errorPath).toBe(req.path);
   });
 
   it("sets errorPath to the original /fme/ path for native FME requests", async () => {
@@ -368,38 +360,22 @@ describe("fme_feature_flag dual-mode routing", () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
-  it("mixed params throws the shared error", async () => {
+  it("a workspace_id mixed with org/project is rejected", async () => {
     const mockRequest = vi.fn().mockResolvedValue({});
     const client = makeClient(mockRequest);
 
     await expect(
-      registry.dispatch(client, "fme_feature_flag", "list", { workspace_id: "ws1", org_id: "o1" }),
-    ).rejects.toThrow("fme_feature_flag: pass either workspace_id (deprecated) OR org_id+project_id, not both.");
+      registry.dispatch(client, "fme_feature_flag", "list", { workspace_id: "ws1", org_id: "o1", project_id: "p1" }),
+    ).rejects.toThrow("fme_feature_flag: Harness-native (org_id/project_id) only");
+    expect(mockRequest).not.toHaveBeenCalled();
   });
 });
 
-describe("fme_feature_flag kill/restore/reallocate/archive/unarchive dual-mode", () => {
+describe("fme_feature_flag kill/restore/reallocate/archive/unarchive native-only", () => {
   let registry: Registry;
 
   beforeEach(() => {
     registry = new Registry(makeConfig());
-  });
-
-  it("legacy mode: kill uses PUT against the Split.io path and forwards comment/title", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatchExecute(client, "fme_feature_flag", "kill", {
-      workspace_id: "ws1",
-      feature_flag_name: "my_flag",
-      environment_id: "e1",
-      body: { comment: "rolling back", title: "Incident 123" },
-    });
-
-    const req = firstRequest(mockRequest);
-    expect(req.method).toBe("PUT");
-    expect(req.path).toBe("/internal/api/v2/splits/ws/ws1/my_flag/environments/e1/kill");
-    expect(req.body).toEqual({ comment: "rolling back", title: "Incident 123" });
   });
 
   it("new mode: kill routes to the Harness-native feature-flag-definitions path via POST", async () => {
@@ -441,23 +417,6 @@ describe("fme_feature_flag kill/restore/reallocate/archive/unarchive dual-mode",
     expect(req.method).toBe("POST");
     expect(req.path).toBe("/fme/api/v4/feature-flag-definitions/my_flag/restore");
     expect(req.body).toEqual({});
-  });
-
-  it("legacy mode: reallocate posts to the Split.io environments path", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatchExecute(client, "fme_feature_flag", "reallocate", {
-      workspace_id: "ws1",
-      feature_flag_name: "my_flag",
-      environment_id: "e1",
-      body: { comment: "shifting traffic" },
-    });
-
-    const req = firstRequest(mockRequest);
-    expect(req.method).toBe("POST");
-    expect(req.path).toBe("/internal/api/v2/splits/ws/ws1/my_flag/environments/e1/reallocate");
-    expect(req.body).toEqual({ comment: "shifting traffic" });
   });
 
   it("new mode: reallocate routes to the Harness-native feature-flag-definitions path", async () => {
@@ -520,21 +479,6 @@ describe("fme_feature_flag kill/restore/reallocate/archive/unarchive dual-mode",
     expect(req.body).toEqual({});
   });
 
-  it("legacy mode: archive still posts to the Split.io path and forwards comment/title", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatchExecute(client, "fme_feature_flag", "archive", {
-      workspace_id: "ws1",
-      feature_flag_name: "my_flag",
-      body: { comment: "no longer needed", title: "cleanup" },
-    });
-
-    const req = firstRequest(mockRequest);
-    expect(req.method).toBe("POST");
-    expect(req.path).toBe("/internal/api/v2/splits/ws/ws1/my_flag/archive");
-    expect(req.body).toEqual({ comment: "no longer needed", title: "cleanup" });
-  });
 });
 
 describe("fme_feature_flag_definition", () => {
@@ -542,21 +486,6 @@ describe("fme_feature_flag_definition", () => {
 
   beforeEach(() => {
     registry = new Registry(makeConfig());
-  });
-
-  it("legacy mode: get routes to the Split.io path with environment_id in the URL", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatch(client, "fme_feature_flag_definition", "get", {
-      workspace_id: "ws1",
-      feature_flag_name: "my_flag",
-      environment_id: "e1",
-    });
-
-    const req = firstRequest(mockRequest);
-    expect(req.path).toBe("/internal/api/v2/splits/ws/ws1/my_flag/environments/e1");
-    expect(req.product).toBe("fme");
   });
 
   it("new mode: get routes to the Harness-native feature-flag-definitions path with environment_id as a query param", async () => {
@@ -639,24 +568,7 @@ describe("fme_feature_flag_definition", () => {
     expect(req.body).toEqual(body);
   });
 
-  it("legacy mode: update still uses PUT (no merge-patch header) against the Split.io API", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatch(client, "fme_feature_flag_definition", "update", {
-      workspace_id: "ws1",
-      feature_flag_name: "my_flag",
-      environment_id: "e1",
-      body: { trafficAllocation: 50 },
-    });
-
-    const req = firstRequest(mockRequest);
-    expect(req.method).toBe("PUT");
-    expect(req.path).toBe("/internal/api/v2/splits/ws/ws1/my_flag/environments/e1");
-    expect(req.headers).toBeUndefined();
-  });
-
-  it("mixed params throws the shared error", async () => {
+  it("a workspace_id mixed with org/project is rejected", async () => {
     const mockRequest = vi.fn().mockResolvedValue({});
     const client = makeClient(mockRequest);
 
@@ -664,12 +576,12 @@ describe("fme_feature_flag_definition", () => {
       registry.dispatch(client, "fme_feature_flag_definition", "get", {
         workspace_id: "ws1",
         org_id: "o1",
+        project_id: "p1",
         feature_flag_name: "my_flag",
         environment_id: "e1",
       }),
-    ).rejects.toThrow(
-      "fme_feature_flag_definition: pass either workspace_id (deprecated) OR org_id+project_id, not both.",
-    );
+    ).rejects.toThrow("fme_feature_flag_definition: Harness-native (org_id/project_id) only");
+    expect(mockRequest).not.toHaveBeenCalled();
   });
 });
 
@@ -823,7 +735,7 @@ describe("fme_segment_keys update", () => {
   });
 });
 
-describe("fme_environment dual-mode routing", () => {
+describe("fme_environment native-only routing", () => {
   let registry: Registry;
 
   beforeEach(() => {
@@ -848,17 +760,6 @@ describe("fme_environment dual-mode routing", () => {
     });
     expect(req.params?.orgIdentifier).toBeUndefined();
     expect(req.params?.projectIdentifier).toBeUndefined();
-  });
-
-  it("legacy mode: list routes to /internal/api/v2/environments/ws/{wsId}", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatch(client, "fme_environment", "list", {
-      workspace_id: "ws1",
-    });
-
-    expect(firstRequest(mockRequest).path).toBe("/internal/api/v2/environments/ws/ws1");
   });
 
   it("native list forwards offset and limit as query params", async () => {
@@ -908,27 +809,9 @@ describe("fme_environment dual-mode routing", () => {
     });
   });
 
-  it("legacy list leaves objects envelopes unchanged", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({
-      objects: [{ id: "env1", name: "prod" }],
-      offset: 0,
-      limit: 20,
-    });
-    const client = makeClient(mockRequest);
-
-    const result = await registry.dispatch(client, "fme_environment", "list", {
-      workspace_id: "ws1",
-    });
-
-    expect(result).toEqual({
-      objects: [{ id: "env1", name: "prod" }],
-      offset: 0,
-      limit: 20,
-    });
-  });
 });
 
-describe("fme_traffic_type and fme_rollout_status dual-mode list", () => {
+describe("fme_traffic_type and fme_rollout_status native-only list", () => {
   let registry: Registry;
 
   beforeEach(() => {
@@ -974,20 +857,6 @@ describe("fme_traffic_type and fme_rollout_status dual-mode list", () => {
     });
     expect(req.params?.orgIdentifier).toBeUndefined();
     expect(req.params?.projectIdentifier).toBeUndefined();
-  });
-
-  it.each([
-    ["fme_traffic_type", "/internal/api/v2/trafficTypes/ws/ws1"],
-    ["fme_rollout_status", "/internal/api/v2/rolloutStatuses/ws/ws1"],
-  ] as const)("%s: legacy list keeps Split Admin path", async (resourceType, legacyPath) => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatch(client, resourceType, "list", { workspace_id: "ws1" });
-
-    const req = firstRequest(mockRequest);
-    expect(req.path).toBe(legacyPath);
-    expect(req.product).toBe("fme");
   });
 
   it("native list forwards offset and limit as query params", async () => {
@@ -1051,7 +920,7 @@ describe("fme_traffic_type and fme_rollout_status dual-mode list", () => {
     });
   });
 
-  it("rejects mixed workspace_id and org/project", async () => {
+  it("rejects a workspace_id mixed with org/project", async () => {
     const mockRequest = vi.fn().mockResolvedValue({});
     const client = makeClient(mockRequest);
 
@@ -1061,7 +930,7 @@ describe("fme_traffic_type and fme_rollout_status dual-mode list", () => {
         org_id: "o1",
         project_id: "p1",
       }),
-    ).rejects.toThrow("fme_rollout_status: pass either workspace_id (deprecated) OR org_id+project_id, not both.");
+    ).rejects.toThrow("fme_rollout_status: Harness-native (org_id/project_id) only");
     expect(mockRequest).not.toHaveBeenCalled();
   });
 });
@@ -1789,7 +1658,7 @@ describe("FME required identifier validation", () => {
     const client = makeClient(mockRequest);
 
     await expect(
-      registry.dispatch(client, "fme_feature_flag", "get", { workspace_id: "ws1" }),
+      registry.dispatch(client, "fme_feature_flag", "get", { org_id: "o1", project_id: "p1" }),
     ).rejects.toThrow('fme_feature_flag: "feature_flag_name" is required.');
     expect(mockRequest).not.toHaveBeenCalled();
   });
@@ -1799,17 +1668,7 @@ describe("FME required identifier validation", () => {
     const client = makeClient(mockRequest);
 
     await expect(
-      registry.dispatch(client, "fme_feature_flag", "delete", { workspace_id: "ws1" }),
-    ).rejects.toThrow('fme_feature_flag: "feature_flag_name" is required.');
-    expect(mockRequest).not.toHaveBeenCalled();
-  });
-
-  it("fme_feature_flag get rejects a missing feature_flag_name in Harness-native mode too", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await expect(
-      registry.dispatch(client, "fme_feature_flag", "get", { org_id: "o1", project_id: "p1" }),
+      registry.dispatch(client, "fme_feature_flag", "delete", { org_id: "o1", project_id: "p1" }),
     ).rejects.toThrow('fme_feature_flag: "feature_flag_name" is required.');
     expect(mockRequest).not.toHaveBeenCalled();
   });
@@ -1849,7 +1708,7 @@ describe("FME required identifier validation", () => {
     const client = makeClient(mockRequest);
 
     await expect(
-      registry.dispatchExecute(client, "fme_feature_flag", "kill", { workspace_id: "ws1", feature_flag_name: "my_flag" }),
+      registry.dispatchExecute(client, "fme_feature_flag", "kill", { org_id: "o1", project_id: "p1", feature_flag_name: "my_flag" }),
     ).rejects.toThrow('fme_feature_flag: "environment_id" is required.');
     expect(mockRequest).not.toHaveBeenCalled();
   });
@@ -2186,21 +2045,6 @@ describe("FME title/comment on v4 writes", () => {
     expect(firstRequest(mockRequest).body).toBeUndefined();
   });
 
-  it("fme_feature_flag legacy delete does not send a body", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatch(client, "fme_feature_flag", "delete", {
-      workspace_id: "ws1",
-      feature_flag_name: "my_flag",
-      body: { title: "Cleanup", comment: "Flag fully rolled out" },
-    });
-
-    const req = firstRequest(mockRequest);
-    expect(req.path).toBe("/internal/api/v2/splits/ws/ws1/my_flag");
-    expect(req.body).toBeUndefined();
-  });
-
   it.each([
     ["fme_feature_flag", "update"],
     ["fme_segment_definition", "create"],
@@ -2253,19 +2097,6 @@ describe("FME title/comment on v4 writes", () => {
     });
 
     expect(firstRequest(mockRequest).body).toEqual({ description: "new", comment: "", title: "" });
-  });
-
-  it("fme_feature_flag legacy update does not send title/comment", async () => {
-    const mockRequest = vi.fn().mockResolvedValue({});
-    const client = makeClient(mockRequest);
-
-    await registry.dispatch(client, "fme_feature_flag", "update", {
-      workspace_id: "ws1",
-      feature_flag_name: "my_flag",
-      body: { description: "new", title: "Retitle", comment: "why" },
-    });
-
-    expect(firstRequest(mockRequest).body).toEqual([{ op: "replace", path: "/description", value: "new" }]);
   });
 
   it("fme_segment_definition create sends title/comment with the description", async () => {
@@ -3862,5 +3693,131 @@ describe("fme_event_type", () => {
     expect(resource.operations.create).toBeUndefined();
     expect(resource.operations.update).toBeUndefined();
     expect(resource.operations.delete).toBeUndefined();
+  });
+});
+
+describe("FME Harness-native-only resources: scope contract", () => {
+  type Case = {
+    resourceType: string;
+    kind: "op" | "action";
+    name: string;
+    input: Record<string, unknown>;
+    method: string;
+    path: string;
+  };
+
+  const flag = { feature_flag_name: "my_flag" };
+  const flagEnv = { feature_flag_name: "my_flag", environment_id: "e1" };
+  const bodyCreateFlag = { body: { name: "my_flag", trafficType: "user" } };
+
+  const cases: Case[] = [
+    { resourceType: "fme_feature_flag", kind: "op", name: "list", input: {}, method: "GET", path: "/fme/api/v4/feature-flags" },
+    { resourceType: "fme_feature_flag", kind: "op", name: "get", input: flag, method: "GET", path: "/fme/api/v4/feature-flags/my_flag" },
+    { resourceType: "fme_feature_flag", kind: "op", name: "create", input: bodyCreateFlag, method: "POST", path: "/fme/api/v4/feature-flags" },
+    { resourceType: "fme_feature_flag", kind: "op", name: "update", input: { ...flag, body: { description: "d" } }, method: "PATCH", path: "/fme/api/v4/feature-flags/my_flag" },
+    { resourceType: "fme_feature_flag", kind: "op", name: "delete", input: flag, method: "DELETE", path: "/fme/api/v4/feature-flags/my_flag" },
+    { resourceType: "fme_feature_flag", kind: "action", name: "kill", input: flagEnv, method: "POST", path: "/fme/api/v4/feature-flag-definitions/my_flag/kill" },
+    { resourceType: "fme_feature_flag", kind: "action", name: "restore", input: flagEnv, method: "POST", path: "/fme/api/v4/feature-flag-definitions/my_flag/restore" },
+    { resourceType: "fme_feature_flag", kind: "action", name: "reallocate", input: flagEnv, method: "POST", path: "/fme/api/v4/feature-flag-definitions/my_flag/reallocate" },
+    { resourceType: "fme_feature_flag", kind: "action", name: "archive", input: flag, method: "POST", path: "/fme/api/v4/feature-flags/my_flag/archive" },
+    { resourceType: "fme_feature_flag", kind: "action", name: "unarchive", input: flag, method: "POST", path: "/fme/api/v4/feature-flags/my_flag/unarchive" },
+    { resourceType: "fme_feature_flag_definition", kind: "op", name: "list", input: flag, method: "GET", path: "/fme/api/v4/feature-flag-definitions" },
+    { resourceType: "fme_feature_flag_definition", kind: "op", name: "get", input: flagEnv, method: "GET", path: "/fme/api/v4/feature-flag-definitions/my_flag" },
+    { resourceType: "fme_feature_flag_definition", kind: "op", name: "create", input: { ...flagEnv, body: { treatments: [{ name: "on" }], defaultTreatment: "on", defaultRule: [{ treatment: "on", size: 100 }] } }, method: "POST", path: "/fme/api/v4/feature-flag-definitions/my_flag" },
+    { resourceType: "fme_feature_flag_definition", kind: "op", name: "update", input: { ...flagEnv, body: { trafficAllocation: 50 } }, method: "PATCH", path: "/fme/api/v4/feature-flag-definitions/my_flag" },
+    { resourceType: "fme_feature_flag_definition", kind: "op", name: "delete", input: flagEnv, method: "DELETE", path: "/fme/api/v4/feature-flag-definitions/my_flag" },
+    { resourceType: "fme_feature_flag_definition", kind: "action", name: "kill", input: flagEnv, method: "POST", path: "/fme/api/v4/feature-flag-definitions/my_flag/kill" },
+    { resourceType: "fme_environment", kind: "op", name: "list", input: {}, method: "GET", path: "/fme/api/v4/environments" },
+    { resourceType: "fme_environment", kind: "op", name: "get", input: { environment_id: "e1" }, method: "GET", path: "/fme/api/v4/environments/e1" },
+    { resourceType: "fme_environment", kind: "op", name: "create", input: { body: { name: "qa" } }, method: "POST", path: "/fme/api/v4/environments" },
+    { resourceType: "fme_environment", kind: "op", name: "update", input: { environment_id: "e1", body: { name: "qa2" } }, method: "PATCH", path: "/fme/api/v4/environments/e1" },
+    { resourceType: "fme_environment", kind: "op", name: "delete", input: { environment_id: "e1" }, method: "DELETE", path: "/fme/api/v4/environments/e1" },
+    { resourceType: "fme_rollout_status", kind: "op", name: "list", input: {}, method: "GET", path: "/fme/api/v4/rollout-statuses" },
+    { resourceType: "fme_traffic_type", kind: "op", name: "list", input: {}, method: "GET", path: "/fme/api/v4/traffic-types" },
+    { resourceType: "fme_traffic_type", kind: "op", name: "create", input: { body: { name: "user" } }, method: "POST", path: "/fme/api/v4/traffic-types" },
+    { resourceType: "fme_traffic_type", kind: "op", name: "delete", input: { traffic_type_id: "tt1" }, method: "DELETE", path: "/fme/api/v4/traffic-types/tt1" },
+  ];
+
+  let registry: Registry;
+
+  beforeEach(() => {
+    registry = new Registry(makeConfig());
+  });
+
+  function run(client: HarnessClient, c: Case, input: Record<string, unknown>) {
+    return c.kind === "action"
+      ? registry.dispatchExecute(client, c.resourceType, c.name, input)
+      : registry.dispatch(client, c.resourceType, c.name, input);
+  }
+
+  const label = (c: Case) => `${c.resourceType}.${c.name}`;
+
+  it.each(cases)("$resourceType $name: org_id+project_id routes natively with FME scope params", async (c) => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+
+    await run(makeClient(mockRequest), c, { org_id: "o1", project_id: "p1", ...c.input });
+
+    const req = firstRequest(mockRequest);
+    expect(req.method).toBe(c.method);
+    expect(req.path).toBe(c.path);
+    expect(req.product).toBeUndefined();
+    expect(req.params).toMatchObject({
+      account_id: "test-account",
+      organization_identifier: "o1",
+      project_identifier: "p1",
+    });
+    expect(req.params?.orgIdentifier).toBeUndefined();
+    expect(req.params?.projectIdentifier).toBeUndefined();
+    expect(req.params?.workspace_id).toBeUndefined();
+  });
+
+  it.each(cases)("$resourceType $name: missing org_id/project_id fails before any request", async (c) => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    await expect(run(client, c, { ...c.input })).rejects.toThrow(`${c.resourceType}: org_id and project_id are required`);
+    await expect(run(client, c, { project_id: "p1", ...c.input })).rejects.toThrow(
+      `${c.resourceType}: org_id and project_id are required`,
+    );
+    await expect(run(client, c, { org_id: "o1", ...c.input })).rejects.toThrow(
+      `${c.resourceType}: org_id and project_id are required`,
+    );
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(cases)("$resourceType $name: a stray workspace_id is rejected, not ignored", async (c) => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    // Alone, and alongside a valid org_id+project_id: both must be rejected with the same guidance.
+    for (const scope of [{}, { org_id: "o1", project_id: "p1" }]) {
+      const err = await run(client, c, { workspace_id: "ws1", ...scope, ...c.input }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain(`${c.resourceType}: Harness-native (org_id/project_id) only`);
+      expect((err as Error).message).toContain("pass org_id+project_id instead of workspace_id.");
+    }
+    expect(mockRequest, label(c)).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to ambient HARNESS_ORG/HARNESS_PROJECT when org_id/project_id are omitted", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+
+    await expect(
+      registry.dispatch(makeClient(mockRequest), "fme_environment", "list", {}),
+    ).rejects.toThrow("fme_environment: org_id and project_id are required");
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("fme_feature_flag create requires a traffic type", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({});
+
+    await expect(
+      registry.dispatch(makeClient(mockRequest), "fme_feature_flag", "create", {
+        org_id: "o1",
+        project_id: "p1",
+        body: { name: "my_flag" },
+      }),
+    ).rejects.toThrow('"trafficType" is required');
+    expect(mockRequest).not.toHaveBeenCalled();
   });
 });

@@ -320,13 +320,15 @@ describe("harness_get", () => {
     registerGetTool(fmeServer, registry, client);
 
     const result = await fmeServer.call("harness_get", {
+      resource_type: "fme_standard_segment",
+      resource_id: "my_segment",
       url: "https://app.harness.io/ng/account/abc123/cf/orgs/default/projects/myProject/feature-flags/my_flag",
       params: { workspace_id: "workspace-1" },
     });
 
     expect(result.isError).toBeUndefined();
     const call = mockRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown> };
-    expect(call.path).toBe("/internal/api/v2/splits/ws/workspace-1/my_flag");
+    expect(call.path).toBe("/internal/api/v2/segments/ws/workspace-1/my_segment");
     expect(call.params.orgIdentifier).toBeUndefined();
     expect(call.params.projectIdentifier).toBeUndefined();
   });
@@ -2874,17 +2876,37 @@ pipeline:
       resource_type: "fme_feature_flag",
       action: "kill",
       resource_id: "my-flag",
-      params: { workspace_id: "ws-1", environment_id: "env-prod" },
+      params: { org_id: "o1", project_id: "p1", environment_id: "env-prod" },
     });
 
     expect(result.isError).toBeUndefined();
     expect(fmeRequest).toHaveBeenCalledOnce();
     const call = fmeRequest.mock.calls[0]![0] as { method?: string; path?: string };
-    expect(call.method).toBe("PUT");
-    expect(call.path).toBe("/internal/api/v2/splits/ws/ws-1/my-flag/environments/env-prod/kill");
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/fme/api/v4/feature-flag-definitions/my-flag/kill");
 
     const data = parseResult(result) as Record<string, unknown>;
     expect(data).toMatchObject({ success: true, result: true });
+  });
+
+  it("rejects a stray workspace_id on a Harness-native-only FME kill without sending a request", async () => {
+    const fmeServer = makeMcpServer("accept");
+    const fmeRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const fmeRequest = vi.fn().mockResolvedValue(true);
+    const fmeClient = makeClient(fmeRequest);
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerExecuteTool(fmeServer, fmeRegistry, fmeClient, makeConfig());
+
+    const result = await fmeServer.call("harness_execute", {
+      resource_type: "fme_feature_flag",
+      action: "kill",
+      resource_id: "my-flag",
+      params: { workspace_id: "ws-1", environment_id: "env-prod" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("pass org_id+project_id instead of workspace_id");
+    expect(fmeRequest).not.toHaveBeenCalled();
   });
 
   it.each([

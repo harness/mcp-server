@@ -81,7 +81,7 @@ describe("fme_environment remaining native-only ops", () => {
   });
 
   it.each(["get", "create", "update", "delete"] as const)(
-    "%s: rejects workspace_id because MCP never had a legacy contract for this op",
+    "%s: rejects workspace_id (Harness-native only)",
     async (operation) => {
       const client = makeClient();
       const input: Record<string, unknown> = { workspace_id: "ws1", environment_id: ENV_ID };

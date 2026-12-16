@@ -500,7 +500,12 @@ async function main() {
     for (const lt of wave1Types) {
       const tc = {
         id: `${lt.type}_list`, tier: 2, domain: lt.domain, tool: "harness_list",
-        args: { resource_type: lt.type, size: 5, compact: true, project_id: PROJECT_ID, ...(lt.extraArgs || {}) },
+        args: {
+          resource_type: lt.type, size: 5, compact: true, project_id: PROJECT_ID,
+          // Harness-native FME resources need an explicit org_id (no config fallback).
+          ...(lt.type === "fme_feature_flag" ? { org_id: envVars.HARNESS_ORG || "default" } : {}),
+          ...(lt.extraArgs || {}),
+        },
         skipIfUnavailable: lt.skipIfUnavailable || false,
         check: (r) => {
           const d = parse(r);
@@ -1033,13 +1038,14 @@ async function main() {
       await runCase(tc);
     }
 
-    // FME feature flag kill/restore (requires workspace_id + environment_id)
-    if (discovered.fme_feature_flag && discovered.fme_workspace && shouldRunToolset("feature-flags")) {
-      // Discover an environment for this workspace
+    // FME feature flag kill/restore (Harness-native: org_id + project_id + environment_id)
+    if (discovered.fme_feature_flag && shouldRunToolset("feature-flags")) {
+      const fmeOrgId = envVars.HARNESS_ORG || "default";
+      // Discover an environment for this project
       let fmeEnvId = null;
       try {
         const envResult = await callTool(client, "harness_list", {
-          resource_type: "fme_environment", workspace_id: discovered.fme_workspace, size: 1,
+          resource_type: "fme_environment", org_id: fmeOrgId, project_id: PROJECT_ID, size: 1,
         });
         const envData = parse(envResult);
         const envItems = envData?.items || (Array.isArray(envData) ? envData : []);
@@ -1055,7 +1061,8 @@ async function main() {
             resource_type: "fme_feature_flag",
             action: "kill",
             feature_flag_name: discovered.fme_feature_flag,
-            workspace_id: discovered.fme_workspace,
+            org_id: fmeOrgId,
+            project_id: PROJECT_ID,
             environment_id: fmeEnvId,
             confirmation: true,
           },
@@ -1071,7 +1078,8 @@ async function main() {
             resource_type: "fme_feature_flag",
             action: "restore",
             feature_flag_name: discovered.fme_feature_flag,
-            workspace_id: discovered.fme_workspace,
+            org_id: fmeOrgId,
+            project_id: PROJECT_ID,
             environment_id: fmeEnvId,
             confirmation: true,
           },
