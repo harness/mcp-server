@@ -2127,6 +2127,72 @@ describe("harness_delete", () => {
   });
 });
 
+describe("harness_execute — segment membership risk", () => {
+  const args = {
+    resource_type: "fme_segment_definition", action: "add_keys", org_id: "o", project_id: "p",
+    params: { segment_name: "beta", environment_id: "env" }, body: { keys: ["new-member"] },
+  };
+
+  async function setup(readOnly = false) {
+    const config = makeConfig({ HARNESS_TOOLSETS: "feature-flags", HARNESS_AUTO_APPROVE_RISK: "high_write", HARNESS_READ_ONLY: readOnly });
+    const emit = vi.fn();
+    const registry = new Registry(config, { auditManager: { emit } as never });
+    const request = vi.fn().mockResolvedValue({});
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    const server = makeMcpServer("none");
+    registerExecuteTool(server, registry, makeClient(request), config);
+    return { server, request, emit };
+  }
+
+  it.each([true, "true"])("requires destructive approval for replace=%j, including an empty set", async (replace) => {
+    const { server, request, emit } = await setup();
+    const call = { ...args, params: { ...args.params, replace }, body: { keys: [] } };
+    expect(confirmationMessage(await server.call("harness_execute", call))).toContain("Replace the entire segment membership");
+    expect(request).not.toHaveBeenCalled();
+    await server.call("harness_execute", call, toolHandlerContext(undefined, ACCEPTED_CONFIRMATION));
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ params: expect.objectContaining({ replace }), body: { keys: [] } }));
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "destructive", outcome: "success" }));
+  });
+
+  it.each([false, "false", undefined])("preserves the append policy for replace=%j", async (replace) => {
+    const { server, request, emit } = await setup();
+    await server.call("harness_execute", { ...args, params: { ...args.params, replace } });
+    expect(request).toHaveBeenCalledOnce();
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "medium_write", outcome: "success" }));
+  });
+
+  it.each([
+    ["add_keys", true, ["first", "second"]],
+    ["add_keys", true, Array.from({ length: 10_000 }, (_, i) => String(i))],
+  ] as const)("requests destructive confirmation for %s with nonempty replacement %#", async (action, replace, keys) => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, action, params: { ...args.params, replace }, body: { keys } });
+    expect(confirmationMessage(result)).toContain("Replace the entire segment membership");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["add_keys", false, []], ["remove_keys", true, []], ["add_keys", true, [1]],
+    ["add_keys", true, Array(10_001).fill("key")], ["remove_keys", false, Array(10_001).fill("key")],
+  ])("rejects invalid %s keys before prompting or writing %#", async (action, replace, keys) => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, action, params: { ...args.params, replace }, body: { keys } });
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("body.keys") });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous replace values and audits read-only blocks at effective risk", async () => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, params: { ...args.params, replace: "yes" } });
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("params.replace") });
+    expect(request).not.toHaveBeenCalled();
+    const ro = await setup(true);
+    await ro.server.call("harness_execute", { ...args, params: { ...args.params, replace: true } });
+    expect(ro.request).not.toHaveBeenCalled();
+    expect(ro.emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "destructive", outcome: "blocked" }));
+  });
+});
+
 describe("harness_execute", () => {
   let server: ReturnType<typeof makeMcpServer>;
   let registry: Registry;
@@ -3516,6 +3582,9 @@ pipeline:
     expect(templateCall.method).toBe("POST");
     expect(templateCall.path).toBe("/pipeline/api/inputSets/template");
     expect(templateCall.params?.branch).toBe("feature/x");
+    expect(templateCall.params?.repoName).toBe("my-repo");
+    expect(templateCall.params?.connectorRef).toBe("gh_conn");
+    expect(templateCall.params?.storeType).toBe("REMOTE");
 
     const runCall = mockRequest.mock.calls[2]![0] as {
       method?: string;
@@ -3530,6 +3599,47 @@ pipeline:
     expect(runCall.params?.branch).toBe("feature/x");
     expect(runCall.params).not.toHaveProperty("pipelineBranchName");
     expect(runCall.params?.inputSetIdentifiers).toBeUndefined();
+  });
+
+  it("forwards remote Git context during flat-input runtime template resolution without input_set_ids", async () => {
+    const templateWithRequired = `pipeline:
+  identifier: "remote_flat_pipe"
+  variables:
+    - name: "environment"
+      type: "String"
+      value: "<+input>"
+`;
+    mockRequest
+      .mockResolvedValueOnce({ status: "SUCCESS", data: { inputSetTemplateYaml: templateWithRequired } })
+      .mockResolvedValueOnce({ data: { planExecutionId: "exec-remote-flat" } });
+
+    const result = await server.call("harness_execute", {
+      resource_type: "pipeline",
+      action: "run",
+      resource_id: "remote_flat_pipe",
+      inputs: { environment: "staging" },
+      params: {
+        store_type: "REMOTE",
+        connector_ref: "gh_conn",
+        repo_name: "my-repo",
+        pipeline_branch: "feature/x",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(mockRequest).toHaveBeenCalledTimes(2);
+
+    const templateCall = mockRequest.mock.calls[0]![0] as {
+      method?: string;
+      path?: string;
+      params?: Record<string, string | undefined>;
+    };
+    expect(templateCall.method).toBe("POST");
+    expect(templateCall.path).toBe("/pipeline/api/inputSets/template");
+    expect(templateCall.params?.branch).toBe("feature/x");
+    expect(templateCall.params?.repoName).toBe("my-repo");
+    expect(templateCall.params?.connectorRef).toBe("gh_conn");
+    expect(templateCall.params?.storeType).toBe("REMOTE");
   });
 
   it("merges input_set_ids into a full pipeline YAML STRING passed as inputs", async () => {
@@ -4751,7 +4861,7 @@ describe("approval prompt notes (confirmNote)", () => {
     return confirmationMessage(result);
   }
 
-  it("only the AI Code Review, AutoStopping, Cost Governance, Chaos load-test managed switch, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
+  it("only the expected writes set a confirmation note across all toolsets", async () => {
     const { ALL_TOOLSET_NAMES } = await import("../../src/registry/index.js");
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: ALL_TOOLSET_NAMES.join(",") }));
     const withNote: string[] = [];
@@ -4774,6 +4884,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
+      "fme_segment_definition.add_keys",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
       "package.rebuild_index",
       "package_metadata.create", "package_metadata.delete", "package_metadata.replace",

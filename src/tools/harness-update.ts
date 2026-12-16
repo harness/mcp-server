@@ -15,6 +15,7 @@ import { fieldCopy } from "./field-copy.js";
 import { updateOutputSchema, compactOutputSchema } from "./output-schemas.js";
 import { canonicalizeResourceTypes } from "../utils/canonical-resource-type.js";
 import { CodeEngineError } from "../code-engine/types.js";
+import { resolveOperationRisk } from "../registry/types.js";
 
 export function registerUpdateTool(server: McpServer, registry: Registry, client: HarnessClient, config: Config): void {
   const updatableTypes = registry.getTypesForOperation("update");
@@ -111,8 +112,6 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
 
         const expectedRevision = asString(input.expected_revision);
         const idempotencyKey = asString(input.idempotency_key);
-
-        const risk = def.operations.update!.operationPolicy.risk;
 
         // --- Scoped Resource-as-Code dry_run preview (zero write side effects; allowed in read-only mode as preview_only) ---
         if (hasPatches && dryRun === true) {
@@ -250,7 +249,7 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
                 accountId: registry.getAccountId(),
               }),
             ),
-            risk,
+            risk: resolveOperationRisk(def.operations.update.operationPolicy, prepared.updateInput),
             autoApproveRisk: config.HARNESS_AUTO_APPROVE_RISK,
             callerConfirmed: args.confirm === true,
             argsHash: confirmationArgsHash(rawArgs),
@@ -285,6 +284,8 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
           return jsonResult(applied);
         }
 
+        def.operations.update.validateInput?.(input);
+        const risk = resolveOperationRisk(def.operations.update.operationPolicy, input);
         const bodyPreview = formatBodyPreview(args.body);
         const elicit = await confirmViaElicitation({
           server,

@@ -2,6 +2,7 @@ import * as z from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { Registry } from "../registry/index.js";
 import type { HarnessClient } from "../client/harness-client.js";
+import { resolveOperationRisk } from "../registry/types.js";
 import type { Config } from "../config.js";
 import { jsonResult, errorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.js";
@@ -94,8 +95,9 @@ export function registerDeleteTool(server: McpServer, registry: Registry, client
           );
           return errorResult(reason);
         }
+        def.operations.delete.validateInput?.(input);
+        const risk = resolveOperationRisk(def.operations.delete.operationPolicy, input);
         const deleteNote = await resolveConfirmNoteAsync(def.operations.delete, input, { client, registry, accountId: registry.getAccountId() });
-        const risk = def.operations.delete!.operationPolicy.risk;
         // Same layout as create/update/execute: the note is the line under the title. It replaces the
         // generic warning because it already says what the delete does (e.g. archives, not erases).
         const deleteTitle = `Delete ${args.resource_type} "${resolvedResourceId}"?`;
