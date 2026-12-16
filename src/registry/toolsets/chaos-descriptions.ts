@@ -437,7 +437,7 @@ Step 4 — Collect probeProperties (type-specific — ask each field one turn at
       1. Connector: harness_list resource_type=connector with include_all_connectors_available_at_scope=true and type in {Prometheus, Dynatrace, AppDynamics, SignalFX, NewRelic, Datadog, Splunk} (or category=MONITORING). Show name, identifier, type, and scope. ASK the user to pick ONE. Scoped connectorRef is account.{id} (account), org.{id} (org), or the bare identifier (project). GCP Cloud Monitoring has no connector — collect gcp.serviceAccountKeyRef (+ optional projectId) instead.
       2. Query source — ASK which path: (a) recommend from a natural-language check, (b) browse the connector's query catalogue, or (c) the user supplies the query.
          (a) harness_execute chaos_probe action=recommend_apm with connector_ref (or gcp) and prompt (the check). Show rank, expression, reason, direction. ASK the user to pick ONE recommendation (or switch to b/c). Do not auto-pick.
-         (b) harness_execute chaos_probe action=list_apm_queries with connector_ref. Show id/name/expression (responses are capped; raise limit or use recommend_apm if truncated). ASK the user to pick ONE.
+         (b) harness_execute chaos_probe action=list_apm_queries with connector_ref. Show id/name/expression (responses are capped; if truncated, continue with offset=nextOffset). ASK the user to pick ONE.
          (c) Use the user's query string as-is. For AppDynamics also collect applicationName; for New Relic / Splunk Enterprise collect resultField; for Dynatrace optional aggregation (mean|max|min|last).
       3. Identity: ASK probe name (slug [a-z0-9-]+). Optional: description, tags, infrastructure_type (default Kubernetes), comparator (omit to let the server compute it), direction (send the recommendation's direction).
       4. Create: harness_execute chaos_probe action=create_apm with connector_ref (or gcp), query (the chosen expression), name, and vendor fields from the pick. Preview the payload and wait for explicit confirmation. Do NOT call harness_create for this path.
@@ -1174,7 +1174,7 @@ Do not invent queries. 405 means APM recommendations are disabled for the accoun
 
 export const descListApmProbeQueries = `List the metrics/queries an APM connector exposes (POST /v3/probes/apm/queries). No prompt and no ranking.
 
-ASK the user to pick a connector first (same picker as recommend_apm). Then call with connector_ref or connector_refs (1-5). Show id, name, expression, kind. Responses cap queries per connector (default 50, max 200 via limit); truncated=true means raise limit or use recommend_apm. ASK the user to pick a query, or accept a user-supplied query, then create_apm.`;
+ASK the user to pick a connector first (same picker as recommend_apm). Then call with connector_ref or connector_refs (1-5). Show id, name, expression, kind. Responses cap queries per connector (default 50, max 200 via limit); truncated=true means continue with offset=nextOffset until all pages are read. ASK the user to pick a query, or accept a user-supplied query, then create_apm.`;
 
 export const descCreateApmProbe = `Create apmProbe(s) from a chosen APM query (POST /v3/probes/apm/create). Prefer this over harness_create when the user picked a connector.
 
@@ -1193,6 +1193,7 @@ export const descApmTopK = `How many recommendations to return per connector (1-
 export const descApmServiceId = `Optional chaos_service identity. The server loads discovery spec so ranking can filter to that workload.`;
 export const descApmGcp = `GCP Cloud Monitoring target when there is no Harness connector. { service_account_key_ref (required), project_id? }.`;
 export const descApmQueryLimit = `Max queries to return per connector after listing (default 50, max 200). totalQueries is the full catalogue size.`;
+export const descApmQueryOffset = `Zero-based query offset per connector (default 0). When truncated=true, pass the result's nextOffset to retrieve the next page.`;
 export const descApmQuery = `Vendor query to put on the probe: recommendation expression, catalogue expression, or a user-supplied PromQL/DQL/NRQL/Datadog/SPL/AppDynamics path.`;
 export const descApmProbeName = `Probe name/slug: lowercase letters, digits, hyphens ([a-z0-9-]+).`;
 export const descApmProbeId = `Probe identity. Defaults to name.`;

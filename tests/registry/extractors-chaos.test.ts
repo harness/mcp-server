@@ -290,10 +290,44 @@ describe("chaosApmQueriesExtract", () => {
         ],
       },
       { limit: 2 },
-    ) as { results: Array<{ truncated: boolean; shown: number; totalQueries: number; queries: unknown[] }> };
-    expect(out.results[0]).toMatchObject({ truncated: true, shown: 2, totalQueries: 3 });
+    ) as { results: Array<{ truncated: boolean; shown: number; totalQueries: number; nextOffset?: number; queries: unknown[] }> };
+    expect(out.results[0]).toMatchObject({ truncated: true, shown: 2, totalQueries: 3, nextOffset: 2 });
     expect(out.results[0]!.queries).toHaveLength(2);
     expect(out.results[0]!.queries[0]).toEqual({ id: "m0", name: "m0", expression: "m0" });
+  });
+
+  it("enumerates catalogues larger than the maximum page size with nextOffset", () => {
+    const raw = {
+      succeeded: 1,
+      failed: 0,
+      results: [{
+        index: 0,
+        connectorRef: "prom",
+        status: 200,
+        totalQueries: 450,
+        queries: Array.from({ length: 450 }, (_, i) => ({ id: `m${i}` })),
+      }],
+    };
+    type Page = { offset: number; shown: number; truncated: boolean; nextOffset?: number; queries: Array<{ id: string }> };
+    const page = (input: Record<string, unknown>): Page =>
+      (chaosApmQueriesExtract(raw, input) as { results: Page[] }).results[0]!;
+
+    const first = page({ limit: 200 });
+    expect(first).toMatchObject({ offset: 0, shown: 200, truncated: true, nextOffset: 200 });
+    const second = page({ body: { limit: 200, offset: first.nextOffset } });
+    expect(second).toMatchObject({ offset: 200, shown: 200, truncated: true, nextOffset: 400 });
+    const last = page({ body: { limit: 200, offset: second.nextOffset } });
+    expect(last).toMatchObject({ offset: 400, shown: 50, truncated: false });
+    expect(last).not.toHaveProperty("nextOffset");
+    expect([...first.queries, ...second.queries, ...last.queries].map((query) => query.id))
+      .toEqual(Array.from({ length: 450 }, (_, i) => `m${i}`));
+  });
+
+  it("rejects negative, fractional, and non-numeric offsets", () => {
+    const raw = { results: [] };
+    for (const offset of [-1, 1.5, "nope"]) {
+      expect(() => chaosApmQueriesExtract(raw, { offset })).toThrow(/offset must be a non-negative integer/);
+    }
   });
 });
 

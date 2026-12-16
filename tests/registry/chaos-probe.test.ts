@@ -11,6 +11,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Registry } from "../../src/registry/index.js";
 import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
+import type { ToolResult } from "../../src/utils/response-formatter.js";
+import { registerExecuteTool } from "../../src/tools/harness-execute.js";
+import { toolHandlerContext } from "../helpers/request-context.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -872,6 +875,39 @@ describe("chaos_probe APM recommendation flow", () => {
     expect(result.results[0]).toMatchObject({ truncated: true, shown: 1 });
   });
 
+  it("list_apm_queries: applies offset locally and returns the next page cursor", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      succeeded: 1,
+      failed: 0,
+      results: [{ index: 0, connectorRef: "prom", status: 200, totalQueries: 3, queries: [{ id: "q0" }, { id: "q1" }, { id: "q2" }] }],
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", limit: 1, offset: 1 },
+    })) as { results: Array<{ offset: number; shown: number; truncated: boolean; nextOffset: number; queries: Array<{ id: string }> }> };
+
+    expect(mockRequest.mock.calls[0][0].body).toEqual({ connectorRef: "prom" });
+    expect(result.results[0]).toMatchObject({ offset: 1, shown: 1, truncated: true, nextOffset: 2 });
+    expect(result.results[0]!.queries).toEqual([{ id: "q1" }]);
+  });
+
+  it("list_apm_queries: rejects invalid offsets without calling the API", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+
+    for (const offset of [-1, 1.5, "nope"]) {
+      await expect(registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
+        org_id: "default",
+        project_id: "p",
+        body: { connector_ref: "prom", offset },
+      })).rejects.toThrow(/offset must be a non-negative integer/);
+    }
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
   it("list_apm_queries: rejects object connector_refs instead of stringifying them", async () => {
     const mockRequest = vi.fn();
     const client = makeClient(mockRequest);
@@ -966,6 +1002,136 @@ describe("chaos_probe APM recommendation flow", () => {
       body: { connector_ref: "prom", query: "up", name: "up", duration_in_min: 0 },
     })).rejects.toThrow(/duration_in_min must be an integer >= 1/);
     expect(mockRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("chaos_probe APM actions through harness_execute", () => {
+  type Tool = { handler: (...args: unknown[]) => Promise<ToolResult> };
+
+  function setup(mockRequest: ReturnType<typeof vi.fn>, overrides: Partial<Config> = {}) {
+    const tools = new Map<string, Tool>();
+    const server = {
+      server: { getClientCapabilities: () => ({ elicitation: { form: {} } }) },
+      registerTool: vi.fn((name: string, _schema: unknown, handler: Tool["handler"]) => tools.set(name, { handler })),
+    };
+    const config = makeConfig({ HARNESS_TOOLSETS: "chaos", ...overrides });
+    registerExecuteTool(server as never, new Registry(config), makeClient(mockRequest), config);
+    return {
+      mockRequest,
+      call: (args: Record<string, unknown>) =>
+        tools.get("harness_execute")!.handler(args, toolHandlerContext()),
+    };
+  }
+
+  function resultText(result: ToolResult): string {
+    return result.content.map((part) => ("text" in part ? part.text : "")).join("");
+  }
+
+  it("recommend_apm normalizes public body fields and scope", async () => {
+    const t = setup(vi.fn().mockResolvedValue({ prompt: "latency", succeeded: 1, failed: 0, results: [] }));
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "recommend_apm",
+      org_id: "default",
+      project_id: "p",
+      body: {
+        prompt: "latency",
+        connector_refs: [{ connector_ref: "prom", queries: ["http_requests_total"] }],
+        service_id: "checkout",
+        top_k: 5,
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(t.mockRequest.mock.calls[0][0]).toMatchObject({
+      method: "POST",
+      path: "/chaos/manager/api/v3/probes/apm/recommendations",
+      params: { organizationIdentifier: "default", projectIdentifier: "p" },
+      body: {
+        prompt: "latency",
+        connectorRefs: [{ connectorRef: "prom", queries: ["http_requests_total"] }],
+        serviceId: "checkout",
+        topK: 5,
+      },
+    });
+  });
+
+  it("list_apm_queries applies public limit and offset fields locally", async () => {
+    const t = setup(vi.fn().mockResolvedValue({
+      succeeded: 1,
+      failed: 0,
+      results: [{ index: 0, connectorRef: "prom", status: 200, totalQueries: 3, queries: [{ id: "q0" }, { id: "q1" }, { id: "q2" }] }],
+    }));
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "list_apm_queries",
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", limit: 1, offset: 1 },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(t.mockRequest.mock.calls[0][0].body).toEqual({ connectorRef: "prom" });
+    expect(JSON.parse(resultText(result))).toMatchObject({
+      results: [{ offset: 1, shown: 1, truncated: true, nextOffset: 2, queries: [{ id: "q1" }] }],
+    });
+  });
+
+  it("create_apm normalizes public input and proceeds as low_write without a confirmation response", async () => {
+    const t = setup(vi.fn().mockResolvedValue({ created: 1, failed: 0, results: [{ index: 0, status: 201 }] }));
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "create_apm",
+      org_id: "default",
+      project_id: "p",
+      body: {
+        connector_ref: "account.prom",
+        query: "sum(rate(http_requests_total[5m]))",
+        name: "checkout-error-rate",
+        direction: "upper",
+        application_name: "checkout",
+        result_field: "value",
+        duration_in_min: 5,
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(result).not.toHaveProperty("inputRequests");
+    expect(t.mockRequest).toHaveBeenCalledOnce();
+    expect(t.mockRequest.mock.calls[0][0]).toMatchObject({
+      method: "POST",
+      path: "/chaos/manager/api/v3/probes/apm/create",
+      params: { organizationIdentifier: "default", projectIdentifier: "p" },
+      body: [{
+        name: "checkout-error-rate",
+        query: "sum(rate(http_requests_total[5m]))",
+        connectorRef: "account.prom",
+        direction: "upper",
+        applicationName: "checkout",
+        resultField: "value",
+        durationInMin: 5,
+      }],
+    });
+  });
+
+  it("create_apm is blocked by read-only mode before confirmation or API I/O", async () => {
+    const t = setup(vi.fn(), { HARNESS_READ_ONLY: true });
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "create_apm",
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", query: "up", name: "up" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toMatch(/Read-only mode is enabled/);
+    expect(result).not.toHaveProperty("inputRequests");
+    expect(t.mockRequest).not.toHaveBeenCalled();
   });
 });
 

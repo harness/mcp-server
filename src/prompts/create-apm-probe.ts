@@ -10,11 +10,11 @@ export function registerCreateApmProbePrompt(server: McpServer): void {
       argsSchema: z.object({
         check: z
           .string()
+          .optional()
           .describe(
             "What the probe should verify, in natural language (e.g. checkout error rate stays under 1% for five minutes)",
-          )
-          .optional(),
-        projectId: z.string().describe("Project identifier").optional(),
+          ),
+        projectId: z.string().optional().describe("Project identifier"),
       }),
     },
     async ({ check, projectId }) => {
@@ -38,7 +38,7 @@ Follow this order. Pause and wait for an explicit user pick after every step. Do
 
 2. **Choose a query.** Ask whether they want (a) recommendations, (b) the connector's query catalogue, or (c) to supply the query themselves.
    - (a) harness_execute resource_type="chaos_probe" action="recommend_apm"${projectFilter} with connector_ref (or gcp) and prompt. Show rank, expression, reason, direction (plus aggregation / result_field / application_name when present). Ask them to pick ONE recommendation.
-   - (b) harness_execute resource_type="chaos_probe" action="list_apm_queries"${projectFilter} with connector_ref. Show id, name, expression. If truncated is true, raise limit (max 200) or switch to recommend_apm. Ask them to pick ONE query.
+   - (b) harness_execute resource_type="chaos_probe" action="list_apm_queries"${projectFilter} with connector_ref. Show id, name, expression. If truncated is true, continue with offset=nextOffset until all pages are read. Ask them to pick ONE query.
    - (c) Use their query string. For AppDynamics also collect application_name; for New Relic / Splunk Enterprise collect result_field; for Dynatrace optional aggregation (mean|max|min|last).
 
 3. **Identity.** Ask for name (slug [a-z0-9-]+). Optional: description, tags, infrastructure_type (default Kubernetes), comparator (omit to let the server compute it), direction (send the recommendation's direction).

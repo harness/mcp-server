@@ -123,7 +123,7 @@ import {
   descRecommendApmProbe, descListApmProbeQueries, descCreateApmProbe,
   descBodyRecommendApm, descBodyListApmQueries, descBodyCreateApm,
   descApmConnectorRef, descApmConnectorRefs, descApmListConnectorRefs, descApmPrompt, descApmTopK,
-  descApmServiceId, descApmGcp, descApmQueryLimit, descApmQuery, descApmProbeName,
+  descApmServiceId, descApmGcp, descApmQueryLimit, descApmQueryOffset, descApmQuery, descApmProbeName,
   descApmProbeId, descApmDirection, descApmAggregation, descApmResultField,
   descApmApplicationName, descApmLookback, descApmDurationInMin, descApmComparator,
   descApmCreateProbes,
@@ -623,6 +623,13 @@ function buildApmListQueriesBody(input: Record<string, unknown>): Record<string,
   if (connectorRefs.length === 0) throw new Error("connector_ref (or connector_refs) is required.");
   if (connectorRefs.length > MAX_APM_CONNECTORS) {
     throw new Error(`at most ${MAX_APM_CONNECTORS} connectors per request.`);
+  }
+  const rawOffset = b.offset;
+  if (rawOffset != null && rawOffset !== "") {
+    const offset = typeof rawOffset === "number" ? rawOffset : Number(rawOffset);
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new Error("offset must be a non-negative integer.");
+    }
   }
   return connectorRefs.length === 1
     ? { connectorRef: connectorRefs[0] }
@@ -2934,6 +2941,7 @@ export const chaosToolset: ToolsetDefinition = {
               { name: "connector_ref", type: "string", required: false, description: descApmConnectorRef },
               { name: "connector_refs", type: "array", required: false, itemType: "string", description: descApmListConnectorRefs },
               { name: "limit", type: "number", required: false, description: descApmQueryLimit },
+              { name: "offset", type: "number", required: false, description: descApmQueryOffset },
             ],
           },
         },

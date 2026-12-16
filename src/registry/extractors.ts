@@ -1696,6 +1696,16 @@ function apmQueryListLimit(input?: Record<string, unknown>): number {
   return Math.min(Math.floor(n), MAX_APM_QUERY_LIST_LIMIT);
 }
 
+function apmQueryListOffset(input?: Record<string, unknown>): number {
+  const raw = input?.offset ?? (isRecord(input?.body) ? input.body.offset : undefined);
+  if (raw == null || raw === "") return 0;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error("offset must be a non-negative integer.");
+  }
+  return n;
+}
+
 /**
  * Slim APM probe recommendations: keep the fields the agent shows and sends
  * back on create_apm. Drops nested apmProbe fragments and label catalogues.
@@ -1745,19 +1755,20 @@ export function chaosApmRecommendationsExtract(raw: unknown): unknown {
 }
 
 /**
- * Slim APM catalogue listing. Caps queries per connector (default 50, max 200)
- * and reports totalQueries so the rest stay reachable via a higher limit or
- * recommend_apm.
+ * Slim APM catalogue listing. Caps queries per connector (default 50, max 200);
+ * offset and nextOffset keep the full catalogue reachable in deterministic pages.
  */
 export function chaosApmQueriesExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
   const limit = apmQueryListLimit(input);
+  const offset = apmQueryListOffset(input);
   const results = Array.isArray(raw.results)
     ? raw.results.map((item) => {
         if (!isRecord(item)) return item;
         const all = Array.isArray(item.queries) ? item.queries.map(compactApmQuery) : [];
         const totalQueries = typeof item.totalQueries === "number" ? item.totalQueries : all.length;
-        const truncated = all.length > limit;
+        const queries = all.slice(offset, offset + limit);
+        const truncated = offset + queries.length < all.length;
         return {
           index: item.index,
           ...(item.connectorRef ? { connectorRef: item.connectorRef } : {}),
@@ -1766,9 +1777,11 @@ export function chaosApmQueriesExtract(raw: unknown, input?: Record<string, unkn
           ...(item.connector != null ? { connector: compactApmConnector(item.connector) } : {}),
           ...(item.probeType ? { probeType: item.probeType } : {}),
           totalQueries,
-          shown: Math.min(all.length, limit),
+          offset,
+          shown: queries.length,
           truncated,
-          queries: truncated ? all.slice(0, limit) : all,
+          ...(truncated ? { nextOffset: offset + queries.length } : {}),
+          queries,
         };
       })
     : [];

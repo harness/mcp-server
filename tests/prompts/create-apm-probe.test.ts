@@ -31,6 +31,18 @@ describe("create-apm-probe prompt", () => {
     expect(prompt!.description).toContain("APM probe");
   });
 
+  it("exposes descriptions on every argument (zod .optional().describe() order)", async () => {
+    const client = await createTestClient();
+    const { prompts } = await client.listPrompts();
+    const prompt = prompts.find((p) => p.name === "create-apm-probe")!;
+
+    expect(prompt.arguments).toHaveLength(2);
+    for (const arg of prompt.arguments!) {
+      expect(arg.description, `arg "${arg.name}" must have a description`).toBeTruthy();
+      expect(arg.required).toBe(false);
+    }
+  });
+
   it("is wired into registerAllPrompts", async () => {
     const client = await createTestClient(registerAllPrompts);
     const { prompts } = await client.listPrompts();
@@ -49,6 +61,7 @@ describe("create-apm-probe prompt", () => {
     expect(text).toContain("include_all_connectors_available_at_scope=true");
     expect(text).toContain('action="recommend_apm"');
     expect(text).toContain('action="list_apm_queries"');
+    expect(text).toContain("offset=nextOffset");
     expect(text).toContain('action="create_apm"');
     expect(text).toContain("Do not invent queries");
   });
