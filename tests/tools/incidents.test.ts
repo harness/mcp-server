@@ -1130,3 +1130,140 @@ describe("incident_transcript", () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 });
+
+describe("incident — key events and action items", () => {
+  let mockRequest: ReturnType<typeof vi.fn>;
+  let getServer: ReturnType<typeof makeMcpServer>;
+  let execServer: ReturnType<typeof makeMcpServer>;
+
+  beforeEach(async () => {
+    mockRequest = vi.fn().mockResolvedValue({});
+    getServer = makeMcpServer();
+    execServer = makeMcpServer("accept");
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerGetTool(getServer, new Registry(makeConfig()), makeClient(mockRequest));
+    registerExecuteTool(execServer, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
+  });
+
+  it("incident get keeps key event and action item ids and authorship", async () => {
+    mockRequest.mockResolvedValueOnce({
+      prettyId: "INC-42",
+      keyEvents: [{ id: "ke-1", timestamp: 5, details: "deploy rolled back", aiGenerated: true, internal: "x" }],
+      actionItems: [{
+        id: "ai-1",
+        value: "Add a pool size alert",
+        details: "page at 90%",
+        complete: false,
+        assignee: { userId: "u1", displayName: "Pat", email: "pat@example.com", extra: 1 },
+        dueDate: 1798761600000,
+        aiGenerated: false,
+        internal: "x",
+      }],
+    });
+    const data = parseResult(
+      await getServer.call("harness_get", { resource_type: "incident", resource_id: "INC-42" }),
+    ) as Record<string, unknown>;
+    expect(data.keyEvents).toEqual([{ id: "ke-1", timestamp: 5, details: "deploy rolled back", aiGenerated: true }]);
+    expect(data.actionItems).toEqual([{
+      id: "ai-1",
+      value: "Add a pool size alert",
+      details: "page at 90%",
+      complete: false,
+      assignee: { userId: "u1", displayName: "Pat", email: "pat@example.com" },
+      dueDate: 1798761600000,
+      aiGenerated: false,
+    }]);
+  });
+
+  it("incident list reports action items as a count", async () => {
+    const listServer = makeMcpServer();
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(listServer, new Registry(makeConfig()), makeClient(mockRequest));
+    mockRequest.mockResolvedValueOnce({ entities: [{ prettyId: "INC-1", actionItems: [{ id: "a" }, { id: "b" }] }], totalCount: 1 });
+    const data = parseResult(await listServer.call("harness_list", { resource_type: "incident" })) as {
+      items: Array<Record<string, unknown>>;
+    };
+    expect(data.items[0]!.actionItems).toBe(2);
+  });
+
+  it.each([
+    ["add_key_event", {}, "POST", "/key-events", { details: "rolled back", timestamp: 5 }],
+    ["update_key_event", { key_event_id: "ke-1" }, "PATCH", "/key-events/ke-1", { details: "rolled back at 14:05" }],
+    ["remove_key_event", { key_event_id: "ke-1" }, "POST", "/key-events/ke-1/remove", { reason: "duplicate" }],
+    ["add_action_item", {}, "POST", "/action-items", { value: "Add an alert", dueDate: 1798761600000 }],
+    ["update_action_item", { action_item_id: "ai-1" }, "PATCH", "/action-items/ai-1", { complete: true }],
+    ["remove_action_item", { action_item_id: "ai-1" }, "POST", "/action-items/ai-1/remove", { reason: "wrong" }],
+  ])("%s sends %s to the incident's %s path", async (action, params, method, suffix, body) => {
+    const result = await execServer.call("harness_execute", {
+      resource_type: "incident",
+      action,
+      resource_id: "INC-42",
+      params,
+      body,
+      confirm: true,
+    });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
+    expect(callArgs.method).toBe(method);
+    expect(callArgs.path).toBe(`/gateway/ir/tp/api/v1/mc/incidents/INC-42${suffix}`);
+    expect(callArgs.body).toEqual(body);
+  });
+
+  it("update_action_item sends an explicit null to unassign and clear the due date", async () => {
+    await execServer.call("harness_execute", {
+      resource_type: "incident",
+      action: "update_action_item",
+      resource_id: "INC-42",
+      params: { action_item_id: "ai-1" },
+      body: { assigneeHarnessUserId: null, dueDate: null, details: null },
+    });
+    const callArgs = mockRequest.mock.calls[0]![0] as { body: unknown };
+    // Only the clearable fields keep their null; others are still stripped.
+    expect(callArgs.body).toEqual({ assigneeHarnessUserId: null, dueDate: null });
+  });
+
+  it("returns the projected key event and action item from add", async () => {
+    mockRequest.mockResolvedValueOnce({ id: "ke-9", timestamp: 7, details: "x", aiGenerated: true, internal: 1 });
+    const data = parseResult(await execServer.call("harness_execute", {
+      resource_type: "incident",
+      action: "add_key_event",
+      resource_id: "INC-42",
+      body: { details: "x" },
+    }));
+    expect(data).toEqual({ id: "ke-9", timestamp: 7, details: "x", aiGenerated: true });
+  });
+
+  it.each([
+    ["remove_key_event", { key_event_id: "ke-1" }],
+    ["remove_action_item", { action_item_id: "ai-1" }],
+  ])("%s asks for confirmation before calling the API", async (action, params) => {
+    const result = await execServer.call("harness_execute", {
+      resource_type: "incident",
+      action,
+      resource_id: "INC-42",
+      params,
+      body: { reason: "wrong" },
+    }, toolHandlerContext() as Record<string, unknown>);
+    expect(result).toMatchObject({ resultType: "input_required" });
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["add_key_event", {}, "details"],
+    ["update_key_event", {}, "key_event_id"],
+    ["add_action_item", {}, "value"],
+    ["update_action_item", {}, "action_item_id"],
+  ])("%s rejects missing %s before calling the API", async (action, params, missing) => {
+    const result = await execServer.call("harness_execute", {
+      resource_type: "incident",
+      action,
+      resource_id: "INC-42",
+      params,
+      body: {},
+    });
+    expect(result.isError).toBe(true);
+    expect((parseResult(result) as { error: string }).error).toContain(missing);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+});

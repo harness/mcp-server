@@ -3257,7 +3257,9 @@ export {
 } from "./extractors/scs.js";
 
 export {
+  actionItemExtract,
   addRootCauseTheoryExtract,
+  adhocInvestigationGetExtract,
   alertGetExtract,
   deployGetExtract,
   extractCostCategoryFilterPanel,
@@ -3267,8 +3269,10 @@ export {
   incidentGetExtract,
   infrastructureExtract,
   infrastructurePageExtract,
+  keyEventExtract,
   observabilityEvalExtract,
   observabilityEvalListExtract,
+  projectAdhocInvestigation,
   projectAlert,
   projectIncident,
   queryableTypeSummaryExtract,
@@ -3277,6 +3281,8 @@ export {
   schemaTypesExtract,
   scorecardStatsExtract,
   securityIssueListExtract,
+  sessionSubscriptionExtract,
+  slackThreadReplyExtract,
   transcriptGetExtract,
   transcriptListExtract,
   unifiedSearchExecuteExtract,

@@ -126,6 +126,38 @@ function projectRootCauseTheory(t: unknown): unknown {
   return out;
 }
 
+/** An incident key event, with the id and authorship its update and remove actions need. */
+function projectIncidentKeyEvent(e: unknown): unknown {
+  if (!isRecord(e)) return e;
+  const out: Record<string, unknown> = {};
+  if (typeof e.id === "string") out.id = e.id;
+  if (typeof e.timestamp === "number") out.timestamp = e.timestamp;
+  if (typeof e.status === "string") out.status = e.status;
+  if (typeof e.details === "string") out.details = e.details;
+  if (typeof e.aiGenerated === "boolean") out.aiGenerated = e.aiGenerated;
+  return out;
+}
+
+/** An action item (ActionItemInfo): an incident's action item or an ad hoc investigation's next action. */
+function projectActionItem(a: unknown): unknown {
+  if (!isRecord(a)) return a;
+  const out: Record<string, unknown> = {};
+  if (typeof a.id === "string") out.id = a.id;
+  if (typeof a.value === "string") out.value = a.value;
+  if (typeof a.details === "string") out.details = a.details;
+  if (typeof a.complete === "boolean") out.complete = a.complete;
+  if (isRecord(a.assignee)) {
+    const assignee: Record<string, unknown> = {};
+    for (const key of ["userId", "displayName", "email"]) {
+      if (typeof a.assignee[key] === "string") assignee[key] = a.assignee[key];
+    }
+    out.assignee = assignee;
+  }
+  if (typeof a.dueDate === "number") out.dueDate = a.dueDate;
+  if (typeof a.aiGenerated === "boolean") out.aiGenerated = a.aiGenerated;
+  return out;
+}
+
 export function projectIncident(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
   const slim: Record<string, unknown> = {};
   if (typeof raw.prettyId === "string") slim.prettyId = raw.prettyId;
@@ -159,7 +191,10 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
     if (typeof raw[key] === "number") slim[key] = raw[key];
   }
   if (Array.isArray(raw.keyEvents)) {
-    slim.keyEvents = verbose ? raw.keyEvents.map(projectKeyEvent) : raw.keyEvents.length;
+    slim.keyEvents = verbose ? raw.keyEvents.map(projectIncidentKeyEvent) : raw.keyEvents.length;
+  }
+  if (Array.isArray(raw.actionItems)) {
+    slim.actionItems = verbose ? raw.actionItems.map(projectActionItem) : raw.actionItems.length;
   }
   if (Array.isArray(raw.rootCauseTheories)) {
     slim.rootCauseTheories = verbose
@@ -194,6 +229,78 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
     const issues = raw[key];
     if (Array.isArray(issues) && issues.length > 0) out[key] = issues.map(projectRelatedActivityIssue);
   }
+  return out;
+}
+
+export function keyEventExtract(raw: unknown): unknown {
+  return projectIncidentKeyEvent(raw);
+}
+
+export function actionItemExtract(raw: unknown): unknown {
+  return projectActionItem(raw);
+}
+
+// ── Ad hoc investigations ───────────────────────────────────────────────────
+
+const ADHOC_INVESTIGATION_LIST_TEXT_MAX = 400;
+
+function projectSlackThread(t: unknown): unknown {
+  if (!isRecord(t)) return t;
+  const out: Record<string, unknown> = {};
+  for (const key of ["teamId", "channelId", "threadTs", "permalink"]) {
+    if (typeof t[key] === "string") out[key] = t[key];
+  }
+  return out;
+}
+
+/**
+ * An ad hoc investigation (AdhocInvestigationResponse). The list view drops the question, which
+ * `title` already abbreviates, and truncates the summary; the backend already omits findings,
+ * hypotheses and next actions from list items.
+ */
+export function projectAdhocInvestigation(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of ["publicId", "projectId", "url", "title", "status", "cosmosSessionId"]) {
+    if (typeof raw[key] === "string") slim[key] = raw[key];
+  }
+  if (verbose && typeof raw.question === "string") slim.question = raw.question;
+  if (typeof raw.summary === "string") {
+    slim.summary = verbose || raw.summary.length <= ADHOC_INVESTIGATION_LIST_TEXT_MAX
+      ? raw.summary
+      : `${raw.summary.slice(0, ADHOC_INVESTIGATION_LIST_TEXT_MAX)}… [truncated — use harness_get for the full summary]`;
+  }
+  if (typeof raw.findings === "string") slim.findings = raw.findings;
+  if (isRecord(raw.slackThread)) slim.slackThread = projectSlackThread(raw.slackThread);
+  if (Array.isArray(raw.hypotheses)) slim.hypotheses = raw.hypotheses.map(projectRootCauseTheory);
+  if (typeof raw.hypothesesSha === "string") slim.hypothesesSha = raw.hypothesesSha;
+  if (Array.isArray(raw.nextActions)) slim.nextActions = raw.nextActions.map(projectActionItem);
+  for (const key of ["hypothesisCount", "nextActionCount", "createdAt"]) {
+    if (typeof raw[key] === "number") slim[key] = raw[key];
+  }
+  // Start returns whether it created the record or found the Slack thread's existing one.
+  if (typeof raw.created === "boolean") slim.created = raw.created;
+  return slim;
+}
+
+export function adhocInvestigationGetExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  return projectAdhocInvestigation(raw, true);
+}
+
+export function slackThreadReplyExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  if (typeof raw.ts === "string") out.ts = raw.ts;
+  if (typeof raw.permalink === "string") out.permalink = raw.permalink;
+  if (typeof raw.truncated === "boolean") out.truncated = raw.truncated;
+  return out;
+}
+
+export function sessionSubscriptionExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  if (typeof raw.webhookId === "string") out.webhookId = raw.webhookId;
+  if (isRecord(raw.filter)) out.filter = raw.filter;
   return out;
 }
 
