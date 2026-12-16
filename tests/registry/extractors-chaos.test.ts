@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   chaosActionExtract,
+  chaosApmQueriesExtract,
+  chaosApmRecommendationsExtract,
   chaosDashboardListExtract,
   chaosDRTestListExtract,
   chaosExperimentListExtract,
@@ -188,6 +190,109 @@ describe("chaos v3 list extractors", () => {
       total: 4,
       counts: { all: 4, favourites: 1 },
     });
+  });
+});
+
+describe("chaosApmRecommendationsExtract", () => {
+  it("keeps rankable fields and drops apmProbe plus label catalogues", () => {
+    expect(
+      chaosApmRecommendationsExtract({
+        prompt: "checkout errors",
+        succeeded: 1,
+        failed: 0,
+        results: [
+          {
+            index: 0,
+            connectorRef: "prom",
+            status: 200,
+            connector: { ref: "prom", name: "Prom", type: "Prometheus", probeType: "Prometheus", url: "http://p", secret: "x" },
+            probeType: "Prometheus",
+            totalQueries: 80,
+            rankedQueries: 3,
+            recommendations: [
+              {
+                rank: 1,
+                expression: "sum(rate(http_requests_total{code=~\"5..\"}[5m]))",
+                direction: "upper",
+                reason: "5xx rate",
+                source: "llm",
+                score: 0.9,
+                apmProbe: { type: "Prometheus", prometheusProbeInputs: { query: "x" } },
+                query: {
+                  id: "http_requests_total",
+                  name: "http_requests_total",
+                  kind: "counter",
+                  labels: { code: ["200", "500"] },
+                  expression: "http_requests_total",
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      prompt: "checkout errors",
+      succeeded: 1,
+      failed: 0,
+      results: [
+        {
+          index: 0,
+          connectorRef: "prom",
+          status: 200,
+          connector: { ref: "prom", name: "Prom", type: "Prometheus", probeType: "Prometheus", url: "http://p" },
+          probeType: "Prometheus",
+          totalQueries: 80,
+          rankedQueries: 3,
+          recommendations: [
+            {
+              rank: 1,
+              expression: "sum(rate(http_requests_total{code=~\"5..\"}[5m]))",
+              direction: "upper",
+              score: 0.9,
+              reason: "5xx rate",
+              source: "llm",
+              query: {
+                id: "http_requests_total",
+                name: "http_requests_total",
+                kind: "counter",
+                expression: "http_requests_total",
+              },
+            },
+          ],
+        },
+      ],
+    });
+  });
+});
+
+describe("chaosApmQueriesExtract", () => {
+  it("caps queries per connector and reports truncation", () => {
+    const queries = Array.from({ length: 3 }, (_, i) => ({
+      id: `m${i}`,
+      name: `m${i}`,
+      expression: `m${i}`,
+      labels: { job: ["a"] },
+    }));
+    const out = chaosApmQueriesExtract(
+      {
+        succeeded: 1,
+        failed: 0,
+        results: [
+          {
+            index: 0,
+            connectorRef: "prom",
+            status: 200,
+            probeType: "Prometheus",
+            totalQueries: 3,
+            queries,
+          },
+        ],
+      },
+      { limit: 2 },
+    ) as { results: Array<{ truncated: boolean; shown: number; totalQueries: number; queries: unknown[] }> };
+    expect(out.results[0]).toMatchObject({ truncated: true, shown: 2, totalQueries: 3 });
+    expect(out.results[0]!.queries).toHaveLength(2);
+    expect(out.results[0]!.queries[0]).toEqual({ id: "m0", name: "m0", expression: "m0" });
   });
 });
 

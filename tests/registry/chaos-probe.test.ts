@@ -773,6 +773,171 @@ describe("chaos_probe create — apmProbe (Prometheus)", () => {
   });
 });
 
+describe("chaos_probe APM recommendation flow", () => {
+  let registry: Registry;
+
+  beforeEach(() => {
+    registry = new Registry(makeConfig());
+  });
+
+  it("recommend_apm: POSTs scoped connectorRef + prompt and does not inject scope into the body", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ prompt: "up", succeeded: 1, failed: 0, results: [] });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+      org_id: "default",
+      project_id: "ChaosDev1",
+      body: { connector_ref: "account.prom", prompt: "checkout error rate stays under 1%", top_k: 5, service_id: "checkout" },
+    });
+
+    expect(mockRequest).toHaveBeenCalledOnce();
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/chaos/manager/api/v3/probes/apm/recommendations");
+    expect(call.timeoutMs).toBe(120_000);
+    expect(call.params).toMatchObject({
+      organizationIdentifier: "default",
+      projectIdentifier: "ChaosDev1",
+    });
+    expect(call.body).toEqual({
+      prompt: "checkout error rate stays under 1%",
+      connectorRef: "account.prom",
+      serviceId: "checkout",
+      topK: 5,
+    });
+    expect(call.body).not.toHaveProperty("orgIdentifier");
+    expect(call.body).not.toHaveProperty("projectIdentifier");
+  });
+
+  it("recommend_apm: maps connector_refs with per-connector query filters", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ prompt: "up", succeeded: 1, failed: 0, results: [] });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: {
+        prompt: "latency",
+        connector_refs: [{ connector_ref: "prom", queries: ["http_requests_total", ""] }, "dynatrace"],
+      },
+    });
+
+    expect(mockRequest.mock.calls[0][0].body).toEqual({
+      prompt: "latency",
+      connectorRefs: [
+        { connectorRef: "prom", queries: ["http_requests_total"] },
+        { connectorRef: "dynatrace" },
+      ],
+    });
+  });
+
+  it("recommend_apm: rejects missing prompt and connector", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+    await expect(
+      registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+        org_id: "default",
+        project_id: "p",
+        body: { prompt: "up" },
+      }),
+    ).rejects.toThrow(/connector_ref/);
+    await expect(
+      registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+        org_id: "default",
+        project_id: "p",
+        body: { connector_ref: "prom" },
+      }),
+    ).rejects.toThrow(/prompt is required/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("list_apm_queries: POSTs connectorRef and passes limit only to the extractor", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      succeeded: 1,
+      failed: 0,
+      results: [{ index: 0, connectorRef: "prom", status: 200, totalQueries: 2, queries: [{ id: "up" }, { id: "http_requests_total" }] }],
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", limit: 1 },
+    })) as { results: Array<{ truncated: boolean; shown: number }> };
+
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.path).toBe("/chaos/manager/api/v3/probes/apm/queries");
+    expect(call.body).toEqual({ connectorRef: "prom" });
+    expect(result.results[0]).toMatchObject({ truncated: true, shown: 1 });
+  });
+
+  it("create_apm: POSTs a JSON array and maps snake_case vendor fields", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ created: 1, failed: 0, results: [{ index: 0, status: 201 }] });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "chaos_probe", "create_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: {
+        connector_ref: "account.prom",
+        query: "sum(rate(http_requests_total[5m]))",
+        name: "checkout-error-rate",
+        direction: "upper",
+        application_name: "checkout",
+        result_field: "value",
+        duration_in_min: 5,
+      },
+    });
+
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/chaos/manager/api/v3/probes/apm/create");
+    expect(call.body).toEqual([
+      {
+        name: "checkout-error-rate",
+        query: "sum(rate(http_requests_total[5m]))",
+        connectorRef: "account.prom",
+        direction: "upper",
+        applicationName: "checkout",
+        resultField: "value",
+        durationInMin: 5,
+      },
+    ]);
+    expect(Array.isArray(call.body)).toBe(true);
+    expect(call.body[0]).not.toHaveProperty("orgIdentifier");
+  });
+
+  it("create_apm: accepts probes[] and a user-supplied query without a recommendation", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ created: 1, failed: 0, results: [] });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "chaos_probe", "create_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: {
+        probes: [{ connector_ref: "prom", query: "up", name: "custom-up" }],
+      },
+    });
+
+    expect(mockRequest.mock.calls[0][0].body).toEqual([
+      { name: "custom-up", query: "up", connectorRef: "prom" },
+    ]);
+  });
+
+  it("create_apm: rejects a probe with no connector or query", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+    await expect(
+      registry.dispatchExecute(client, "chaos_probe", "create_apm", {
+        org_id: "default",
+        project_id: "p",
+        body: { name: "x" },
+      }),
+    ).rejects.toThrow(/query is required/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+});
+
 describe("coerceBody fail-loud on malformed JSON body", () => {
   let registry: Registry;
 

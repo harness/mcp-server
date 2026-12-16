@@ -6,7 +6,7 @@ IMPORTANT: If user refers to Chaos or Resilience Testing both are same, but use 
 PRIMITIVES (the building blocks of every experiment):
 - Fault — a single failure injection step (e.g. pod-delete, gcp-vm-kill, disk-fill, network-loss). Built-in or custom; lives in a chaos hub. Resource: chaos_fault.
 - Action — a non-failure step used for setup/teardown (delay, customScript, container exec). Resource: chaos_action.
-- Probe — a continuous health check that runs alongside the experiment (httpProbe, cmdProbe, promProbe, k8sProbe, sloProbe, datadogProbe, etc.). Probe verdicts produce the resiliency score. Resource: chaos_probe.
+- Probe — a continuous health check that runs alongside the experiment (httpProbe, cmdProbe, promProbe, k8sProbe, sloProbe, datadogProbe, apmProbe, etc.). Probe verdicts produce the resiliency score. Resource: chaos_probe. For connector-backed APM probes: pick a connector, then chaos_probe execute recommend_apm or list_apm_queries, then create_apm.
 - Experiment — a manifest combining one or more faults + actions + probes, plus runtime variables. Resource: chaos_experiment. Supports run/stop. The same primitives have template forms (chaos_fault_template, chaos_action_template, chaos_probe_template, chaos_experiment_template) that live in chaos hubs (chaos_hub) and are instantiated via the create_from_template execute action.
 
 INFRASTRUCTURE LAYER (where experiments execute):
@@ -97,7 +97,8 @@ Supports get.`;
 export const descChaosProbe = `Chaos resilience probe — declarative health checker that monitors application health before, during, and after a fault and determines the fault outcome.
 Types: HTTP, CMD, Prometheus, K8s, SLO, Datadog, Dynatrace, Container, APM. Infra: Kubernetes, Linux, Windows.
 Must be disabled before deleting; default (system) probes cannot be deleted or disabled.
-Supports list, get, create, delete, and execute actions: enable, verify, get_manifest, list_metadata. Use list_metadata when you only need identity, name, description, and tags. Probe list_metadata search matches name, not probe_id; filter by id with identifiers.
+Supports list, get, create, delete, and execute actions: enable, verify, get_manifest, list_metadata, recommend_apm, list_apm_queries, create_apm. Use list_metadata when you only need identity, name, description, and tags. Probe list_metadata search matches name, not probe_id; filter by id with identifiers.
+For APM/connector probes, do not invent PromQL: ask the user to pick a connector, then recommend_apm (or list_apm_queries / a user-supplied query) and create_apm.
 Note: the v2 list caps page size at 50; values above 50 are silently clipped. list_metadata uses the v3 cap of 100.`;
 
 export const descChaosExperimentTemplate = `Reusable, versioned chaos experiment template stored in a ChaosHub (Git-backed repository).
@@ -431,14 +432,16 @@ Step 4 — Collect probeProperties (type-specific — ask each field one turn at
   - k8sProbe (Kubernetes infra ONLY): version (required, e.g. "v1"), resource (required, plural lowercase, e.g. "deployments"), operation (required, one of: "create" | "delete" | "present" | "absent"). Optional: group (e.g. "apps" for Deployments; omit for core resources like Pods/ConfigMaps), namespace, resourceNames (comma-separated specific names), fieldSelector (e.g. "metadata.name=checkout"), labelSelector (e.g. "app=checkout"). Prefer "present"/"absent" for steady-state liveness assertions; reserve "create"/"delete" for action probes.
   - datadogProbe (Kubernetes + Linux): datadogSite (required, host only — e.g. "us5.datadoghq.com", "datadoghq.com", "datadoghq.eu", "ap1.datadoghq.com"; see https://docs.datadoghq.com/getting_started/site/), datadogCredentialsSecretName (REQUIRED on Kubernetes — name of k8s secret containing "dd-api-key" and "dd-app-key"; ignored on Linux). Source — EXACTLY ONE of metrics XOR syntheticsTest; ASK which one and never set both. metrics: query (Datadog metrics query string), timeFrame (relative range matching /^now-\\d+[smh]$/ — e.g. "now-1m", "now-5m", "now-1h"; plain "now" is INVALID), comparator (type MUST be "float", criteria from {== | != | >= | <= | > | <}, value as numeric string). syntheticsTest: testType ("api" | "browser") + publicId (Datadog Public ID of the test).
   - dynatraceProbe (Kubernetes + Linux infra; NOT Windows): endpoint (required, Dynatrace tenant URL — e.g. "https://abc.live.dynatrace.com" SaaS or "https://abc.dynatrace-managed.com/e/<env-id>" Managed), timeFrame (required, e.g. "now-1m" / "now-5m" / "now-1h" — Dynatrace expression syntax setting the aggregation window), metrics (required object with metricsSelector e.g. "builtin:host.cpu.usage" + entitySelector e.g. "type(HOST)"; both required), comparator (required: type MUST be "float" since Dynatrace metrics are numeric, criteria from {== | != | >= | <= | > | <}, value as a numeric string). Optional: apiTokenSecretName (Kubernetes secret holding the Dynatrace API token).
-  - apmProbe (NOT promProbe — see Step 1 reminder): apmProbe wraps an APM backend via a Harness CONNECTOR. If the user has only a Prometheus URL and no Harness Prometheus connector, redirect them to promProbe and stop. Otherwise ASK apm_type from { Prometheus | AppDynamics | SplunkObservability | Dynatrace | NewRelic | GcpCloudMonitoring | Datadog | SplunkEnterprise }. Phase 1 — Prometheus is the only structured sub-type; the others are passthrough (walk the user through inputs per the Harness API).
-    Prometheus sub-flow (apm_type=Prometheus — uses a Harness Prometheus CONNECTOR, NOT a raw URL; run sub-steps in order, pause after each):
-      Step 4-B (connector picker — REQUIRED MCP call): Call harness_list resource_type=connector with type=Prometheus, include_all_connectors_available_at_scope=true (and the user's resource_scope; default project). Show the returned connectors (name, identifier, scope) and ASK the user to pick ONE — store its identifier as connectorID (the bare identifier string, NOT a connectorRef expression and NOT a URL). Do NOT proceed without an explicit pick. If the list is empty, tell the user no Prometheus connector exists and offer either to create one (separate flow) or to use promProbe instead.
-      Step 4-C (TLS config — optional): ASK whether the user wants TLS (yes|no). If yes, for EACH of caCrt / clientCrt / key (any subset is allowed): call harness_list resource_type=secret with type=SecretText, include_all_secrets_accessible_at_scope=true. Show the list, ASK the user to pick ONE secret per field. Wrap each as { identifier: "secrets.getValue(\\"<secretId>\\")" } — this shape is apmProbe-specific and DIFFERS from promProbe.tlsConfig (which uses plain caFile/certFile/keyFile string paths). Then ASK insecureSkipVerify (true|false).
-      Step 4-D (query — REQUIRED): ASK the user for the PromQL query (free text). Same query language as promProbe.query, but it will execute against the connector-resolved endpoint, not a URL provided here.
-      Step 4-E (comparator — REQUIRED): comparator.type is locked to "float" (do NOT ask). ASK criteria from { == | != | >= | <= | > | < } and value (numeric string).
-      Assemble probe_properties.apmProbe = { comparator, type: "Prometheus", prometheusProbeInputs: { connectorID, query, tlsConfig? } } and continue to Step 5.
-    For other apm_type values (AppDynamics/SplunkObservability/Dynatrace/NewRelic/GcpCloudMonitoring/Datadog/SplunkEnterprise) the connector list call uses a per-type connector type — for SplunkObservability use connector type "SignalFX", for SplunkEnterprise use "Splunk", others use the apm_type name verbatim. Inputs object key is <camel(apm_type)>ProbeInputs (e.g. appDynamicsProbeInputs, datadogApmProbeInputs). These remain passthrough until Phase 2.
+  - apmProbe (NOT promProbe): wraps an APM backend via a Harness CONNECTOR. If the user has only a Prometheus URL and no connector, redirect them to promProbe and stop.
+    PREFERRED APM FLOW — do not assemble probe_properties.apmProbe yourself. Pause after each step:
+      1. Connector: harness_list resource_type=connector with include_all_connectors_available_at_scope=true and type in {Prometheus, Dynatrace, AppDynamics, SignalFX, NewRelic, Datadog, Splunk} (or category=MONITORING). Show name, identifier, type, and scope. ASK the user to pick ONE. Scoped connectorRef is account.{id} (account), org.{id} (org), or the bare identifier (project). GCP Cloud Monitoring has no connector — collect gcp.serviceAccountKeyRef (+ optional projectId) instead.
+      2. Query source — ASK which path: (a) recommend from a natural-language check, (b) browse the connector's query catalogue, or (c) the user supplies the query.
+         (a) harness_execute chaos_probe action=recommend_apm with connector_ref (or gcp) and prompt (the check). Show rank, expression, reason, direction. ASK the user to pick ONE recommendation (or switch to b/c). Do not auto-pick.
+         (b) harness_execute chaos_probe action=list_apm_queries with connector_ref. Show id/name/expression (responses are capped; raise limit or use recommend_apm if truncated). ASK the user to pick ONE.
+         (c) Use the user's query string as-is. For AppDynamics also collect applicationName; for New Relic / Splunk Enterprise collect resultField; for Dynatrace optional aggregation (mean|max|min|last).
+      3. Identity: ASK probe name (slug [a-z0-9-]+). Optional: description, tags, infrastructure_type (default Kubernetes), comparator (omit to let the server compute it), direction (send the recommendation's direction).
+      4. Create: harness_execute chaos_probe action=create_apm with connector_ref (or gcp), query (the chosen expression), name, and vendor fields from the pick. Preview the payload and wait for explicit confirmation. Do NOT call harness_create for this path.
+    FALLBACK (TLS, comparator lock-in, or the user insists on harness_create): Prometheus sub-type uses prometheusProbeInputs.connectorID (bare identifier) + query + optional tlsConfig { caCrt/clientCrt/key: { identifier: "secrets.getValue(\\"<secretId>\\")" }, insecureSkipVerify }. comparator.type is float. Other apm_type values remain passthrough (<camel(type)>ProbeInputs; SignalFX connector for SplunkObservability, Splunk connector for SplunkEnterprise).
   - Other types (sloProbe, containerProbe): supply the matching camelCase key under probe_properties per the Harness API. Walk the user through the relevant fields — do NOT pre-pick anything.
   Do NOT pre-pick ANY field, even ones with sensible defaults.
  Strictly follow the order of steps and don't skip any step. Now move to Step 5.
@@ -1158,6 +1161,48 @@ Use is_bulk_update=true to enable/disable across all experiments that reference 
 Default (system) probes cannot be enabled or disabled.`;
 export const descVerifyProbe = `Mark a chaos probe as verified or unverified. Verified probes are trusted and validated for use in experiments.
 Pass verify=true to verify, false to unverify. Default (system) probes cannot be verified or unverified.`;
+
+export const descRecommendApmProbe = `Recommend APM queries for a chaos apmProbe from a natural-language check (POST /v3/probes/apm/recommendations). This is a read: it does not create a probe.
+
+Required workflow — pause after each step; never auto-pick:
+1. ASK the user to pick an APM connector. harness_list resource_type=connector include_all_connectors_available_at_scope=true with type in {Prometheus, Dynatrace, AppDynamics, SignalFX, NewRelic, Datadog, Splunk} (or category=MONITORING). Show name, identifier, type, scope. Scoped connector_ref: account.{id} | org.{id} | project bare id. GCP Cloud Monitoring: send gcp.service_account_key_ref (+ optional gcp.project_id) instead of a connector.
+2. ASK for the check as prompt (e.g. "checkout error rate stays under 1% for five minutes"). Optional: service_id (chaos_service identity) so ranking can filter to that workload; top_k 1-10 (default 3); connector_refs[].queries to rank a named subset.
+3. Call this action. Show each result's rank, expression, reason, direction (and aggregation / resultField / query.applicationName when present). ASK the user to pick ONE (or to list_apm_queries / supply their own query).
+4. Create with action=create_apm using connector_ref (or gcp), query=the pick's expression, name, direction, and vendor fields from the pick.
+
+Do not invent queries. 405 means APM recommendations are disabled for the account.`;
+
+export const descListApmProbeQueries = `List the metrics/queries an APM connector exposes (POST /v3/probes/apm/queries). No prompt and no ranking.
+
+ASK the user to pick a connector first (same picker as recommend_apm). Then call with connector_ref or connector_refs (1-5). Show id, name, expression, kind. Responses cap queries per connector (default 50, max 200 via limit); truncated=true means raise limit or use recommend_apm. ASK the user to pick a query, or accept a user-supplied query, then create_apm.`;
+
+export const descCreateApmProbe = `Create apmProbe(s) from a chosen APM query (POST /v3/probes/apm/create). Prefer this over harness_create when the user picked a connector.
+
+Required: connector_ref (or gcp) + query + name (slug [a-z0-9-]+). query is the recommendation expression, a catalogue expression, or a user-supplied query in the vendor language (PromQL, DQL, NRQL, Datadog metrics, SPL, AppDynamics path).
+Send back from a recommendation when present: direction, aggregation (Dynatrace mean|max|min|last), resultField (New Relic / Splunk Enterprise), applicationName (AppDynamics). Optional: probe_id (defaults to name), description, tags, lookback, duration_in_min, infrastructure_type (default Kubernetes), comparator (omit to let the server compute it from recent values), run_properties.
+Preview the payload and wait for explicit confirmation. Body may be one probe object or probes: []. Max 25 per call.`;
+
+export const descBodyRecommendApm = `APM query recommendation body. Scope is the query string only (do not send accountId/orgId/projectId).`;
+export const descBodyListApmQueries = `APM query catalogue body. Scope is the query string only.`;
+export const descBodyCreateApm = `APM probe create body. One probe object or { probes: [...] }. Scope is the query string only.`;
+export const descApmConnectorRef = `Scoped Harness connector id: account.{identifier}, org.{identifier}, or the project-level identifier. Discover via harness_list resource_type=connector include_all_connectors_available_at_scope=true.`;
+export const descApmConnectorRefs = `1-5 connectors. Each entry is a string connector_ref or { connector_ref, queries? } (queries filters the catalogue to those metric/query names). Send either connector_ref or connector_refs, not both.`;
+export const descApmPrompt = `Natural-language check the probe should enforce, e.g. "checkout error rate stays under 1% for five minutes".`;
+export const descApmTopK = `How many recommendations to return per connector (1-10, default 3).`;
+export const descApmServiceId = `Optional chaos_service identity. The server loads discovery spec so ranking can filter to that workload.`;
+export const descApmGcp = `GCP Cloud Monitoring target when there is no Harness connector. { service_account_key_ref (required), project_id? }.`;
+export const descApmQueryLimit = `Max queries to return per connector after listing (default 50, max 200). totalQueries is the full catalogue size.`;
+export const descApmQuery = `Vendor query to put on the probe: recommendation expression, catalogue expression, or a user-supplied PromQL/DQL/NRQL/Datadog/SPL/AppDynamics path.`;
+export const descApmProbeName = `Probe name/slug: lowercase letters, digits, hyphens ([a-z0-9-]+).`;
+export const descApmProbeId = `Probe identity. Defaults to name.`;
+export const descApmDirection = `upper (must stay at or below — errors, latency, CPU) or lower (must stay at or above — throughput, availability). Send the recommendation's direction.`;
+export const descApmAggregation = `Dynatrace only: mean (default), max, min, or last.`;
+export const descApmResultField = `Required for New Relic (queryMetric) and Splunk Enterprise (fieldToFetch). Use the recommendation's resultField.`;
+export const descApmApplicationName = `Required for AppDynamics. Use the recommendation's query.applicationName.`;
+export const descApmLookback = `Window used when computing a comparator from recent values, e.g. "1h" (5m-24h).`;
+export const descApmDurationInMin = `Lookback minutes for vendors that take one (default 5).`;
+export const descApmComparator = `Optional ComparatorTemplate { type, criteria, value }. Omit to let the server compute it.`;
+export const descApmCreateProbes = `Optional array of probe objects when creating more than one. Each item has the same fields as a single-probe body.`;
 
 export const descCreateFromTemplate = `Creates and launches a new chaos experiment from an existing experiment template.
 
