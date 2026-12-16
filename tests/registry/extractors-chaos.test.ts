@@ -325,7 +325,7 @@ describe("chaosApmQueriesExtract", () => {
 
   it("rejects negative, fractional, and non-numeric offsets", () => {
     const raw = { results: [] };
-    for (const offset of [-1, 1.5, "nope"]) {
+    for (const offset of [-1, 1.5, "nope", true, false, [], [1], {}]) {
       expect(() => chaosApmQueriesExtract(raw, { offset })).toThrow(/offset must be a non-negative integer/);
     }
   });

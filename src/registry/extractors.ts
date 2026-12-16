@@ -1699,6 +1699,9 @@ function apmQueryListLimit(input?: Record<string, unknown>): number {
 function apmQueryListOffset(input?: Record<string, unknown>): number {
   const raw = input?.offset ?? (isRecord(input?.body) ? input.body.offset : undefined);
   if (raw == null || raw === "") return 0;
+  if (typeof raw !== "number" && typeof raw !== "string") {
+    throw new Error("offset must be a non-negative integer.");
+  }
   const n = typeof raw === "number" ? raw : Number(raw);
   if (!Number.isInteger(n) || n < 0) {
     throw new Error("offset must be a non-negative integer.");

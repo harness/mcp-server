@@ -898,7 +898,7 @@ describe("chaos_probe APM recommendation flow", () => {
     const mockRequest = vi.fn();
     const client = makeClient(mockRequest);
 
-    for (const offset of [-1, 1.5, "nope"]) {
+    for (const offset of [-1, 1.5, "nope", true, false, [], [1], {}]) {
       await expect(registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
         org_id: "default",
         project_id: "p",

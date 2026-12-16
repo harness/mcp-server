@@ -626,6 +626,9 @@ function buildApmListQueriesBody(input: Record<string, unknown>): Record<string,
   }
   const rawOffset = b.offset;
   if (rawOffset != null && rawOffset !== "") {
+    if (typeof rawOffset !== "number" && typeof rawOffset !== "string") {
+      throw new Error("offset must be a non-negative integer.");
+    }
     const offset = typeof rawOffset === "number" ? rawOffset : Number(rawOffset);
     if (!Number.isInteger(offset) || offset < 0) {
       throw new Error("offset must be a non-negative integer.");
