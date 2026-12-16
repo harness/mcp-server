@@ -2961,8 +2961,8 @@ pipeline:
         path: "/pipeline/api/pipeline/execute/stages_pipe/stages",
         headers: { "Content-Type": "application/json" },
         params: { orgIdentifier: "example_org", projectIdentifier: "example_project" },
-        body: { stageIdentifiers: ["Build"], runtimeInputYaml: "" },
       });
+      expect(mockRequest.mock.calls[1]![0].body).toEqual({ stageIdentifiers: ["Build"], runtimeInputYaml: "" });
     });
 
     it("rejects unknown stage identifiers before posting an execution", async () => {
@@ -3047,7 +3047,7 @@ pipeline:
       const run = mockRequest.mock.calls[3]![0];
       expect(run.path).toBe("/pipeline/api/pipeline/execute/stages_pipe/stages");
       expect(run.params).not.toHaveProperty("inputSetIdentifiers");
-      expect(run.body.stageIdentifiers).toEqual(["Build"]);
+      expect(run.body).toEqual({ stageIdentifiers: ["Build"], runtimeInputYaml: expect.any(String) });
       expect(YAML.parse(run.body.runtimeInputYaml)).toMatchObject({
         pipeline: {
           variables: [
@@ -4207,6 +4207,22 @@ pipeline:
       const req = postCall![0] as { path: string; body: unknown; params?: Record<string, unknown> };
       expect(req.path).toBe("/v1/orgs/myorg/projects/myproj/pipelines/Deploy_Web_Application/execute/dynamic");
       expect(req.body).toEqual({ yaml: "pipeline:\n  identifier: dynamic\n" });
+    });
+
+    it("rejects stage selection before invoking the dynamic execution endpoint", async () => {
+      const result = await server.call("harness_execute", {
+        resource_type: "pipeline_dynamic_execution",
+        action: "run",
+        resource_id: "p1",
+        body: { yaml: "pipeline: {}\n" },
+        params: { stage_identifiers: ["Build"] },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(parseResult(result)).toMatchObject({
+        error: "params.stage_identifiers is supported only for resource_type='pipeline' with action='run'.",
+      });
+      expect(mockRequest).not.toHaveBeenCalled();
     });
 
     it("end-to-end: passes module_type / notes / notify_only_user via params", async () => {

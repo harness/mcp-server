@@ -725,6 +725,7 @@ export const pipelinesToolset: ToolsetDefinition = {
             repo_name: "repoName",
           },
           headers: { "Content-Type": "application/yaml" },
+          skipScopeBodyInjection: true,
           bodyBuilder: (input) => {
             const inputs = input.inputs;
             const stages = readStageSelection(input);

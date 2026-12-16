@@ -235,10 +235,8 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           return errorResult(`Resource "${resourceType}" has no execute action "${args.action}". Available: ${available}`);
         }
 
-        if (
-          input.stage_identifiers !== undefined &&
-          (resourceType === "pipeline_v1" || (resourceType === "pipeline" && args.action !== "run"))
-        ) {
+        const isPipelineRun = resourceType === "pipeline" && args.action === "run";
+        if (input.stage_identifiers !== undefined && !isPipelineRun) {
           return errorResult("params.stage_identifiers is supported only for resource_type='pipeline' with action='run'.");
         }
 
@@ -363,7 +361,6 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           input.input_set_ids = [...args.input_set_ids];
         }
 
-        const isPipelineRun = resourceType === "pipeline" && args.action === "run";
         const stageIdentifiers = isPipelineRun ? readStageSelection(input) : undefined;
         if (isPipelineRun) {
           normalizeRemotePipelineRunParams(input);
