@@ -229,22 +229,11 @@ const DESCRIPTION =
   + "on the ad hoc investigations feature.";
 
 const DIAGNOSTIC_HINT =
-  "Starting: from a Slack thread, harness_create with the question, slackThread and your cosmosSessionId; calling it "
-  + "again for the same thread returns the same record (created=false), so call it for each new message. Without a "
-  + "thread every create makes a new record, so create once and harness_get it afterwards. A record someone started in "
-  + "AI SRE already exists: harness_get it by the publicId from the webhook, then harness_update cosmosSessionId to "
-  + "your session id; nothing else links it to your session. To find your session's record, harness_list with "
-  + "filters.cosmos_session_id. "
-  + "Keeping it: findings and summary are replaced whole on each update. Add each candidate cause with "
-  + "add_hypothesis, citing what it rests on; confirm or rule it out once the evidence settles it (ruled-out "
-  + "hypotheses tell readers what was eliminated). Add each suggested check or fix with add_next_action; don't carry "
-  + "out remediation yourself. If the thread continues after a gap, harness_get first: people may have changed the "
-  + "record in AI SRE. "
-  + "Slack: reply in the investigation's thread only with post_slack_reply, never another Slack tool, so the thread "
-  + "hears from one bot; replies end with a link to the record. If a post fails, keep the answer on the record. "
-  + "Incidents: when users are affected and the user agrees to an incident, call get_session_subscription and "
-  + "subscribe before declaring, then add the standing hypotheses to the incident as root-cause theories and "
-  + "conclude the investigation with a summary that names the incident.";
+  "Not found: resource_id is the investigation's publicId (e.g. INV_<project>-17), from harness_list or the "
+  + "webhook. To find your Cosmos session's record, harness_list with filters.cosmos_session_id; a record someone "
+  + "started in AI SRE is linked to your session only once harness_update sets cosmosSessionId. Without a "
+  + "slackThread every create makes a new record, so harness_get the one you made rather than creating again. "
+  + "Stale hypothesesSha: harness_get and retry with the new one.";
 
 export const adhocInvestigationsToolset: ToolsetDefinition = {
   name: "adhoc_investigations",
@@ -267,7 +256,10 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
         {
           resourceType: "incident",
           relationship: "sibling",
-          description: "Declare an incident once the user agrees one is warranted; it becomes the record from then on",
+          description: "Declare an incident once users are affected and the user agrees one is warranted; it becomes "
+            + "the record from then on. Subscribe with get_session_subscription before declaring, add the standing "
+            + "hypotheses to the incident as root-cause theories, then conclude this investigation with a summary that "
+            + "names the incident",
         },
       ],
       listFilterFields: [
@@ -310,8 +302,8 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           bodyBuilder: buildBodyNormalized(),
           bodySchema: startSchema,
           responseExtractor: adhocInvestigationGetExtract,
-          description: "Start an investigation of a question. With a slackThread, returns the thread's investigation if it "
-            + "has one (created=false), linking it to cosmosSessionId if given. Without one, every call creates an "
+          description: "Start an investigation of a question. With a slackThread, call it for each new message in the "
+            + "thread: it returns the thread's investigation if it has one (created=false), linking it to cosmosSessionId if given. Without one, every call creates an "
             + "investigation: for cosmosSessionId if given, for the caller to work itself if startCosmosSession is "
             + "false, or else handed to the project's Cosmos agent, which needs the project's Cosmos ad hoc "
             + "investigation integration",
@@ -325,7 +317,8 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           bodySchema: updateSchema,
           responseExtractor: adhocInvestigationGetExtract,
           description: "Change an investigation's findings, summary, status or Cosmos session (merge-patch; each text "
-            + "replaces the field's whole value). A summary from the project's Agent Account is recorded as AI-generated",
+            + "replaces the field's whole value). Setting cosmosSessionId is the only way to link a record someone started "
+            + "in AI SRE to your session. A summary from the project's Agent Account is recorded as AI-generated",
         },
       },
       executeActions: {
@@ -338,7 +331,8 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           bodySchema: addHypothesisSchema,
           responseExtractor: addRootCauseTheoryExtract,
           actionDescription:
-            "Add a hypothesis (candidate explanation) to the investigation. "
+            "Add a hypothesis (candidate explanation) to the investigation, citing what it rests on; confirm or rule "
+            + "it out once the evidence settles it, since ruled-out hypotheses tell readers what was eliminated. "
             + AGENT_ACCOUNT_AUTHORSHIP
             + " If one with the same message exists, its citations are added to it instead (created=false), under the "
             + "same rules as update_hypothesis. Cited items that weren't found are returned in notLinked; those that "
@@ -393,6 +387,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           responseExtractor: actionItemExtract,
           actionDescription:
             "Add a next action for the people following the investigation: a check to run or a fix to consider. "
+            + "Record remediation here rather than carrying it out yourself. "
             + AGENT_ACCOUNT_AUTHORSHIP
             + " Returns the next action with its id.",
         },

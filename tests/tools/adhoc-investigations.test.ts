@@ -127,11 +127,20 @@ describe("adhoc_investigation resource definition", () => {
     expect(spec?.operationPolicy.risk).toBe(risk);
   });
 
-  it("carries the record-keeping protocol in its diagnostic hint", () => {
-    const hint = new Registry(makeConfig()).getResource("adhoc_investigation").diagnosticHint;
-    expect(hint).toContain("post_slack_reply");
-    expect(hint).toContain("cosmosSessionId");
-    expect(hint).toContain("get_session_subscription");
+  it("keeps its diagnostic hint to recovery facts, since it is appended to 404 errors", () => {
+    const hint = new Registry(makeConfig()).getResource("adhoc_investigation").diagnosticHint ?? "";
+    expect(hint).toContain("filters.cosmos_session_id");
+    expect(hint).toContain("hypothesesSha");
+    expect(hint.length).toBeLessThanOrEqual(500);
+  });
+
+  it("carries the record-keeping protocol on the operations it applies to", () => {
+    const def = new Registry(makeConfig()).getResource("adhoc_investigation");
+    expect(def.operations.update?.description).toContain("cosmosSessionId");
+    expect(def.executeActions?.post_slack_reply?.actionDescription).toContain("never another Slack tool");
+    expect(def.executeActions?.add_next_action?.actionDescription).toContain("rather than carrying it out yourself");
+    const incident = def.relatedResources?.find((r) => r.resourceType === "incident");
+    expect(incident?.description).toContain("get_session_subscription");
   });
 });
 
