@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Registry } from "../../src/registry/index.js";
 import { registerExecuteTool } from "../../src/tools/harness-execute.js";
+import { registerDescribeTool } from "../../src/tools/harness-describe.js";
 import { sdServiceConnectionsExtract, sdServiceDependenciesExtract, sdTrafficListExtract } from "../../src/registry/extractors.js";
 import { toolHandlerContext } from "../helpers/request-context.js";
 import type { Config } from "../../src/config.js";
@@ -251,15 +252,62 @@ describe("sdServiceDependenciesExtract", () => {
     expect(sdServiceDependenciesExtract({})).toEqual({ items: [], total: 0, upstream: 0, downstream: 0 });
   });
 
-  it("tells the caller which direction still has edges", () => {
+  it("continues only upstream when downstream is complete", () => {
     const result = sdServiceDependenciesExtract({
       upstream: [{ id: "u" }],
       downstream: [],
       nextUpstreamCursor: "up-1",
     });
     expect(result.nextUpstreamCursor).toBe("up-1");
+    expect(result._hint).toContain("downstream is complete");
+    expect(result._hint).toContain("direction set to upstream");
     expect(result._hint).toContain("upstream_cursor");
     expect(result._hint).toContain("up-1");
+    expect(result._hint).not.toContain("downstream_cursor");
+  });
+
+  it("does not mark downstream complete after an upstream-only request", () => {
+    const result = sdServiceDependenciesExtract({
+      upstream: [{ id: "u" }],
+      downstream: [],
+      nextUpstreamCursor: "up-1",
+    }, { direction: "upstream" });
+    expect(result._hint).toContain("downstream was not queried");
+    expect(result._hint).not.toContain("downstream is complete");
+  });
+
+  it("continues only downstream when upstream is complete", () => {
+    const result = sdServiceDependenciesExtract({
+      upstream: [],
+      downstream: [{ id: "d" }],
+      nextDownstreamCursor: "down-1",
+    });
+    expect(result.nextDownstreamCursor).toBe("down-1");
+    expect(result._hint).toContain("upstream is complete");
+    expect(result._hint).toContain("direction set to downstream");
+    expect(result._hint).toContain("downstream_cursor");
+    expect(result._hint).toContain("down-1");
+    expect(result._hint).not.toContain("upstream_cursor");
+  });
+
+  it("does not mark upstream complete after a downstream-only request", () => {
+    const result = sdServiceDependenciesExtract({
+      upstream: [],
+      downstream: [{ id: "d" }],
+      nextDownstreamCursor: "down-1",
+    }, { direction: "downstream" });
+    expect(result._hint).toContain("upstream was not queried");
+    expect(result._hint).not.toContain("upstream is complete");
+  });
+
+  it("continues both directions without a direction filter when both have more edges", () => {
+    const result = sdServiceDependenciesExtract({
+      nextUpstreamCursor: "up-1",
+      nextDownstreamCursor: "down-1",
+    });
+    expect(result._hint).toContain("upstream_cursor");
+    expect(result._hint).toContain("downstream_cursor");
+    expect(result._hint).not.toContain("direction set");
   });
 });
 
@@ -353,6 +401,53 @@ describe("harness_execute discovered_service traffic actions", () => {
     );
     expect(call.params.environmentIdentifier).toBe("env-1");
     expect(call.params.organizationIdentifier).toBe("org-explicit");
+  });
+
+  it("forwards a direction-aware asymmetric dependency continuation", async () => {
+    const config = makeConfig({ HARNESS_READ_ONLY: true });
+    const mockRequest = vi.fn().mockResolvedValue({
+      upstream: [edge],
+      downstream: [],
+      nextUpstreamCursor: "up-2",
+      correlationID: "c",
+    });
+    const server = makeExecuteServer();
+    registerExecuteTool(server as never, new Registry(config), makeClient(mockRequest), config);
+
+    const result = await server.call("harness_execute", {
+      resource_type: "discovered_service",
+      action: "list_dependencies",
+      params: {
+        agent_identity: "agent-1",
+        environment_id: "env-1",
+        service_id: "svc-1",
+        direction: "upstream",
+        upstream_cursor: "up-1",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(mockRequest.mock.calls[0][0].params).toMatchObject({
+      direction: "upstream",
+      upstreamCursor: "up-1",
+    });
+    expect(mockRequest.mock.calls[0][0].params.downstreamCursor).toBeUndefined();
+    const text = result.content[0]?.text ?? "";
+    expect(text).toContain("downstream was not queried");
+    expect(text).not.toContain("downstream is complete");
+  });
+
+  it("describes completeness only for unfiltered dependency responses", async () => {
+    const config = makeConfig({ HARNESS_READ_ONLY: true });
+    const server = makeExecuteServer();
+    registerDescribeTool(server as never, new Registry(config));
+
+    const result = await server.call("harness_describe", { resource_type: "discovered_service" });
+
+    const text = result.content[0]?.text ?? "";
+    expect(text).toContain("In an unfiltered response, a direction without a next cursor is complete");
+    expect(text).toContain("was not queried and must not be treated as complete");
+    expect(text).not.toContain("A direction without a next cursor is complete. When only one direction");
   });
 
   it("does not replace an explicit service id or agent when resource_id is also set", async () => {

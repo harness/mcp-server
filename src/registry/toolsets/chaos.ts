@@ -6459,7 +6459,7 @@ export const chaosToolset: ToolsetDefinition = {
           paramsSchema: {
             fields: [
               sdEnvironmentParam,
-              { name: "limit", required: false, description: "Edges in this page. Default and maximum 5000." },
+              { name: "limit", required: false, description: "Traffic edges in this page. Default and maximum 5000; the complete legacy fallback ignores it." },
               { name: "cursor", required: false, description: "nextCursor from the previous response. Omit for the newest edges." },
             ],
           },
@@ -6475,6 +6475,7 @@ export const chaosToolset: ToolsetDefinition = {
           queryParams: {
             environment_id: "environmentIdentifier",
             limit: "limit",
+            direction: "direction",
             upstream_cursor: "upstreamCursor",
             downstream_cursor: "downstreamCursor",
           },
@@ -6484,8 +6485,9 @@ export const chaosToolset: ToolsetDefinition = {
               sdEnvironmentParam,
               { name: "service_id", required: true, description: "Discovered service id, not its name. resource_id fills this when omitted and does not replace agent_identity." },
               { name: "limit", required: false, description: "Edges per direction in this page. Default 1000, maximum 5000." },
-              { name: "upstream_cursor", required: false, description: "nextUpstreamCursor from the previous response. Omit to start at the newest callers." },
-              { name: "downstream_cursor", required: false, description: "nextDownstreamCursor from the previous response. Omit to start at the newest callees." },
+              { name: "direction", required: false, description: "Query only upstream or downstream. Required when only one cursor is supplied and must match that cursor." },
+              { name: "upstream_cursor", required: false, description: "nextUpstreamCursor from the previous response. With no downstream_cursor, also set direction to upstream." },
+              { name: "downstream_cursor", required: false, description: "nextDownstreamCursor from the previous response. With no upstream_cursor, also set direction to downstream." },
             ],
           },
           responseExtractor: sdServiceDependenciesExtract,

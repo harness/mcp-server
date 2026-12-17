@@ -2043,6 +2043,7 @@ export const sdServiceConnectionsExtract = (
  */
 export const sdServiceDependenciesExtract = (
   raw: unknown,
+  input?: Record<string, unknown>,
 ): {
   items: Array<Record<string, unknown>>;
   total: number;
@@ -2058,9 +2059,18 @@ export const sdServiceDependenciesExtract = (
   const items = [...upstream, ...downstream];
   const nextUpstreamCursor = sdCursor(raw, "nextUpstreamCursor");
   const nextDownstreamCursor = sdCursor(raw, "nextDownstreamCursor");
-  const hint = [sdCursorHint("upstream_cursor", nextUpstreamCursor), sdCursorHint("downstream_cursor", nextDownstreamCursor)]
-    .filter((line): line is string => line !== undefined)
-    .join(" ");
+  let hint: string | undefined;
+  if (nextUpstreamCursor && nextDownstreamCursor) {
+    hint = [sdCursorHint("upstream_cursor", nextUpstreamCursor), sdCursorHint("downstream_cursor", nextDownstreamCursor)]
+      .filter((line): line is string => line !== undefined)
+      .join(" ");
+  } else if (nextUpstreamCursor) {
+    const status = input?.direction === "upstream" ? "downstream was not queried" : "downstream is complete";
+    hint = `More upstream edges match; ${status}. Call this action again with direction set to upstream and upstream_cursor set to ${nextUpstreamCursor}.`;
+  } else if (nextDownstreamCursor) {
+    const status = input?.direction === "downstream" ? "upstream was not queried" : "upstream is complete";
+    hint = `More downstream edges match; ${status}. Call this action again with direction set to downstream and downstream_cursor set to ${nextDownstreamCursor}.`;
+  }
   return {
     items,
     total: items.length,
