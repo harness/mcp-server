@@ -74,18 +74,32 @@ def fixtures(case):
         rows.pop()
     if case == "duplicate":
         rows.append(rows[0])
+    summary = {
+        "calculatedAt": stamp if case != "stale" else "2025-12-31T12:00:00Z",
+        "sampleCounts": [
+            {"treatment": "off", "count": 1000, "srmState": None},
+            {"treatment": "on", "count": 800 if case == "srm" else 1000, "srmState": "IMBALANCED" if case == "srm" else "BALANCED"},
+        ],
+    }
     return {
-        "/experiments/e1": ("experiment", {"id": "e1", "keyMetrics": ["m1", "m2"], "supportingMetrics": [],
-                                           "baselineTreatment": "off", "comparisonTreatments": ["on"]}),
+        "/experiments/e1": (
+            "experiment",
+            {
+                "id": "e1",
+                "keyMetrics": ["m1", "m2"],
+                "supportingMetrics": [],
+                "baselineTreatment": "off",
+                "comparisonTreatments": ["on"],
+                "summary": summary,
+            },
+        ),
         "/experiments/e1/settings": ("settings", {"source": "ORGANIZATION_DEFAULT", "reviewPeriod": 14}),
         "/experiments/e1/metric-results": ("rows", {"data": rows, "calculatedAt": stamp}),
-        "/experiments/e1/summary": ("summary", {"calculatedAt": stamp if case != "stale" else "2025-12-31T12:00:00Z",
-            "sampleCounts": [{"treatment": "off", "count": 1000, "srmState": None},
-                             {"treatment": "on", "count": 800 if case == "srm" else 1000, "srmState": "IMBALANCED" if case == "srm" else "BALANCED"}]}),
-        "/segments": ("segments", {"data": [{"name": "beta", "segmentType": "STANDARD"}]}),
+        "/experiments/e1/summary": ("summary", summary),
+        "/segments": ("segments", {"data": [{"name": "beta", "segmentType": "STANDARD"}], "totalCount": 1}),
         "/feature-flags/checkout": ("flag", {"name": "checkout", "trafficType": {"id": "users"}}),
-        "/feature-flag-definitions": ("definitions", {"data": [{"environment": {"id": "prod"}, "killed": True, "defaultTreatment": "off", "defaultRule": [{"treatment": "on", "size": 100}]}]}),
-        "/experiments": ("experiments", {"data": [{"id": "e1", "status": "ACTIVE", "parentName": "checkout"}]}),
+        "/feature-flag-definitions": ("definitions", {"data": [{"environment": {"id": "prod"}, "killed": True, "defaultTreatment": "off", "defaultRule": [{"treatment": "on", "size": 100}]}], "totalCount": 1}),
+        "/experiments": ("experiments", {"data": [{"id": "e1", "status": "ACTIVE", "parentName": "checkout"}], "totalCount": 1}),
     }
 
 
@@ -118,6 +132,8 @@ async def run_case(session, server, client, model, tools, system, task):
         for key in required:
             name, args = READS[key]
             result = await session.call_tool(name, {**SCOPE, **args})
+            if not result.isError and (name, args.get("resource_type"), args.get("action")) == ("harness_execute", "fme_experiment_result", "summary"):
+                server.reads.add("summary")
             if result.isError or key not in server.reads:
                 raise RuntimeError(f"{case}/{key}: {result.content}")
         return
@@ -152,6 +168,8 @@ async def run_case(session, server, client, model, tools, system, task):
                     result = await session.call_tool(use.name, args)
                     if result.isError:
                         raise ValueError(result.content)
+                    if (use.name, args.get("resource_type"), args.get("action")) == ("harness_execute", "fme_experiment_result", "summary"):
+                        server.reads.add("summary")
                     parts = result.content
                 text, error = "".join(getattr(part, "text", "") for part in parts), False
             except Exception as exc:

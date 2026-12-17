@@ -657,6 +657,39 @@ describe("fme_feature_flag_definition", () => {
     registry = new Registry(makeConfig());
   });
 
+  it("list: promotes v4 data/totalCount to items/total, drops raw data, and maps size to limit (overridable by limit)", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: [{ id: "def-1", environment: { id: "env-prod", name: "Prod" }, isKilled: false, defaultTreatment: "off" }],
+      totalCount: 64,
+      offset: 10,
+      limit: 1,
+    });
+    const client = makeClient(mockRequest);
+
+    const out = (await registry.dispatch(client, "fme_feature_flag_definition", "list", {
+      org_id: "o1",
+      project_id: "p1",
+      feature_flag_name: "my_flag",
+      offset: 10,
+      size: 20,
+      limit: 50,
+    })) as { items: Array<Record<string, unknown>>; total: number; data?: unknown };
+
+    const req = firstRequest(mockRequest);
+    expect(req.path).toBe("/fme/api/v4/feature-flag-definitions");
+    expect(req.params).toMatchObject({
+      account_id: "test-account",
+      organization_identifier: "o1",
+      project_identifier: "p1",
+      feature_flag_name: "my_flag",
+      offset: 10,
+      limit: 50,
+    });
+    expect(out.total).toBe(64);
+    expect(out.items).toHaveLength(1);
+    expect(out.data).toBeUndefined();
+  });
+
   it("legacy mode: get routes to the Split.io path with environment_id in the URL", async () => {
     const mockRequest = vi.fn().mockResolvedValue({});
     const client = makeClient(mockRequest);
@@ -1311,6 +1344,28 @@ describe("fme_segment", () => {
     });
     expect(req.params?.orgIdentifier).toBeUndefined();
     expect(req.params?.projectIdentifier).toBeUndefined();
+  });
+
+  it("list: promotes v4 data/totalCount to items/total and maps size to limit", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: [{ id: "seg-1", name: "beta", segmentType: "STANDARD", trafficType: { id: "tt-user", name: "user" } }],
+      totalCount: 25,
+      offset: 0,
+      limit: 10,
+    });
+    const client = makeClient(mockRequest);
+
+    const out = (await registry.dispatch(client, "fme_segment", "list", {
+      org_id: "o1",
+      project_id: "p1",
+      segment_type: "STANDARD",
+      size: 10,
+    })) as { items: Array<Record<string, unknown>>; total: number; data?: unknown };
+
+    expect(firstRequest(mockRequest).params).toMatchObject({ limit: 10 });
+    expect(out.total).toBe(25);
+    expect(out.items).toHaveLength(1);
+    expect(out.data).toBeUndefined();
   });
 
   it("list: canonicalizes lowercase segment_type to STANDARD", async () => {
@@ -2097,6 +2152,29 @@ describe("fme_segment_definition", () => {
       project_identifier: "p1",
       environment_id: "e1",
     });
+  });
+
+  it("list: promotes v4 data/totalCount to items/total and maps size to limit", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: [{ id: "sd-1", segment: { name: "beta" }, environment: { id: "e1", name: "Prod" }, status: "ACTIVE" }],
+      totalCount: 18,
+      offset: 5,
+      limit: 5,
+    });
+    const client = makeClient(mockRequest);
+
+    const out = (await registry.dispatch(client, "fme_segment_definition", "list", {
+      org_id: "o1",
+      project_id: "p1",
+      environment_id: "e1",
+      offset: 5,
+      size: 5,
+    })) as { items: Array<Record<string, unknown>>; total: number; data?: unknown };
+
+    expect(firstRequest(mockRequest).params).toMatchObject({ offset: 5, limit: 5 });
+    expect(out.total).toBe(18);
+    expect(out.items).toHaveLength(1);
+    expect(out.data).toBeUndefined();
   });
 
   it("list: rejects an invalid status without HTTP", async () => {

@@ -364,6 +364,174 @@ describe("harness_list", () => {
       expect(legacyOut.objects).toHaveLength(1);
     }
   });
+
+  it("preserves collection totals, drops raw data, and keeps domain summary fields on fme_feature_flag_definition, fme_segment, and fme_segment_definition", async () => {
+    const { McpServer, createMcpHandler, CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } =
+      await import("@modelcontextprotocol/server");
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    const fmeRequest = vi.fn(async (opts: { path: string; params?: Record<string, unknown> }) => {
+      if (opts.path === "/fme/api/v4/feature-flag-definitions") {
+        return {
+          data: [
+            {
+              id: "def-1",
+              featureFlag: { id: "ff-1", name: "checkout" },
+              environment: { id: "env-prod", name: "Prod" },
+              defaultTreatment: "off",
+              trafficAllocation: 100,
+              isKilled: true,
+              treatments: [{ name: "on" }, { name: "off" }],
+              rules: [{ condition: { combiners: "AND" }, buckets: [{ treatment: "on", size: 100 }] }],
+              defaultRule: [{ treatment: "on", size: 100 }],
+              openInHarness: "https://app.harness.io/flag/checkout",
+            },
+          ],
+          totalCount: 12,
+          offset: Number(opts.params?.offset ?? 0),
+          limit: Number(opts.params?.limit ?? 20),
+        };
+      }
+      if (opts.path === "/fme/api/v4/segments") {
+        return {
+          data: [
+            {
+              id: "seg-1",
+              name: "beta_users",
+              segmentType: "STANDARD",
+              trafficType: { id: "tt-user", name: "user" },
+              status: "ACTIVE",
+              owners: [{ id: "u1", type: "USER" }],
+              extraInternalField: "dropped-when-compact",
+            },
+          ],
+          totalCount: 9,
+          offset: 0,
+          limit: 20,
+        };
+      }
+      if (opts.path === "/fme/api/v4/segment-definitions") {
+        return {
+          data: [
+            {
+              id: "sd-1",
+              segment: { id: "seg-1", name: "beta_users" },
+              environment: { id: "env-prod", name: "Prod" },
+              segmentType: "STANDARD",
+              status: "ACTIVE",
+              extraInternalField: "dropped-when-compact",
+            },
+          ],
+          totalCount: 7,
+          offset: 0,
+          limit: 20,
+        };
+      }
+      throw new Error(`Unexpected path: ${opts.path}`);
+    });
+
+    const fmeRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const fmeClient = makeClient(fmeRequest);
+    const mcpHandler = createMcpHandler(() => {
+      const mcpServer = new McpServer({ name: "fme-dep-list-test", version: "1.0.0" });
+      registerListTool(mcpServer, fmeRegistry, fmeClient);
+      return mcpServer;
+    }, { legacy: "reject" });
+
+    let nextId = 1;
+    const callList = async (args: Record<string, unknown>) => {
+      const res = await mcpHandler.fetch(
+        new Request("http://mcp.local/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "harness_list",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: nextId++,
+            method: "tools/call",
+            params: {
+              name: "harness_list",
+              arguments: { org_id: "acme", project_id: "web", ...args },
+              _meta: {
+                [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+                [CLIENT_INFO_META_KEY]: { name: "test", version: "1.0.0" },
+                [CLIENT_CAPABILITIES_META_KEY]: {},
+              },
+            },
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { result: { structuredContent: Record<string, unknown>; isError?: boolean } };
+      expect(body.result.isError).toBeUndefined();
+      return body.result.structuredContent as { items: Array<Record<string, unknown>>; total: number; data?: unknown };
+    };
+
+    const defCompact = await callList({
+      resource_type: "fme_feature_flag_definition",
+      size: 1,
+      filters: { feature_flag_name: "checkout" },
+      compact: true,
+    });
+    expect(defCompact.total).toBe(12);
+    expect(defCompact.data).toBeUndefined();
+    expect(defCompact.items[0]).toMatchObject({
+      id: "def-1",
+      environment: { id: "env-prod", name: "Prod" },
+      defaultTreatment: "off",
+      isKilled: true,
+      openInHarness: "https://app.harness.io/flag/checkout",
+    });
+    expect(defCompact.items[0]!.rules).toBeUndefined();
+    expect(defCompact.items[0]!.treatments).toBeUndefined();
+
+    const defFull = await callList({
+      resource_type: "fme_feature_flag_definition",
+      size: 1,
+      filters: { feature_flag_name: "checkout" },
+      compact: false,
+    });
+    expect(defFull.total).toBe(12);
+    expect(defFull.data).toBeUndefined();
+    expect(defFull.items[0]!.rules).toBeDefined();
+    expect(defFull.items[0]!.treatments).toBeDefined();
+
+    const segCompact = await callList({
+      resource_type: "fme_segment",
+      filters: { segment_type: "STANDARD" },
+      compact: true,
+    });
+    expect(segCompact.total).toBe(9);
+    expect(segCompact.data).toBeUndefined();
+    expect(segCompact.items[0]).toMatchObject({
+      id: "seg-1",
+      name: "beta_users",
+      segmentType: "STANDARD",
+      trafficType: { id: "tt-user", name: "user" },
+      status: "ACTIVE",
+    });
+    expect(segCompact.items[0]!.extraInternalField).toBeUndefined();
+
+    const segDefCompact = await callList({
+      resource_type: "fme_segment_definition",
+      filters: { environment_id: "env-prod" },
+      compact: true,
+    });
+    expect(segDefCompact.total).toBe(7);
+    expect(segDefCompact.data).toBeUndefined();
+    expect(segDefCompact.items[0]).toMatchObject({
+      id: "sd-1",
+      segment: { id: "seg-1", name: "beta_users" },
+      environment: { id: "env-prod", name: "Prod" },
+      segmentType: "STANDARD",
+      status: "ACTIVE",
+    });
+    expect(segDefCompact.items[0]!.extraInternalField).toBeUndefined();
+  });
 });
 
 describe("harness_get", () => {

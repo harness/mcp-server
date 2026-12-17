@@ -214,20 +214,54 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     ["pipelines", "harness-pipelines", "v1.md"],
     ["feature-flags", "harness-fme", "flags.md"],
   ])("serves %s modules only in eligible sessions", async (toolset, name, file) => {
+    const skillUri = `skill://${name}/SKILL.md`;
     const uri = `skill://${name}/modules/${file}`;
     for (const readOnly of [false, true]) {
       const mcp = buildHandler({ HARNESS_TOOLSETS: toolset, HARNESS_READ_ONLY: readOnly });
       const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
-      const skills = (listed.body.result as { skills: Array<{ uri: string }> }).skills;
-      const read = await post(mcp, rpc(2, "resources/read", { uri }), protocolHeaders("resources/read", uri));
+      const listResult = listed.body.result as { cacheScope?: string; skills: Array<{ uri: string }> };
+      expect(listResult.cacheScope).toBe("private");
+      const skills = listResult.skills;
+      const got = await post(mcp, rpc(2, "skills/get", { uri: skillUri }), protocolHeaders("skills/get"));
+      const dir = await post(mcp, rpc(3, "resources/directory/read", { uri: `skill://${name}` }), protocolHeaders("resources/directory/read", `skill://${name}`));
+      const read = await post(mcp, rpc(4, "resources/read", { uri }), protocolHeaders("resources/read", uri));
       if (readOnly) {
         expect(skills).toEqual([]);
+        expect((got.body.error as { code?: number } | undefined)?.code).toBe(-32602);
+        expect((dir.body.error as { code?: number } | undefined)?.code).toBe(-32602);
         expect(read.body.error).toBeDefined();
       } else {
-        expect(skills.map((s) => s.uri)).toContain(`skill://${name}/SKILL.md`);
+        expect(skills.map((s) => s.uri)).toContain(skillUri);
+        expect(got.body.result).toMatchObject({ resultType: "complete" });
+        expect(dir.body.result).toMatchObject({ resources: expect.any(Array) });
         expect(read.body.result).toMatchObject({ contents: [{ uri, text: expect.any(String) }] });
       }
     }
+  });
+
+  it("exposes authoritative FME read-interpretation semantics via harness_describe in HARNESS_READ_ONLY=true sessions", async () => {
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "feature-flags", HARNESS_READ_ONLY: true });
+    const describeType = async (id: number, resourceType: string) => {
+      const res = await post(
+        mcp,
+        rpc(id, "tools/call", { name: "harness_describe", arguments: { resource_type: resourceType } }),
+        protocolHeaders("tools/call", "harness_describe"),
+      );
+      expect(res.status).toBe(200);
+      return JSON.stringify(res.body.result);
+    };
+
+    const flagDef = await describeType(1, "fme_feature_flag_definition");
+    expect(flagDef).toContain("defaultTreatment");
+    expect(flagDef).toContain("control");
+
+    const expResult = await describeType(2, "fme_experiment_result");
+    expect(expResult).toContain("metricResultState");
+    expect(expResult).toContain("IMBALANCED");
+    expect(expResult).toContain("calculatedAt");
+
+    const flag = await describeType(3, "fme_feature_flag");
+    expect(flag).toContain("ACTIVE fme_experiment");
   });
 
   it.each(["auto", "off"] as const)("retrieves complete FME experiment evidence with skills=%s", async (mode) => {
