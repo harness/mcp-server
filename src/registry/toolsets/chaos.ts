@@ -221,7 +221,7 @@ import {
   descRiskScanType, descRiskScanSource,
   descScannedRiskSeverity, descScannedRiskRuleId, descScannedRiskValidationType,
   descScannedRiskServiceIdentity, descScannedRiskScanType,
-  descRiskEnvironmentIdentity, descRiskAgentIdentity, descRiskPipelineIdentity, descRiskScanStatus,
+  descRiskEnvironmentIdentity, descRiskAgentIdentity, descRiskPipelineIdentity, descRiskRepoURL, descRiskScanStatus,
   descRiskSearch, descRiskSortField, descRiskSortAscending, descRiskTags, descRiskIncludeAllScope,
   descRiskStartTime, descRiskEndTime,
   descRiskRuleDataSource, descRiskRuleIsSystem, descHeatmapSearch,
@@ -930,6 +930,18 @@ const imageRegistryInfraParams: ParamsSchema = {
 
 function isBlank(value: unknown): boolean {
   return value == null || value === "";
+}
+
+function optionalNonBlankString(value: unknown, field: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") {
+    throw new Error(`${field} must be a non-empty string, got ${typeof value}`);
+  }
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return trimmed;
 }
 
 function toTagList(raw: unknown): string[] | undefined {
@@ -6720,17 +6732,18 @@ export const chaosToolset: ToolsetDefinition = {
       scope: "project",
       scopeParams: CHAOS_SCOPE,
       identifierFields: ["identity"],
-      searchAliases: ["risk scan", "resilience risk scan", "manifest scan", "code scan", "code repository risk scan"],
+      searchAliases: ["risk scan", "resilience risk scan", "manifest scan", "code scan", "code repository risk scan", "ci risk scan", "build scan"],
       listFilterFields: [
         { name: "search", description: descRiskSearch },
         { name: "sort_field", description: descRiskSortField },
         { name: "sort_ascending", description: descRiskSortAscending, type: "boolean" },
         { name: "tags", description: descRiskTags },
-        { name: "scan_type", description: descScannedRiskScanType, enum: ["PipelineExecution", "DiscoveryAgent", "CodeRepository"] },
-        { name: "status", description: descRiskScanStatus, enum: ["PENDING", "COLLECTING", "ANALYSING", "REPORTING", "COMPLETED", "ERRORED", "ABORTED"] },
+        { name: "scan_type", description: descScannedRiskScanType, enum: ["PipelineExecution", "DiscoveryAgent", "CodeRepository", "CIRiskScan"] },
+        { name: "status", description: descRiskScanStatus, enum: ["QUEUED", "PENDING", "COLLECTING", "ANALYSING", "REPORTING", "COMPLETED", "ERRORED", "ABORTED"] },
         { name: "pipeline_identity", description: descRiskPipelineIdentity },
         { name: "agent_identity", description: descRiskAgentIdentity },
         { name: "environment_identity", description: descRiskEnvironmentIdentity },
+        { name: "repo_url", description: descRiskRepoURL },
         { name: "start_time", description: descRiskStartTime, type: "number" },
         { name: "end_time", description: descRiskEndTime, type: "number" },
       ],
@@ -6756,6 +6769,7 @@ export const chaosToolset: ToolsetDefinition = {
             pipeline_identity: "pipelineIdentity",
             agent_identity: "agentIdentity",
             environment_identity: "environmentIdentity",
+            repo_url: "repoURL",
             start_time: "startTime",
             end_time: "endTime",
           },
@@ -6784,8 +6798,9 @@ export const chaosToolset: ToolsetDefinition = {
               scanType: descRiskScanType,
               source: descRiskScanSource,
             });
+            const externalScan = b.scanType === "CodeRepository" || b.scanType === "CIRiskScan";
             const detectionMethod = b.detectionMethod ?? b.detection_method
-              ?? (b.scanType === "CodeRepository" ? "External" : undefined);
+              ?? (externalScan ? "External" : undefined);
             return {
               identity: b.identity,
               name: b.name,
@@ -6822,6 +6837,9 @@ export const chaosToolset: ToolsetDefinition = {
               ...(b.name !== undefined ? { name: b.name } : {}),
               ...(b.description !== undefined ? { description: b.description } : {}),
               ...(b.tags !== undefined ? { tags: b.tags } : {}),
+              ...(b.source !== undefined ? { source: b.source } : {}),
+              ...(b.status !== undefined ? { status: b.status } : {}),
+              ...(b.errorMessage !== undefined ? { errorMessage: b.errorMessage } : {}),
             };
           },
           responseExtractor: passthrough,
@@ -6832,6 +6850,9 @@ export const chaosToolset: ToolsetDefinition = {
               { name: "name", type: "string", required: false, description: descRiskScanName },
               { name: "description", type: "string", required: false, description: descRiskScanDescription },
               { name: "tags", type: "array", required: false, itemType: "string", description: descRiskScanTags },
+              { name: "source", type: "object", required: false, description: descRiskScanSource },
+              { name: "status", type: "string", required: false, description: "New status. QUEUED moves to ANALYSING once the commit is known, or to ERRORED with errorMessage." },
+              { name: "errorMessage", type: "string", required: false, description: "Reason stored when status is ERRORED." },
             ],
           },
         },
@@ -6879,7 +6900,11 @@ export const chaosToolset: ToolsetDefinition = {
             if (findings.length > MAX_RISK_SCAN_FINDINGS) {
               throw new Error(`Too many findings: ${findings.length}. At most ${MAX_RISK_SCAN_FINDINGS} findings can be submitted per scan; aggregate call sites into one finding per rule and module.`);
             }
-            return { findings };
+            const commitSHA = optionalNonBlankString(b.commitSHA, "commitSHA");
+            return {
+              findings,
+              ...(commitSHA !== undefined ? { commitSHA } : {}),
+            };
           },
           responseExtractor: passthrough,
           actionDescription: descSubmitRiskScanFindings,
@@ -6887,6 +6912,7 @@ export const chaosToolset: ToolsetDefinition = {
             description: descBodySubmitRiskScanFindings,
             fields: [
               { name: "findings", type: "array", required: true, itemType: "object", description: descRiskScanFindings },
+              { name: "commitSHA", type: "string", required: false, description: "HEAD SHA. Required when the scan was created without commitSHA." },
             ],
           },
         },
