@@ -1982,26 +1982,27 @@ export const sdV2PageExtract = (raw: unknown): { items: unknown[]; total: number
   return { items, total: r.pagination?.total ?? items.length };
 };
 
-/** Service discovery caps these traffic lists at 5000 and accepts no page or cursor. */
-const SD_TRAFFIC_LIST_CAP = 5000;
+function sdCursor(raw: unknown, name: string): string | undefined {
+  if (raw === null || typeof raw !== "object") return undefined;
+  const value = (raw as Record<string, unknown>)[name];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
 
-const sdTrafficCapHint =
-  "Returned the server maximum of 5000. This list has no page, cursor, or filter, so anything past this slice is not available.";
-
-function trafficCapHint(count: number): string | undefined {
-  return count >= SD_TRAFFIC_LIST_CAP ? sdTrafficCapHint : undefined;
+function sdCursorHint(param: string, cursor: string | undefined): string | undefined {
+  return cursor ? `More edges match. Call this action again with ${param} set to ${cursor}.` : undefined;
 }
 
 /**
  * Extract a service-discovery traffic edge list. Same shape as sdV2PageExtract,
- * plus a hint when the result hits the server cap.
+ * plus nextCursor when the server has another page.
  */
 export const sdTrafficListExtract = (
   raw: unknown,
-): { items: unknown[]; total: number; _hint?: string } => {
+): { items: unknown[]; total: number; nextCursor?: string; _hint?: string } => {
   const page = sdV2PageExtract(raw);
-  const hint = trafficCapHint(page.items.length);
-  return hint ? { ...page, _hint: hint } : page;
+  const nextCursor = sdCursor(raw, "nextCursor");
+  const hint = sdCursorHint("cursor", nextCursor);
+  return { ...page, ...(nextCursor ? { nextCursor } : {}), ...(hint ? { _hint: hint } : {}) };
 };
 
 /**
@@ -2011,10 +2012,11 @@ export const sdTrafficListExtract = (
  */
 export const sdServiceConnectionsExtract = (
   raw: unknown,
-): { source?: string; items: unknown[]; total: number; _hint?: string } => {
+): { source?: string; items: unknown[]; total: number; nextCursor?: string; _hint?: string } => {
   const r = raw as { source?: string; items?: unknown[] };
   const items = r.items ?? [];
-  if (items.length === 0) {
+  const nextCursor = sdCursor(raw, "nextCursor");
+  if (items.length === 0 && !nextCursor) {
     return {
       source: r.source,
       items,
@@ -2024,10 +2026,14 @@ export const sdServiceConnectionsExtract = (
         "completed a discovery sync. Connections are only recorded between services the agent can see traffic for.",
     };
   }
-  const hint = trafficCapHint(items.length);
-  return hint
-    ? { source: r.source, items, total: items.length, _hint: hint }
-    : { source: r.source, items, total: items.length };
+  const hint = sdCursorHint("cursor", nextCursor);
+  return {
+    source: r.source,
+    items,
+    total: items.length,
+    ...(nextCursor ? { nextCursor } : {}),
+    ...(hint ? { _hint: hint } : {}),
+  };
 };
 
 /**
@@ -2042,18 +2048,26 @@ export const sdServiceDependenciesExtract = (
   total: number;
   upstream: number;
   downstream: number;
+  nextUpstreamCursor?: string;
+  nextDownstreamCursor?: string;
   _hint?: string;
 } => {
   const r = raw as { upstream?: Array<Record<string, unknown>>; downstream?: Array<Record<string, unknown>> };
   const upstream = (r.upstream ?? []).map(edge => ({ ...edge, direction: "upstream" }));
   const downstream = (r.downstream ?? []).map(edge => ({ ...edge, direction: "downstream" }));
   const items = [...upstream, ...downstream];
-  const hint = trafficCapHint(Math.max(upstream.length, downstream.length));
+  const nextUpstreamCursor = sdCursor(raw, "nextUpstreamCursor");
+  const nextDownstreamCursor = sdCursor(raw, "nextDownstreamCursor");
+  const hint = [sdCursorHint("upstream_cursor", nextUpstreamCursor), sdCursorHint("downstream_cursor", nextDownstreamCursor)]
+    .filter((line): line is string => line !== undefined)
+    .join(" ");
   return {
     items,
     total: items.length,
     upstream: upstream.length,
     downstream: downstream.length,
+    ...(nextUpstreamCursor ? { nextUpstreamCursor } : {}),
+    ...(nextDownstreamCursor ? { nextDownstreamCursor } : {}),
     ...(hint ? { _hint: hint } : {}),
   };
 };

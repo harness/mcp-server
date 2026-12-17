@@ -6453,12 +6453,14 @@ export const chaosToolset: ToolsetDefinition = {
           queryParams: {
             environment_id: "environmentIdentifier",
             limit: "limit",
+            cursor: "cursor",
           },
           inputNormalizer: requireDiscoveredServiceEnvironment,
           paramsSchema: {
             fields: [
               sdEnvironmentParam,
-              { name: "limit", required: false, description: "Maximum traffic edges. Default and maximum 5000. No page or cursor." },
+              { name: "limit", required: false, description: "Edges in this page. Default and maximum 5000." },
+              { name: "cursor", required: false, description: "nextCursor from the previous response. Omit for the newest edges." },
             ],
           },
           responseExtractor: sdServiceConnectionsExtract,
@@ -6473,13 +6475,17 @@ export const chaosToolset: ToolsetDefinition = {
           queryParams: {
             environment_id: "environmentIdentifier",
             limit: "limit",
+            upstream_cursor: "upstreamCursor",
+            downstream_cursor: "downstreamCursor",
           },
           inputNormalizer: requireDiscoveredServiceEnvironment,
           paramsSchema: {
             fields: [
               sdEnvironmentParam,
               { name: "service_id", required: true, description: "Discovered service id, not its name. resource_id fills this when omitted and does not replace agent_identity." },
-              { name: "limit", required: false, description: "Edges per direction. Default 1000, maximum 5000. No page or cursor." },
+              { name: "limit", required: false, description: "Edges per direction in this page. Default 1000, maximum 5000." },
+              { name: "upstream_cursor", required: false, description: "nextUpstreamCursor from the previous response. Omit to start at the newest callers." },
+              { name: "downstream_cursor", required: false, description: "nextDownstreamCursor from the previous response. Omit to start at the newest callees." },
             ],
           },
           responseExtractor: sdServiceDependenciesExtract,
@@ -6494,12 +6500,14 @@ export const chaosToolset: ToolsetDefinition = {
           queryParams: {
             environment_id: "environmentIdentifier",
             limit: "limit",
+            cursor: "cursor",
           },
           inputNormalizer: requireDiscoveredServiceEnvironment,
           paramsSchema: {
             fields: [
               sdEnvironmentParam,
-              { name: "limit", required: false, description: "Maximum edges. Default 1000, maximum 5000. No page, cursor, or filter." },
+              { name: "limit", required: false, description: "Edges in this page. Default 1000, maximum 5000." },
+              { name: "cursor", required: false, description: "nextCursor from the previous response. Omit for the newest edges." },
             ],
           },
           responseExtractor: sdTrafficListExtract,

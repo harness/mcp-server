@@ -133,6 +133,21 @@ describe("discovered_service execute: list_traffic", () => {
     expect(call.params.limit).toBe(50);
     expect(result).toEqual({ items: [trafficEdge], total: 1 });
   });
+
+  it("forwards cursor and keeps nextCursor", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ items: [edge], nextCursor: "page-2", correlationID: "c" });
+    const result = await registry.dispatchExecute(makeClient(mockRequest), "discovered_service", "list_traffic", {
+      org_id: "o",
+      project_id: "p",
+      agent_identity: "agent-1",
+      environment_id: "env-1",
+      cursor: "page-1",
+    });
+
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.params.cursor).toBe("page-1");
+    expect(result).toMatchObject({ nextCursor: "page-2", total: 1 });
+  });
 });
 
 describe("discovered_service execute: get_fault_params", () => {
@@ -236,11 +251,15 @@ describe("sdServiceDependenciesExtract", () => {
     expect(sdServiceDependenciesExtract({})).toEqual({ items: [], total: 0, upstream: 0, downstream: 0 });
   });
 
-  it("says the per-direction cap was hit", () => {
-    const upstream = Array.from({ length: 5000 }, (_, i) => ({ id: `u${i}` }));
-    const result = sdServiceDependenciesExtract({ upstream, downstream: [] });
-    expect(result._hint).toContain("5000");
-    expect(result._hint).toContain("no page");
+  it("tells the caller which direction still has edges", () => {
+    const result = sdServiceDependenciesExtract({
+      upstream: [{ id: "u" }],
+      downstream: [],
+      nextUpstreamCursor: "up-1",
+    });
+    expect(result.nextUpstreamCursor).toBe("up-1");
+    expect(result._hint).toContain("upstream_cursor");
+    expect(result._hint).toContain("up-1");
   });
 });
 
@@ -249,11 +268,12 @@ describe("sdTrafficListExtract", () => {
     expect(sdTrafficListExtract({ items: [edge] })).toEqual({ items: [edge], total: 1 });
   });
 
-  it("says edges past the cap are not available", () => {
-    const items = Array.from({ length: 5000 }, (_, i) => ({ id: `e${i}` }));
-    const result = sdTrafficListExtract({ items });
-    expect(result.total).toBe(5000);
-    expect(result._hint).toContain("no page");
+  it("tells the caller how to read the next slice", () => {
+    const result = sdTrafficListExtract({ items: [edge], nextCursor: "page-2" });
+    expect(result.total).toBe(1);
+    expect(result.nextCursor).toBe("page-2");
+    expect(result._hint).toContain("cursor");
+    expect(result._hint).toContain("page-2");
   });
 });
 
