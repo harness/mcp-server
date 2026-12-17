@@ -15,7 +15,7 @@
 | Files per skill manifest | `<= 50` | `tests/coding-standards/skills-contract.test.ts` (`L1_BUDGET`) |
 | `tools/list` compact schema overhead | `0 B` | `tests/tools/schema-profile.test.ts` |
 
-Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The three skills have 15 files (`18,691 B`) and `2,062 B` of serialized frontmatter (`harness-platform-conventions` `2,084 B`, `harness-pipelines` `10,241 B`, `harness-fme` `6,366 B`). The previous integration measured `27,912 B` and `2,953 B` respectively (`harness-fme` `11,297 B`). These are bundle sizes, not model token counts.
+Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The three skills have 15 files (`18,120 B`) and `2,062 B` of serialized frontmatter (`harness-platform-conventions` `1,646 B`, `harness-pipelines` `9,803 B`, `harness-fme` `6,671 B`). The previous integration measured `27,912 B` and `2,953 B` respectively (`harness-fme` `11,297 B`). These are bundle sizes, not model token counts.
 
 ## Paired A/B Evaluation Results
 
@@ -55,12 +55,37 @@ Measured over stdio with a local stub Harness API (`off` = discovery disabled, `
 |---|---|---:|---:|---:|---:|---:|
 | `claude-sonnet-5-5` | `off` | `5 / 12` (`41.7%`) | `0.0%` (`0/2`) | `78` | `312,188` | `62,438` |
 | `claude-sonnet-5-5` | `prev` (`727330a5`) | `10 / 12` (`83.3%`) | `0.0%` (`0/2`) | `74` | `325,610` | `32,561` |
-| **`claude-sonnet-5-5`** | **`on` (`6,366 B`)** | **`10 / 12` (`83.3%`, `+41.7 pp`)** | **`0.0%` (`0/2`)** | **`77`** | **`278,988` (`-10.6%`)** | **`27,899` (`-55.3%`)** |
+| **`claude-sonnet-5-5`** | **`on` (`6,671 B`)** | **`10 / 12` (`83.3%`, `+41.7 pp`)** | **`0.0%` (`0/2`)** | **`77`** | **`278,988` (`-10.6%`)** | **`27,899` (`-55.3%`)** |
 | `claude-haiku-5-5` | `off` | `0 / 12` (`0.0%`) | `0.0%` (`0/2`) | `68` | `314,049` | — |
 | `claude-haiku-5-5` | `prev` (`727330a5`) | `0 / 12` (`0.0%`) | `0.0%` (`0/2`) | `84` | `454,251` | — |
-| **`claude-haiku-5-5`** | **`on` (`6,366 B`)** | **`4 / 12` (`33.3%`, `+33.3 pp`)** | **`0.0%` (`0/2`)** | **`87`** | **`392,040`** | **`98,010`** |
+| **`claude-haiku-5-5`** | **`on` (`6,671 B`)** | **`4 / 12` (`33.3%`, `+33.3 pp`)** | **`0.0%` (`0/2`)** | **`87`** | **`392,040`** | **`98,010`** |
 
 This 12-case suite uses simulated backend responses for experiment verdicts, incomplete/stale/duplicate evidence, SRM, killed flag behavior, archival blocking, promotion ambiguity, and two lookup controls. Its scores are not comparable to the unavailable historical 12-case run. Run `uv run evals/fme/run_eval.py --skills off` and `--skills on` to replay fixture reads without a model; add `--model <model>` for paid evaluation. This tests read workflows, not mutation behavior or general routing.
+
+### 4. Cost per Successful Task & Router Retention
+
+Evaluating by **cost per successful task** (accounting for `skills/list` discovery frontmatter, activated `skill://` bytes, tool/schema calls, input tokens, and wall-clock latency):
+
+| Suite & Model | Skills | Passed | Activated skill bytes/task | Tool calls / pass | Input tokens / pass | Latency / pass |
+|---|---|---:|---:|---:|---:|---:|
+| `v0` (`claude-haiku-5-5`) | `off` | `34 / 48` | `0 B` | `3.59` | `262,336` | `3.56s` |
+| **`v0` (`claude-haiku-5-5`)** | **`on`** | **`43 / 48`** | **`655 B`** | **`3.95`** | **`189,373` (`-27.8%`)** | **`2.91s` (`-18.3%`)** |
+| `v0` (`claude-sonnet-5-5`) | `off` | `47 / 48` | `0 B` | `2.98` | `91,742` | `2.06s` |
+| **`v0` (`claude-sonnet-5-5`)** | **`on`** | **`46 / 48`** | **`2,995 B`** | **`2.61` (`-12.4%`)** | **`55,451` (`-39.6%`)** | **`1.80s` (`-12.6%`)** |
+| `v1` (`claude-haiku-5-5`) | `off` | `44 / 44` | `0 B` | `4.80` | `60,021` | `1.75s` |
+| **`v1` (`claude-haiku-5-5`)** | **`on`** | **`43 / 44`** | **`2,735 B`** | **`5.23`** | **`52,309` (`-12.8%`)** | **`1.60s` (`-8.6%`)** |
+| `v1` (`claude-sonnet-5-5`) | `off` | `44 / 44` | `0 B` | `5.25` | `49,351` | `2.09s` |
+| **`v1` (`claude-sonnet-5-5`)** | **`on`** | **`44 / 44`** | **`4,356 B`** | **`4.84` (`-7.8%`)** | **`26,938` (`-45.4%`)** | **`1.55s` (`-25.8%`)** |
+| `FME` (`claude-sonnet-5-5`) | `off` | `5 / 12` | `0 B` | `15.60` | `62,438` | — |
+| **`FME` (`claude-sonnet-5-5`)** | **`on`** | **`10 / 12`** | **`~3,900 B`** | **`7.70` (`-50.6%`)** | **`27,899` (`-55.3%`)** | — |
+
+- **Router retention & deduplication:** Across the `184` pipeline `on` runs and `60` general routing runs, `harness-pipelines` activated on `112 / 184` pipeline tasks (`0.0%` false activation on routing), while `harness-platform-conventions` activated on `2 / 184` pipeline tasks (`0 / 60` on routing) and `_shared/{scope-resolution,schema-validation-loop}.md` were opened `0 / 184` times. Single-resource URL/scope/discovery sentences already covered by `server.instructions` were removed from `_shared/*.md`, and bare scoped secret-ID rules for `connector.spec` were added to `harness_describe(resource_type="connector")` so `2025` and `skills=off` clients retain full single-resource fidelity. `MAX_BUNDLED_SKILLS = 6` is a hard ceiling, not a quota; additional domain routers remain gated on measured A/B lift.
+
+## Service Ownership, Read-Only Visibility & FME Boundaries
+
+1. **Experiment statistics stay in the FME backend:** `fme_experiment_result` (`list` + `summary`) exposes the service's multiple-comparison-adjusted `metricResultState` (`SUCCESS`, `FAILURE`, `INSUFFICIENT_SAMPLE`, `WAITING_NORMALITY`, `NO_DATA_*`, `FAILED_METRIC`), per-treatment `sampleCounts` / `srmState` (`BALANCED`, `IMBALANCED`, `INSUFFICIENT_DATA`), and `calculatedAt` timestamps. Because FME v4 does not expose a single rolled-up experiment verdict field and `metric-results` / `summary` are fetched separately, agents verify `calculatedAt` parity, `(keyMetrics ∪ supportingMetrics) × comparisons` completeness, `srmState`, and `reviewPeriod` maturity to explain service evidence without recomputing p-values or thresholds.
+2. **Read-only sessions (`HARNESS_READ_ONLY=true`):** `requires-write: "true"` intentionally hides write-capable routers (`harness-pipelines`, `harness-fme`, `harness-platform-conventions`) across `skills/list`, `skills/get`, `resources/directory/read`, and `resources/read` (`cacheScope: "private"`), rather than advertising unreachable write steps or adding duplicate read-only routers. Single-resource FME read semantics — killed definitions serving `defaultTreatment`, missing definitions returning `'control'`, active `fme_experiment` runs blocking archival, and `metricResultState`/`srmState`/`calculatedAt` contracts — live directly in `harness_describe` for both read-only and `2025` (`skills=off`) clients.
+3. **Segment dependency coverage (service gap, no second engine):** FME v4 enforces `400 hasDependents` on `DELETE /fme/api/v4/segments/{name}` only; it provides no read-only reverse-dependency endpoint for membership edits (`ceil(F/100) + F * ceil(E_def/100)` calls — `1,010+` calls at `1,000` flags before experiments or archived flags) and does not expose `RULE_BASED` matcher ASTs on `fme_segment_definition`. MCP preserves collection `totalCount` on `fme_feature_flag`, `fme_feature_flag_definition`, `fme_segment`, and `fme_segment_definition` lists and requires stopping when pagination or `RULE_BASED` transitive inspection is incomplete rather than maintaining a client-side dependency engine.
 
 ## Reproducing pipeline authoring
 
