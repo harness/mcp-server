@@ -175,7 +175,7 @@ describe("fme_sdk_api_key", () => {
       environment_id: environmentId,
       sdk_api_key_name: "checkout",
       body: { name: "checkout", type: "SERVER_SIDE" },
-    })).rejects.toThrow(/requires org_id and project_id/);
+    })).rejects.toThrow(/Harness-native \(org_id\/project_id\) only/);
   });
 
   it("documents backend name rules and SDK-key failure modes", () => {
@@ -246,7 +246,78 @@ function resultText(result: ToolResult): string {
   return item.type === "text" ? item.text : "";
 }
 
+function describePayload(result: ToolResult): {
+  description: string;
+  toolset: string;
+  operations: Array<{ operation: string; bodySchema?: { description: string } }>;
+} {
+  return JSON.parse(resultText(result)) as {
+    description: string;
+    toolset: string;
+    operations: Array<{ operation: string; bodySchema?: { description: string } }>;
+  };
+}
+
 describe("fme_sdk_api_key consolidated tools", () => {
+  it.each(["list", "create", "delete"] as const)("harness_%s uses configured scope for an explicit project-scope request", async (operation) => {
+    const config = makeConfig();
+    const registry = new Registry(config);
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: [],
+      totalCount: 0,
+      entity: { name: "checkout", type: "CLIENT_SIDE", environmentId, key: "created-key-value" },
+      governance: { status: "NONE", details: [] },
+    });
+    const client = makeClient(mockRequest);
+    if (operation === "list") registerListTool(server, registry, client);
+    else if (operation === "create") registerCreateTool(server, registry, client, config);
+    else registerDeleteTool(server, registry, client, config);
+
+    const common = { resource_type: "fme_sdk_api_key", resource_scope: "project" };
+    const args = operation === "list"
+      ? common
+      : operation === "create"
+        ? { ...common, params: { environment_id: environmentId }, body: { name: "checkout", type: "CLIENT_SIDE" } }
+        : { ...common, resource_id: "checkout", params: { environment_id: environmentId }, confirm: true };
+    const result = await server.callParsed(`harness_${operation}`, args);
+
+    expect(result.isError).not.toBe(true);
+    expect(firstRequest(mockRequest).params).toMatchObject({
+      account_id: "test-account",
+      organization_identifier: "default",
+      project_identifier: "test-project",
+    });
+  });
+
+  it("harness_list reports missing native scope without suggesting workspace_id", async () => {
+    const config = makeConfig({ HARNESS_ORG: undefined, HARNESS_PROJECT: undefined });
+    const registry = new Registry(config);
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({});
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.callParsed("harness_list", { resource_type: "fme_sdk_api_key" });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("fme_sdk_api_key: org_id and project_id are required (account is taken from config).");
+    expect(resultText(result)).not.toContain("workspace_id");
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("harness_list without resource_scope does not inherit configured scope", async () => {
+    const registry = new Registry(makeConfig());
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({});
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.callParsed("harness_list", { resource_type: "fme_sdk_api_key" });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("org_id and project_id are required");
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
   it("harness_create preserves params.environment_id through public schema parsing", async () => {
     const server = makeMcpServer();
     const mockRequest = vi.fn().mockResolvedValue({
@@ -368,6 +439,78 @@ describe("fme_sdk_api_key consolidated tools", () => {
     expect(resultText(described)).toContain("write gate");
     expect(resultText(described)).toContain("every environment");
     expect(resultText(described)).toContain("another project");
+  });
+
+  it("harness_delete forwards params.body governance fields and documents their location", async () => {
+    const config = makeConfig();
+    const registry = new Registry(config);
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({ governance: { status: "NONE", details: [] } });
+    registerDeleteTool(server, registry, makeClient(mockRequest), config);
+    registerDescribeTool(server, registry);
+
+    await server.callParsed("harness_delete", {
+      resource_type: "fme_sdk_api_key",
+      resource_id: "checkout",
+      ...nativeScope,
+      params: {
+        environment_id: environmentId,
+        body: { title: "Retire", comment: "Cleanup" },
+      },
+      confirm: true,
+    });
+
+    expect(firstRequest(mockRequest).body).toEqual({ title: "Retire", comment: "Cleanup" });
+    const described = describePayload(await server.callParsed("harness_describe", { resource_type: "fme_sdk_api_key" }));
+    const deleteOperation = described.operations.find((operation) => operation.operation === "delete");
+    expect(deleteOperation?.bodySchema?.description).toContain("params.body");
+  });
+
+  it("harness_describe keeps the resource description concise and complete", async () => {
+    const server = makeMcpServer();
+    registerDescribeTool(server, new Registry(makeConfig()));
+
+    const described = describePayload(await server.callParsed("harness_describe", { resource_type: "fme_sdk_api_key" }));
+
+    expect(described.description.length).toBeLessThanOrEqual(500);
+    expect(described.description.match(/[.!?](?:\s|$)/g)?.length ?? 0).toBeLessThanOrEqual(2);
+    expect(described.description).toContain("Server-side or client-side SDK credential");
+    expect(described.description).toContain("Harness-native org_id+project_id");
+    expect(described.description).toContain("params.environment_id");
+    expect(described.description).toMatch(/list and delete never return the credential.*create returns it once/i);
+  });
+
+  it("uses Harness routing without declaring the legacy FME resource product", async () => {
+    const registry = new Registry(makeConfig());
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], totalCount: 0 });
+    registerListTool(server, registry, makeClient(mockRequest));
+    registerDescribeTool(server, registry);
+
+    const described = await server.callParsed("harness_describe", { resource_type: "fme_sdk_api_key" });
+    expect(describePayload(described).toolset).toBe("feature-flags");
+    expect(JSON.parse(resultText(described)) as Record<string, unknown>).not.toHaveProperty("product");
+    await server.callParsed("harness_list", { resource_type: "fme_sdk_api_key", ...nativeScope });
+    expect(firstRequest(mockRequest).baseUrl).toBeUndefined();
+    expect(firstRequest(mockRequest).product).toBeUndefined();
+    expect(findResource().product).toBeUndefined();
+  });
+
+  it("harness_list treats a stale workspace_id as invalid even when a URL supplies native scope", async () => {
+    const registry = new Registry(makeConfig());
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({});
+    registerListTool(server, registry, makeClient(mockRequest));
+
+    const result = await server.callParsed("harness_list", {
+      resource_type: "fme_sdk_api_key",
+      url: "https://app.harness.io/ng/account/abc/all/orgs/url-org/projects/url-project/services",
+      params: { workspace_id: "stale-ws" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("Harness-native (org_id/project_id) only");
+    expect(mockRequest).not.toHaveBeenCalled();
   });
 
   it("harness_delete sends no request when confirmation is declined", async () => {

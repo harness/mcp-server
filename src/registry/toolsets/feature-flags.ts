@@ -533,7 +533,7 @@ const fmeSdkApiKeyCreateSchema: BodySchema = {
 };
 
 const fmeSdkApiKeyDeleteSchema: BodySchema = {
-  description: "Optional title and comment for the delete. Pass environment_id in params, not in the body.",
+  description: "Optional title and comment for the delete, passed as params.body. Pass environment_id in params, not in params.body.",
   fields: [
     { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters)" },
     { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters)" },
@@ -560,13 +560,13 @@ function applyFmeSdkApiKeyListPaging(input: Record<string, unknown>): void {
 
 function resolveNativeOnlySdkApiKeyRoute(
   input: Record<string, unknown>,
-  operation: string,
+  config: PathBuilderConfig,
   opts: { collection?: boolean; environmentRequired?: boolean } = {},
 ) {
-  const mode = resolveFmeDualMode(input, "fme_sdk_api_key");
-  if (mode.mode === "legacy") {
-    throw new Error(`fme_sdk_api_key.${operation}: requires org_id and project_id.`);
-  }
+  const scopedInput = input.resource_scope === "project"
+    ? { ...input, org_id: input.org_id || config.HARNESS_ORG, project_id: input.project_id || config.HARNESS_PROJECT }
+    : input;
+  requireHarnessNativeSegmentScope(scopedInput, "fme_sdk_api_key");
   if (opts.environmentRequired !== false) {
     requireFmeIdentifier(input, "environment_id", "fme_sdk_api_key");
   }
@@ -1827,14 +1827,13 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_sdk_api_key",
       displayName: "FME SDK API Key",
       description:
-        "Server-side or client-side SDK credential in one environment. Supports list, create, and delete through Harness-native org_id+project_id only. List and delete never expose the credential; create returns it once. Create and delete require params.environment_id.",
+        "Server-side or client-side SDK credential in one environment, using Harness-native org_id+project_id scope. Create and delete require params.environment_id; list and delete never return the credential, and create returns it once.",
       toolset: "feature-flags",
       scope: "project",
       scopeOptional: true,
       includeDeleteScopeInConfirmation: true,
       identifierFields: ["environment_id", "sdk_api_key_name"],
       compactItem: compactFmeSdkApiKey,
-      product: "fme",
       listFilterFields: [
         { name: "environment_id", description: "Filter to one environment. Pass in params; required for create and delete." },
         { name: "type", description: "Optional key-type filter: SERVER_SIDE | CLIENT_SIDE. Omit to return both.", enum: ["SERVER_SIDE", "CLIENT_SIDE"] },
@@ -1845,7 +1844,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
         list: {
           method: "GET",
           path: "",
-          routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "list", { collection: true, environmentRequired: false }),
+          routeResolver: (input, config) => resolveNativeOnlySdkApiKeyRoute(input, config, { collection: true, environmentRequired: false }),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           inputNormalizer: applyFmeSdkApiKeyListPaging,
           queryParams: { environment_id: "environment_id", type: "type", offset: "offset", size: "limit", limit: "limit" },
@@ -1855,7 +1854,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "",
-          routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "create", { collection: true }),
+          routeResolver: (input, config) => resolveNativeOnlySdkApiKeyRoute(input, config, { collection: true }),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           paramsSchema: fmeSdkApiKeyWriteParamsSchema,
           queryParams: { environment_id: "environment_id" },
@@ -1876,7 +1875,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
         delete: {
           method: "DELETE",
           path: "",
-          routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "delete"),
+          routeResolver: (input, config) => resolveNativeOnlySdkApiKeyRoute(input, config),
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           paramsSchema: fmeSdkApiKeyWriteParamsSchema,
           queryParams: { environment_id: "environment_id" },
