@@ -168,8 +168,8 @@ export interface BodyBuilderOptions {
    */
   ensureYamlWrapper?: string;
   /**
-   * Top-level body fields whose explicit ``null`` is sent rather than stripped, for merge-patch
-   * APIs where ``null`` clears a field (e.g. an assignee or due date).
+   * Entity fields (inside ``wrapKey`` when set) whose explicit ``null`` is sent rather than
+   * stripped, for merge-patch APIs where ``null`` clears a field (e.g. an assignee or due date).
    */
   keepNullFields?: readonly string[];
 }
@@ -248,11 +248,11 @@ export function buildBodyNormalized(opts: BodyBuilderOptions = {}): (input: Reco
     // Step 4: Strip nulls
     let out = stripNulls(body);
     out = typeof out === "object" && out !== null ? out : body;
-    if (opts.keepNullFields && body !== null && typeof body === "object" && !Array.isArray(body)
-      && typeof out === "object" && out !== null) {
-      const rec = body as Record<string, unknown>;
+    if (opts.keepNullFields) {
+      const src = getInjectionTarget(body, opts.wrapKey);
+      const dst = getInjectionTarget(out, opts.wrapKey);
       for (const field of opts.keepNullFields) {
-        if (rec[field] === null) (out as Record<string, unknown>)[field] = null;
+        if (src && dst && src[field] === null) dst[field] = null;
       }
     }
 

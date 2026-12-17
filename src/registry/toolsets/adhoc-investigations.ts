@@ -16,7 +16,7 @@ import {
   removeReasonSchema,
   theoryCitationFields,
   updateActionItemSchema,
-} from "./incidents.js";
+} from "./activity-items.js";
 
 const BASE = "/gateway/ir/tp/api/v1/mc/adhoc-investigations";
 
@@ -249,7 +249,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
       scope: "project",
       scopeParams: MC_SCOPE,
       identifierFields: ["investigation_id"],
-      searchAliases: ["investigation", "ad hoc investigation", "adhoc investigation", "slack investigation"],
+      searchAliases: ["ad hoc investigation", "adhoc investigation", "slack investigation"],
       diagnosticHint: DIAGNOSTIC_HINT,
       compactItem: (item) => projectAdhocInvestigation(item, false),
       relatedResources: [

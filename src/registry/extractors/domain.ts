@@ -256,8 +256,8 @@ function projectSlackThread(t: unknown): unknown {
 
 /**
  * An ad hoc investigation (AdhocInvestigationResponse). The list view drops the question, which
- * `title` already abbreviates, and truncates the summary; the backend already omits findings,
- * hypotheses and next actions from list items.
+ * `title` already abbreviates, truncates the summary, and keeps findings, the Slack thread,
+ * hypotheses and next actions to the detail view.
  */
 export function projectAdhocInvestigation(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
   const slim: Record<string, unknown> = {};
@@ -270,11 +270,13 @@ export function projectAdhocInvestigation(raw: Record<string, unknown>, verbose:
       ? raw.summary
       : `${raw.summary.slice(0, ADHOC_INVESTIGATION_LIST_TEXT_MAX)}… [truncated — use harness_get for the full summary]`;
   }
-  if (typeof raw.findings === "string") slim.findings = raw.findings;
-  if (isRecord(raw.slackThread)) slim.slackThread = projectSlackThread(raw.slackThread);
-  if (Array.isArray(raw.hypotheses)) slim.hypotheses = raw.hypotheses.map(projectRootCauseTheory);
-  if (typeof raw.hypothesesSha === "string") slim.hypothesesSha = raw.hypothesesSha;
-  if (Array.isArray(raw.nextActions)) slim.nextActions = raw.nextActions.map(projectActionItem);
+  if (verbose) {
+    if (typeof raw.findings === "string") slim.findings = raw.findings;
+    if (isRecord(raw.slackThread)) slim.slackThread = projectSlackThread(raw.slackThread);
+    if (Array.isArray(raw.hypotheses)) slim.hypotheses = raw.hypotheses.map(projectRootCauseTheory);
+    if (typeof raw.hypothesesSha === "string") slim.hypothesesSha = raw.hypothesesSha;
+    if (Array.isArray(raw.nextActions)) slim.nextActions = raw.nextActions.map(projectActionItem);
+  }
   for (const key of ["hypothesisCount", "nextActionCount", "createdAt"]) {
     if (typeof raw[key] === "number") slim[key] = raw[key];
   }

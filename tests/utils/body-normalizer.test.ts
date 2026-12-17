@@ -379,4 +379,9 @@ describe("buildBodyNormalized keepNullFields", () => {
   it("keeps listed fields' null in a body that is otherwise only nulls", () => {
     expect(builder({ body: { dueDate: null } })).toEqual({ dueDate: null });
   });
+
+  it("keeps listed fields' null inside the wrapper when wrapKey is set", () => {
+    const wrapped = buildBodyNormalized({ wrapKey: "item", keepNullFields: ["dueDate"] });
+    expect(wrapped({ body: { dueDate: null, details: null } })).toEqual({ item: { dueDate: null } });
+  });
 });

@@ -62,9 +62,9 @@ function parseResult(result: ToolResult): unknown {
 const BASE = "/gateway/ir/tp/api/v1/mc/adhoc-investigations";
 
 const detail = {
-  publicId: "INV-12",
+  publicId: "INV_proj-12",
   projectId: "test-project",
-  url: "https://app.harness.io/inv/INV-12",
+  url: "https://app.harness.io/inv/INV_proj-12",
   title: "Checkout latency",
   question: "Why did checkout latency spike?",
   status: "open",
@@ -142,6 +142,13 @@ describe("adhoc_investigation resource definition", () => {
     const incident = def.relatedResources?.find((r) => r.resourceType === "incident");
     expect(incident?.description).toContain("get_session_subscription");
   });
+
+  it("does not outrank incident in a search for incident investigations", () => {
+    const registry = new Registry(makeConfig());
+    const rank = (q: string, type: string) => registry.searchResources(q).findIndex((r) => r.type === type);
+    expect(rank("incident investigation", "adhoc_investigation")).toBe(-1);
+    expect(rank("investigation", "adhoc_investigation")).toBe(0);
+  });
 });
 
 describe("adhoc_investigation — list", () => {
@@ -177,10 +184,9 @@ describe("adhoc_investigation — list", () => {
     expect(firstCall(mockRequest).params.text).toBe("latency");
   });
 
-  it("compacts items: keeps the id, title and counts, drops the question and truncates a long summary", async () => {
+  it("compacts items: keeps the id, title and counts, drops detail fields and truncates a long summary", async () => {
     const { server, mockRequest } = await setup();
-    const { findings: _f, hypotheses: _h, hypothesesSha: _s, nextActions: _n, ...listItem } = detail;
-    mockRequest.mockResolvedValueOnce({ entities: [{ ...listItem, summary: "q".repeat(500) }], totalCount: 1 });
+    mockRequest.mockResolvedValueOnce({ entities: [{ ...detail, summary: "q".repeat(500) }], totalCount: 1 });
     const data = parseResult(await server.call("harness_list", { resource_type: "adhoc_investigation" })) as {
       items: Array<Record<string, unknown>>;
       total: number;
@@ -188,14 +194,16 @@ describe("adhoc_investigation — list", () => {
     expect(data.total).toBe(1);
     const item = data.items[0]!;
     expect(item).toMatchObject({
-      publicId: "INV-12",
+      publicId: "INV_proj-12",
       title: "Checkout latency",
       status: "open",
       hypothesisCount: 1,
       nextActionCount: 1,
       cosmosSessionId: "sess-1",
     });
-    expect(item).not.toHaveProperty("question");
+    for (const key of ["question", "findings", "slackThread", "hypotheses", "hypothesesSha", "nextActions"]) {
+      expect(item).not.toHaveProperty(key);
+    }
     expect(item.summary).toMatch(/^q{400}… \[truncated — use harness_get for the full summary\]$/);
     expect(item).not.toHaveProperty("__internalMeta");
   });
@@ -205,9 +213,9 @@ describe("adhoc_investigation — get", () => {
   it("substitutes the publicId and projects the full record", async () => {
     const { server, mockRequest } = await setup();
     const data = parseResult(
-      await server.call("harness_get", { resource_type: "adhoc_investigation", resource_id: "INV-12" }),
+      await server.call("harness_get", { resource_type: "adhoc_investigation", resource_id: "INV_proj-12" }),
     ) as Record<string, unknown>;
-    expect(firstCall(mockRequest).path).toBe(`${BASE}/INV-12`);
+    expect(firstCall(mockRequest).path).toBe(`${BASE}/INV_proj-12`);
     expect(data.question).toBe("Why did checkout latency spike?");
     expect(data.findings).toBe("p99 doubled at 14:02");
     expect(data.hypothesesSha).toBe("sha-1");
@@ -250,11 +258,11 @@ describe("adhoc_investigation — update", () => {
   it("patches the investigation path", async () => {
     const { server, mockRequest } = await setup();
     const body = { summary: "The pool change caused it", status: "concluded" };
-    const result = await server.call("harness_update", { resource_type: "adhoc_investigation", resource_id: "INV-12", body });
+    const result = await server.call("harness_update", { resource_type: "adhoc_investigation", resource_id: "INV_proj-12", body });
     expect(result.isError).toBeUndefined();
     const call = firstCall(mockRequest);
     expect(call.method).toBe("PATCH");
-    expect(call.path).toBe(`${BASE}/INV-12`);
+    expect(call.path).toBe(`${BASE}/INV_proj-12`);
     expect(call.body).toEqual(body);
   });
 });
@@ -276,7 +284,7 @@ describe("adhoc_investigation — execute", () => {
     const result = await server.call("harness_execute", {
       resource_type: "adhoc_investigation",
       action,
-      resource_id: "INV-12",
+      resource_id: "INV_proj-12",
       params,
       body,
       confirm: true,
@@ -284,7 +292,7 @@ describe("adhoc_investigation — execute", () => {
     expect(result.isError).toBeUndefined();
     const call = firstCall(mockRequest);
     expect(call.method).toBe(method);
-    expect(call.path).toBe(`${BASE}/INV-12${suffix}`);
+    expect(call.path).toBe(`${BASE}/INV_proj-12${suffix}`);
     expect(call.params.projectId).toBe("test-project");
     expect(call.body).toEqual(body);
   });
@@ -295,7 +303,7 @@ describe("adhoc_investigation — execute", () => {
     const data = parseResult(await server.call("harness_execute", {
       resource_type: "adhoc_investigation",
       action: "confirm_hypothesis",
-      resource_id: "INV-12",
+      resource_id: "INV_proj-12",
       params: { theory_id: "th-1" },
       body: { expectedOldRcaSha: "sha-1" },
     })) as Record<string, unknown>;
@@ -313,7 +321,7 @@ describe("adhoc_investigation — execute", () => {
     const data = parseResult(await server.call("harness_execute", {
       resource_type: "adhoc_investigation",
       action: "add_hypothesis",
-      resource_id: "INV-12",
+      resource_id: "INV_proj-12",
       body: { message: "pool" },
     }));
     expect(data).toEqual({
@@ -328,7 +336,7 @@ describe("adhoc_investigation — execute", () => {
     await server.call("harness_execute", {
       resource_type: "adhoc_investigation",
       action: "update_next_action",
-      resource_id: "INV-12",
+      resource_id: "INV_proj-12",
       params: { next_action_id: "na-1" },
       body: { assigneeHarnessUserId: null, dueDate: null },
     });
@@ -341,7 +349,7 @@ describe("adhoc_investigation — execute", () => {
     const data = parseResult(await server.call("harness_execute", {
       resource_type: "adhoc_investigation",
       action: "post_slack_reply",
-      resource_id: "INV-12",
+      resource_id: "INV_proj-12",
       body: { text: "Found it" },
       confirm: true,
     }));
@@ -357,7 +365,7 @@ describe("adhoc_investigation — execute", () => {
     const result = await server.call("harness_execute", {
       resource_type: "adhoc_investigation",
       action,
-      resource_id: "INV-12",
+      resource_id: "INV_proj-12",
       params,
       body,
     }, toolHandlerContext() as Record<string, unknown>);
@@ -378,7 +386,7 @@ describe("adhoc_investigation — execute", () => {
     const result = await server.call("harness_execute", {
       resource_type: "adhoc_investigation",
       action,
-      resource_id: "INV-12",
+      resource_id: "INV_proj-12",
       params,
       body,
       confirm: true,
