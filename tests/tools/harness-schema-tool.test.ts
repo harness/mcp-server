@@ -823,8 +823,7 @@ describe("pipeline_v1 schema, discovery, authoring_notes, and evaluator parity",
   it("keeps ServiceV1.items and EnvironmentV1.items aligned across bundled schema, harness_schema, and YAML validation", async () => {
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
-    const AjvModule = await import("ajv");
-    const Ajv = AjvModule.default ?? AjvModule;
+    const { Ajv } = await import("@modelcontextprotocol/server/validators/ajv");
     const {
       PINNED_PIPELINE_SCHEMA_PROVENANCE,
       computeBundledSchemaDigest,

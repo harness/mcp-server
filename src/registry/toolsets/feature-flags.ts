@@ -2786,11 +2786,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
           // compact whitelist, so skip compaction rather than gutting the row to {metricId, category}.
           skipCompact: true,
           description:
-            "List evaluated metric results for an experiment's latest calculation run ({items, total, calculatedAt}). One MetricResult per (metric, " +
-            "comparison treatment) pair; metricResultState carries the service's multiple-comparison-adjusted statistical decision (SUCCESS, FAILURE, " +
-            "INSUFFICIENT_SAMPLE, WAITING_NORMALITY, NO_DATA_*, FAILED_METRIC — do not recompute p-values client-side). Match non-null calculatedAt " +
-            "with summary before interpreting direction. If never calculated or a filtered metric id doesn't exist, returns 200 with a partial/empty " +
-            "result. No environment_id filter (see fme_experiment.environment).",
+            "List latest metric results ({items, total, calculatedAt}), one row per (metric, comparison treatment). " +
+            "metricResultState holds the multiple-comparison-adjusted decision (SUCCESS, FAILURE, INSUFFICIENT_SAMPLE, WAITING_NORMALITY, NO_DATA_*, FAILED_METRIC; do not recompute p-values). " +
+            "Match non-null calculatedAt with summary before interpreting direction. Never-calculated or unknown filtered metric IDs return 200 partial/empty. No environment_id filter (see fme_experiment.environment).",
         },
       },
       executeActions: {

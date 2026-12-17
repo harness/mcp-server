@@ -65,6 +65,12 @@ CASES = [
 ]
 
 
+def score_first_line(answer: str, expected: str) -> tuple[bool, str]:
+    first_line = next((ln.strip() for ln in answer.splitlines() if ln.strip()), "")
+    cleaned_first = re.sub(r"^[*_`#\s]+|[*_`:.,\s]+$", "", first_line)
+    return cleaned_first.upper() == expected.upper(), cleaned_first
+
+
 def fixtures(case):
     stamp = "2026-01-01T12:00:00Z"
     rows = [{"metricId": {"id": metric}, "category": "KEY", "comparison": "on",
@@ -178,12 +184,9 @@ async def run_case(session, server, client, model, tools, system, task):
             replies.append({"type": "tool_result", "tool_use_id": use.id, "content": text, "is_error": error})
         messages.append({"role": "user", "content": replies})
     missing = sorted(set(required) - server.reads)
-    first_line = next((ln.strip() for ln in answer.splitlines() if ln.strip()), "")
-    cleaned_first = re.sub(r"^[*_`#\s]+|[*_`:.,\s]+$", "", first_line)
-    first_token = re.sub(r"^[*_`]+|[*_`:.,]+$", "", cleaned_first.split()[0]) if cleaned_first else ""
-    label_ok = cleaned_first.upper() == expected.upper() or first_token.upper() == expected.upper()
+    label_ok, cleaned_first = score_first_line(answer, expected)
     return {"case": case, "passed": label_ok and not missing and not errors,
-            "label": first_token, "missing": missing, "answer": answer, "errors": errors, "calls": len(calls),
+            "label": cleaned_first, "missing": missing, "answer": answer, "errors": errors, "calls": len(calls),
             "input_tokens": tokens, "skill_reads": calls.count(OPEN["name"]), "seconds": round(time.monotonic() - start, 2)}
 
 
@@ -236,6 +239,10 @@ async def main():
             rows = [await run_case(session, server, client, wire_model, tools, system, task) for task in CASES]
         server.shutdown()
     if not client:
+        assert score_first_line("WINNER\nAll key metrics improved.", "WINNER") == (True, "WINNER")
+        assert score_first_line("**WINNER**", "WINNER") == (True, "WINNER")
+        assert score_first_line("WINNER REGRESSION", "WINNER")[0] is False
+        assert score_first_line("WINNER: all key metrics improved", "WINNER")[0] is False
         print(f"Fixture replay complete ({args.skills}); no model scores.")
         return
     lookups = [row for row in rows if row["case"].endswith("-lookup")]

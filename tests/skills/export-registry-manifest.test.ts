@@ -201,11 +201,20 @@ describe("Registry & Skills contract manifest exporter", () => {
     const breakingNext = structuredClone(base);
     delete breakingNext.resources.fme_metric;
     breakingNext.resources.fme_segment.requiredListFilters.push("new_mandatory_filter");
+    breakingNext.resources.fme_segment.listFilterFields = breakingNext.resources.fme_segment.listFilterFields.filter(
+      (f: string) => f !== "status",
+    );
     breakingNext.resources.pipeline_v1.executeActions = breakingNext.resources.pipeline_v1.executeActions.filter(
       (a: string) => a !== "run",
     );
     delete breakingNext.resources.pipeline_v1.actionContracts.run;
     breakingNext.resources.pipeline_v1.operationContracts.create.policy.risk = "high_write";
+    breakingNext.resources.pipeline_v1.operationContracts.update.policy.risk = "read";
+    breakingNext.resources.fme_segment.operationContracts.delete.policy.risk = "read";
+    breakingNext.resources.pipeline_v1.operationContracts.create.bodyFields =
+      breakingNext.resources.pipeline_v1.operationContracts.create.bodyFields.filter(
+        (f: { name: string }) => f.name !== "description",
+      );
     breakingNext.resources.fme_segment_definition.actionContracts.add_keys.policy.destructiveWhen = undefined;
     breakingNext.resources.fme_segment_definition.actionContracts.add_keys.requiredParams.push("extra_required_param");
     breakingNext.resources.fme_segment_definition.actionContracts.add_keys.bodyFields.push({
@@ -220,8 +229,12 @@ describe("Registry & Skills contract manifest exporter", () => {
       expect.arrayContaining([
         "removed canonical resource_type 'fme_metric'",
         "fme_segment.list: added required list filter 'new_mandatory_filter'",
+        "fme_segment.list: removed list filter 'status'",
         "pipeline_v1: removed execute action 'run'",
         "pipeline_v1.operation:create: policy.risk escalated from 'low_write' to 'high_write'",
+        "pipeline_v1.operation:update: policy.risk downgraded from 'low_write' to 'read' (alters safety/read-only gating)",
+        "fme_segment.operation:delete: policy.risk downgraded from 'destructive' to 'read' (alters safety/read-only gating)",
+        "pipeline_v1.operation:create: removed body field 'description'",
         'fme_segment_definition.action:add_keys: policy.destructiveWhen changed from "replace" to null',
         "fme_segment_definition.action:add_keys: added required param 'extra_required_param'",
         "fme_segment_definition.action:add_keys: added required body field 'ticket_id'",
@@ -301,6 +314,34 @@ describe("Registry & Skills contract manifest exporter", () => {
       expect.arrayContaining([
         "fme_segment_definition: missing required param 'environment_id'",
         "fme_segment_definition: missing required body field 'keys'",
+      ]),
+    );
+
+    const omittedBodyOnExecute = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "fme_segment_definition",
+        action: "add_keys",
+        params: { segment_name: "beta", environment_id: "env-1" },
+      },
+    });
+    expect(omittedBodyOnExecute.valid).toBe(false);
+    expect(omittedBodyOnExecute.errors).toContain("fme_segment_definition: missing required body field 'keys'");
+
+    const omittedBodyOnCreate = evaluateManifestCallContract(manifest, {
+      tool: "harness_create",
+      args: {
+        resource_type: "connector",
+        org_id: "o1",
+        project_id: "p1",
+      },
+    });
+    expect(omittedBodyOnCreate.valid).toBe(false);
+    expect(omittedBodyOnCreate.errors).toEqual(
+      expect.arrayContaining([
+        "connector.create: missing required 'body'",
+        "connector: missing required body field 'identifier'",
+        "connector: missing required body field 'spec'",
       ]),
     );
 

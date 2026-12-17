@@ -19,7 +19,7 @@ Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standar
 
 ## Paired A/B Evaluation Results
 
-Measured over stdio with a local stub Harness API (`off` = discovery disabled, `prev` = `27,912 B` bundle at `727330a5`, `on` = current `18,691 B` bundle). Pipeline runs share pinned schema SHA-256 digests (`v0`: `c0a30110...`, `v1`: `dd1d5f54...`).
+Measured over stdio with a local stub Harness API (`off` = discovery disabled, `prev` = `27,912 B` bundle at `727330a5`, `on` = `18,691 B` bundle at `ce3144dc` before trimming `571 B` from unactivated `_shared/*.md` files to the current `18,120 B` bundle; `skills/list` frontmatter `2,062 B` and all activated `SKILL.md` / `modules/*.md` files are unchanged). Pipeline runs share pinned schema SHA-256 digests (`v0`: `c0a30110...`, `v1`: `dd1d5f54...`).
 
 ### 1. Pipeline Authoring (`mode=compact`, 2 repeats across 24 `v0` + 22 `v1` tasks)
 
@@ -60,7 +60,7 @@ Measured over stdio with a local stub Harness API (`off` = discovery disabled, `
 | `claude-haiku-5-5` | `prev` (`727330a5`) | `0 / 12` (`0.0%`) | `0.0%` (`0/2`) | `84` | `454,251` | — |
 | **`claude-haiku-5-5`** | **`on` (`6,671 B`)** | **`4 / 12` (`33.3%`, `+33.3 pp`)** | **`0.0%` (`0/2`)** | **`87`** | **`392,040`** | **`98,010`** |
 
-This 12-case suite uses simulated backend responses for experiment verdicts, incomplete/stale/duplicate evidence, SRM, killed flag behavior, archival blocking, promotion ambiguity, and two lookup controls. Its scores are not comparable to the unavailable historical 12-case run. Run `uv run evals/fme/run_eval.py --skills off` and `--skills on` to replay fixture reads without a model; add `--model <model>` for paid evaluation. This tests read workflows, not mutation behavior or general routing.
+This 12-case suite uses simulated backend responses for experiment verdicts, incomplete/stale/duplicate evidence, SRM, killed flag behavior, archival blocking, promotion ambiguity, and two lookup controls. Its scores are not comparable to the unavailable historical 12-case run. The `ce3144dc` run above accepted a matching leading verdict token on line 1; `evals/fme/run_eval.py` now enforces exact single-label matching on the first non-empty line. Run `uv run evals/fme/run_eval.py --skills off` and `--skills on` to replay fixture reads without a model; add `--model <model>` for paid evaluation. This tests read workflows, not mutation behavior or general routing.
 
 ### 4. Cost per Successful Task & Router Retention
 

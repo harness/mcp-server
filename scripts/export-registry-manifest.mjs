@@ -179,10 +179,20 @@ function compareEndpointContract(kind, resourceType, name, prevContract, nextCon
   const label = `${resourceType}.${kind}:${name}`;
   const prevRisk = prevContract?.policy?.risk;
   const nextRisk = nextContract?.policy?.risk;
-  if (prevRisk && nextRisk && (RISK_RANK[nextRisk] ?? -1) > (RISK_RANK[prevRisk] ?? -1)) {
-    breaking.push(`${label}: policy.risk escalated from '${prevRisk}' to '${nextRisk}'`);
-  } else if (prevRisk && nextRisk && prevRisk !== nextRisk) {
-    additive.push(`${label}: policy.risk lowered from '${prevRisk}' to '${nextRisk}'`);
+  if (prevRisk !== nextRisk) {
+    const prevRank = RISK_RANK[prevRisk] ?? -1;
+    const nextRank = RISK_RANK[nextRisk] ?? -1;
+    if (prevRisk && nextRisk && prevRank >= 0 && nextRank >= 0 && nextRank > prevRank) {
+      breaking.push(`${label}: policy.risk escalated from '${prevRisk}' to '${nextRisk}'`);
+    } else if (prevRisk && nextRisk && prevRank >= 0 && nextRank >= 0 && nextRank < prevRank) {
+      breaking.push(
+        `${label}: policy.risk downgraded from '${prevRisk}' to '${nextRisk}' (alters safety/read-only gating)`,
+      );
+    } else {
+      breaking.push(
+        `${label}: policy.risk changed from ${JSON.stringify(prevRisk ?? null)} to ${JSON.stringify(nextRisk ?? null)}`,
+      );
+    }
   }
 
   const prevDestructiveWhen = prevContract?.policy?.destructiveWhen ?? null;
@@ -214,6 +224,14 @@ function compareEndpointContract(kind, resourceType, name, prevContract, nextCon
 
   const prevBody = new Map((prevContract?.bodyFields ?? []).map((f) => [f.name, f]));
   const nextBody = new Map((nextContract?.bodyFields ?? []).map((f) => [f.name, f]));
+  for (const [fieldName, prevField] of prevBody.entries()) {
+    const nextField = nextBody.get(fieldName);
+    if (!nextField) {
+      breaking.push(`${label}: removed body field '${fieldName}'`);
+    } else if (prevField.required && !nextField.required) {
+      additive.push(`${label}: relaxed required body field '${fieldName}'`);
+    }
+  }
   for (const [fieldName, nextField] of nextBody.entries()) {
     const prevField = prevBody.get(fieldName);
     if (!prevField) {
@@ -286,8 +304,23 @@ export function compareRegistryManifests(baseline, current) {
       breaking.push(`removed canonical resource_type '${rt}'`);
       continue;
     }
+    if (prevRes.toolset !== nextRes.toolset) {
+      breaking.push(`${rt}: toolset changed from '${prevRes.toolset}' to '${nextRes.toolset}'`);
+    }
     if (prevRes.scope !== nextRes.scope) {
       breaking.push(`${rt}: scope changed from '${prevRes.scope}' to '${nextRes.scope}'`);
+    }
+    const prevIds = new Set(prevRes.identifierFields ?? []);
+    const nextIds = new Set(nextRes.identifierFields ?? []);
+    for (const idField of prevIds) {
+      if (!nextIds.has(idField)) {
+        breaking.push(`${rt}: removed identifierField '${idField}'`);
+      }
+    }
+    for (const idField of nextIds) {
+      if (!prevIds.has(idField)) {
+        additive.push(`${rt}: added identifierField '${idField}'`);
+      }
     }
     const prevOps = new Set(prevRes.operations ?? []);
     const nextOps = new Set(nextRes.operations ?? []);
@@ -333,14 +366,23 @@ export function compareRegistryManifests(baseline, current) {
 
     const prevReqFilters = new Set(prevRes.requiredListFilters ?? []);
     const nextReqFilters = new Set(nextRes.requiredListFilters ?? []);
+    const prevAllFilters = new Set([...(prevRes.listFilterFields ?? []), ...prevReqFilters]);
+    const nextAllFilters = new Set([...(nextRes.listFilterFields ?? []), ...nextReqFilters]);
+    for (const filter of prevAllFilters) {
+      if (!nextAllFilters.has(filter)) {
+        breaking.push(`${rt}.list: removed list filter '${filter}'`);
+      } else if (prevReqFilters.has(filter) && !nextReqFilters.has(filter)) {
+        additive.push(`${rt}.list: relaxed required list filter '${filter}'`);
+      }
+    }
     for (const filter of nextReqFilters) {
       if (!prevReqFilters.has(filter)) {
         breaking.push(`${rt}.list: added required list filter '${filter}'`);
       }
     }
-    for (const filter of prevReqFilters) {
-      if (!nextReqFilters.has(filter)) {
-        additive.push(`${rt}.list: relaxed required list filter '${filter}'`);
+    for (const filter of nextAllFilters) {
+      if (!prevAllFilters.has(filter) && !nextReqFilters.has(filter)) {
+        additive.push(`${rt}.list: added optional list filter '${filter}'`);
       }
     }
   }
@@ -387,7 +429,21 @@ export function evaluateManifestCallContract(manifest, call) {
     ...(args.params && typeof args.params === "object" ? args.params : {}),
     ...(args.filters && typeof args.filters === "object" ? args.filters : {}),
   };
-  const body = args.body && typeof args.body === "object" && !Array.isArray(args.body) ? args.body : undefined;
+  let coercedBody = args.body;
+  if (typeof coercedBody === "string" && coercedBody.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(coercedBody);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        coercedBody = parsed;
+      }
+    } catch {
+      // Keep raw string body (e.g. YAML definition)
+    }
+  }
+  const body = coercedBody && typeof coercedBody === "object" && !Array.isArray(coercedBody) ? coercedBody : undefined;
+  const hasNonEmptyStringBody = typeof coercedBody === "string" && coercedBody.trim() !== "";
+  const hasPatches = Array.isArray(args.patches) && args.patches.length > 0;
+  const hasPreviewToken = typeof args.preview_token === "string" && args.preview_token.trim() !== "";
 
   let contract;
   if (tool === "harness_execute") {
@@ -424,6 +480,16 @@ export function evaluateManifestCallContract(manifest, call) {
       ) {
         errors.push(`${rt}.${op}: missing resource identifier ('resource_id' or '${res.identifierFields[0]}')`);
       }
+      if (op === "create" && !body && !hasNonEmptyStringBody) {
+        errors.push(`${rt}.create: missing required 'body'`);
+      } else if (op === "update") {
+        const modeCount = Number(args.body !== undefined) + Number(hasPatches) + Number(hasPreviewToken);
+        if (modeCount === 0 || (args.body !== undefined && !body && !hasNonEmptyStringBody)) {
+          errors.push(`${rt}.update: requires one of 'body', 'patches', or 'preview_token'`);
+        } else if (modeCount > 1) {
+          errors.push(`${rt}.update: pass only one of 'body', 'patches', or 'preview_token'`);
+        }
+      }
     }
   }
 
@@ -433,9 +499,18 @@ export function evaluateManifestCallContract(manifest, call) {
     }
   }
 
-  if (body && contract?.bodyFields) {
+  const skipBodyFieldChecks =
+    (tool === "harness_update" && (hasPatches || hasPreviewToken) && args.body === undefined) ||
+    ((tool === "harness_create" || tool === "harness_update") && hasNonEmptyStringBody) ||
+    (tool === "harness_execute" &&
+      rt === "hql_query" &&
+      (call?.action ?? args.action) === "run" &&
+      Array.isArray(args.queries) &&
+      args.queries.length > 0);
+
+  if (!skipBodyFieldChecks && contract?.bodyFields) {
     for (const bf of contract.bodyFields) {
-      if (bf.required && body[bf.name] === undefined) {
+      if (bf.required && (!body || body[bf.name] === undefined)) {
         errors.push(`${rt}: missing required body field '${bf.name}'`);
       }
     }
