@@ -82,13 +82,15 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
   },
 };
 
-/** SDK-key create returns RFC 7807 402 errors when license enforcement makes the account read-only. */
+/** SDK-key 400/402/409 responses are RFC 7807 problem+json without a message field. */
 const FME_SDK_API_KEY_PATH = "/fme/api/v4/sdk-api-keys";
+const FME_SDK_API_KEY_ERROR_STATUSES = new Set([400, 402, 409]);
 
-export const fmeSdkApiKeyPaymentRequiredParser: ErrorParser = {
-  name: "fme-sdk-api-key-402",
+export const fmeSdkApiKeyErrorParser: ErrorParser = {
+  name: "fme-sdk-api-key",
   match: ({ path, status }) =>
-    status === 402 && (path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`)),
+    FME_SDK_API_KEY_ERROR_STATUSES.has(status) &&
+    (path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`)),
   parse(body) {
     const message = fmeProblemMessage(body);
     return message ? { message } : undefined;
@@ -168,7 +170,7 @@ export const unifiedSearchErrorParser: ErrorParser = {
 /** Registered parsers, checked in order. Add new API-specific parsers here. */
 export const ERROR_PARSERS: readonly ErrorParser[] = [
   fmeUnprocessableEntityParser,
-  fmeSdkApiKeyPaymentRequiredParser,
+  fmeSdkApiKeyErrorParser,
   fmeChangeRequestErrorParser,
   unifiedSearchErrorParser,
 ];

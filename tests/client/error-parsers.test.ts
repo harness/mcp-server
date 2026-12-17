@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   ERROR_PARSERS,
-  fmeSdkApiKeyPaymentRequiredParser,
+  fmeSdkApiKeyErrorParser,
   fmeChangeRequestErrorParser,
   fmeUnprocessableEntityParser,
   MAX_FME_MESSAGE_CHARS,
@@ -97,25 +97,29 @@ describe("fmeUnprocessableEntityParser.parse", () => {
   });
 });
 
-describe("fmeSdkApiKeyPaymentRequiredParser", () => {
+describe("fmeSdkApiKeyErrorParser", () => {
   const context = { path: "/fme/api/v4/sdk-api-keys", status: 402 };
 
-  it("matches only SDK-key 402 responses", () => {
-    expect(fmeSdkApiKeyPaymentRequiredParser.match(context)).toBe(true);
-    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, path: "/fme/api/v4/sdk-api-keys/legacy/name" })).toBe(true);
-    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, path: "/fme/api/v4/feature-flags" })).toBe(false);
-    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, path: "/fme/api/v4/sdk-api-keys-extra" })).toBe(false);
-    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, path: "/ng/api/connectors" })).toBe(false);
-    expect(fmeSdkApiKeyPaymentRequiredParser.match({ ...context, status: 400 })).toBe(false);
+  it("matches 400, 402, and 409 only on SDK-key paths", () => {
+    for (const status of [400, 402, 409]) {
+      expect(fmeSdkApiKeyErrorParser.match({ ...context, status })).toBe(true);
+      expect(fmeSdkApiKeyErrorParser.match({ ...context, status, path: "/fme/api/v4/sdk-api-keys/legacy/name" })).toBe(true);
+    }
+    expect(fmeSdkApiKeyErrorParser.match({ ...context, path: "/fme/api/v4/feature-flags" })).toBe(false);
+    expect(fmeSdkApiKeyErrorParser.match({ ...context, path: "/fme/api/v4/sdk-api-keys-extra" })).toBe(false);
+    expect(fmeSdkApiKeyErrorParser.match({ ...context, path: "/ng/api/connectors" })).toBe(false);
+    for (const status of [401, 403, 404, 422, 500]) {
+      expect(fmeSdkApiKeyErrorParser.match({ ...context, status })).toBe(false);
+    }
   });
 
   it("uses detail, then title, with the FME message cap", () => {
-    expect(fmeSdkApiKeyPaymentRequiredParser.parse({ detail: "read-only", title: "Payment Required" }, context))
+    expect(fmeSdkApiKeyErrorParser.parse({ detail: "read-only", title: "Payment Required" }, context))
       .toEqual({ message: "read-only" });
-    expect(fmeSdkApiKeyPaymentRequiredParser.parse({ detail: " ", title: "Payment Required" }, context))
+    expect(fmeSdkApiKeyErrorParser.parse({ detail: " ", title: "Payment Required" }, context))
       .toEqual({ message: "Payment Required" });
-    expect(fmeSdkApiKeyPaymentRequiredParser.parse({}, context)).toBeUndefined();
-    const message = fmeSdkApiKeyPaymentRequiredParser.parse({ detail: "x".repeat(1000) }, context)?.message ?? "";
+    expect(fmeSdkApiKeyErrorParser.parse({}, context)).toBeUndefined();
+    const message = fmeSdkApiKeyErrorParser.parse({ detail: "x".repeat(1000) }, context)?.message ?? "";
     expect(message).toHaveLength(MAX_FME_MESSAGE_CHARS + 1);
     expect(message.endsWith("…")).toBe(true);
   });

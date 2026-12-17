@@ -1033,28 +1033,54 @@ describe("HarnessClient", () => {
       }
     });
 
-    it.each(["request", "requestStream"] as const)("surfaces FME v4 problem+json detail through %s", async method => {
-      fetchSpy.mockResolvedValue(new Response(JSON.stringify({
-        type: "https://developer.harness.io/docs/api-reference/errors#payment-required",
-        status: 402,
-        title: "Payment Required",
-        errorType: "paymentRequired",
-        detail: "Account is read-only",
-      }), {
-        status: 402,
-        headers: { "content-type": "application/problem+json" },
-      }));
+    it.each([400, 402, 409])("surfaces clean FME v4 problem+json detail for SDK-key %i errors", async status => {
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+      for (const method of ["request", "requestStream"] as const) {
+        fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+          type: "https://developer.harness.io/docs/api-reference/errors#sdk-api-key",
+          status,
+          title: "SDK key request failed",
+          errorType: "sdkApiKeyError",
+          detail: `SDK-key backend detail for ${status}`,
+        }), {
+          status,
+          headers: { "content-type": "application/problem+json" },
+        }));
+
+        await expect(client[method]({
+          path: "/fme/api/v4/sdk-api-keys",
+          method: "POST",
+          body: { name: "checkout", type: "SERVER_SIDE" },
+        })).rejects.toMatchObject({
+          message: `SDK-key backend detail for ${status}`,
+          statusCode: status,
+        });
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps raw generic 400 handling on a non-SDK-key path", async () => {
+      const body = { status: 400, title: "Bad Request", detail: "Backend detail" };
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify(body), { status: 400 }));
       const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
 
-      await expect(client[method]({
-        path: "/fme/api/v4/sdk-api-keys",
-        method: "POST",
-        body: { name: "checkout", type: "SERVER_SIDE" },
-      })).rejects.toMatchObject({
-        message: "Account is read-only",
-        statusCode: 402,
-      });
-      expect(fetchSpy).toHaveBeenCalledOnce();
+      await expect(client.request({ path: "/fme/api/v4/feature-flags", method: "POST", body: {} }))
+        .rejects.toMatchObject({ message: `HTTP 400: ${JSON.stringify(body)}`, statusCode: 400 });
+    });
+
+    it("preserves HTTP 403 guidance on the SDK-key path", async () => {
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify({
+        status: 403,
+        title: "Upstream title",
+        detail: "Upstream detail must not replace the guidance",
+      }), { status: 403 }));
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+
+      const error = await client.request({ path: "/fme/api/v4/sdk-api-keys" })
+        .then(() => { throw new Error("Expected failure"); }, err => err as HarnessApiError);
+      expect(error.message).toContain("HTTP 403 Forbidden");
+      expect(error.message).not.toContain("Upstream detail");
+      expect(error.message).not.toContain("Upstream title");
     });
 
     it.each([401, 403, 404])("preserves non-FME HTTP %i guidance", async status => {
