@@ -102,6 +102,8 @@ async function setup() {
 
 type Call = { method: string; path: string; params: Record<string, unknown>; body: unknown };
 const firstCall = (m: ReturnType<typeof vi.fn>) => m.mock.calls[0]![0] as Call;
+const writeCalls = (m: ReturnType<typeof vi.fn>) =>
+  m.mock.calls.map((c) => c[0] as Call).filter((c) => c.method !== "GET");
 
 describe("investigation resource definition", () => {
   it("is in its own toolset and the sre group", async () => {
@@ -261,6 +263,14 @@ describe("investigation — create (start)", () => {
     expect((parseResult(result) as { error: string }).error).toContain("question");
     expect(mockRequest).not.toHaveBeenCalled();
   });
+
+  it("rejects an omitted start body before calling the API", async () => {
+    const { server, mockRequest } = await setup();
+    const result = await server.call("harness_create", { resource_type: "investigation" });
+    expect(result.isError).toBe(true);
+    expect((parseResult(result) as { error: string }).error).toContain("question");
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
 });
 
 describe("investigation — update", () => {
@@ -299,7 +309,7 @@ describe("investigation — execute", () => {
       confirm: true,
     });
     expect(result.isError).toBeUndefined();
-    const call = firstCall(mockRequest);
+    const call = writeCalls(mockRequest)[0]!;
     expect(call.method).toBe(method);
     expect(call.path).toBe(`${BASE}/INV_proj-12${suffix}`);
     expect(call.params.projectId).toBe("test-project");
@@ -379,7 +389,7 @@ describe("investigation — execute", () => {
       body,
     }, toolHandlerContext() as Record<string, unknown>);
     expect(result).toMatchObject({ resultType: "input_required" });
-    expect(mockRequest).not.toHaveBeenCalled();
+    expect(writeCalls(mockRequest)).toEqual([]);
   });
 
   it.each([
@@ -402,7 +412,108 @@ describe("investigation — execute", () => {
     });
     expect(result.isError).toBe(true);
     expect((parseResult(result) as { error: string }).error).toContain(missing);
+    expect(writeCalls(mockRequest)).toEqual([]);
+  });
+
+  it.each([
+    ["add_hypothesis", {}, "message"],
+    ["remove_hypothesis", { theory_id: "th-1" }, "reason"],
+    ["confirm_hypothesis", { theory_id: "th-1" }, "expectedOldRcaSha"],
+    ["rule_out_hypothesis", { theory_id: "th-1" }, "expectedOldRcaSha"],
+    ["undo_hypothesis_status", { theory_id: "th-1" }, "expectedOldRcaSha"],
+    ["add_next_action", {}, "value"],
+    ["remove_next_action", { next_action_id: "na-1" }, "reason"],
+    ["post_slack_reply", {}, "text"],
+  ])("%s rejects an omitted body before calling the API", async (action, params, missing) => {
+    const { server, mockRequest } = await setup();
+    const result = await server.call("harness_execute", {
+      resource_type: "investigation",
+      action,
+      resource_id: "INV_proj-12",
+      params,
+      confirm: true,
+    });
+    expect(result.isError).toBe(true);
+    expect((parseResult(result) as { error: string }).error).toContain(missing);
+    expect(writeCalls(mockRequest)).toEqual([]);
+  });
+
+  it.each([
+    ["update_hypothesis", "theory_id", { confidence: 1 }],
+    ["remove_hypothesis", "theory_id", { reason: "wrong" }],
+    ["confirm_hypothesis", "theory_id", { expectedOldRcaSha: "sha-1" }],
+    ["rule_out_hypothesis", "theory_id", { expectedOldRcaSha: "sha-1" }],
+    ["undo_hypothesis_status", "theory_id", { expectedOldRcaSha: "sha-1" }],
+    ["update_next_action", "next_action_id", { complete: true }],
+    ["remove_next_action", "next_action_id", { reason: "wrong" }],
+  ])("%s rejects a blank or non-string %s before calling the API", async (action, param, body) => {
+    const { server, mockRequest } = await setup();
+    for (const bad of ["", "   ", 7, { id: "th-1" }]) {
+      const result = await server.call("harness_execute", {
+        resource_type: "investigation",
+        action,
+        resource_id: "INV_proj-12",
+        params: { [param]: bad },
+        body,
+        confirm: true,
+      });
+      expect(result.isError).toBe(true);
+      expect((parseResult(result) as { error: string }).error).toContain(param);
+    }
     expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["update_hypothesis", "theory_id", "/hypotheses/th-1", { confidence: 1 }],
+    ["remove_hypothesis", "theory_id", "/hypotheses/th-1/remove", { reason: "wrong" }],
+    ["confirm_hypothesis", "theory_id", "/hypotheses/th-1/confirm", { expectedOldRcaSha: "sha-1" }],
+    ["update_next_action", "next_action_id", "/next-actions/th-1", { complete: true }],
+    ["remove_next_action", "next_action_id", "/next-actions/th-1/remove", { reason: "wrong" }],
+  ])("%s trims %s before it reaches the path", async (action, param, suffix, body) => {
+    const { server, mockRequest } = await setup();
+    const result = await server.call("harness_execute", {
+      resource_type: "investigation",
+      action,
+      resource_id: "INV_proj-12",
+      params: { [param]: "  th-1 " },
+      body,
+      confirm: true,
+    });
+    expect(result.isError).toBeUndefined();
+    expect(writeCalls(mockRequest)[0]!.path).toBe(`${BASE}/INV_proj-12${suffix}`);
+  });
+
+  it.each([
+    ["remove_hypothesis", "theory_id", "th-2", "hypothesis \"pool exhausted\""],
+    ["remove_next_action", "next_action_id", "na-2", "next action \"Roll back DEPL-12\""],
+  ])("%s quotes the server's text for the entry and the reason in its approval prompt", async (action, param, id, named) => {
+    const { server, mockRequest } = await setup();
+    mockRequest.mockResolvedValueOnce({
+      ...detail,
+      hypotheses: [{ id: "th-1", message: "pool" }, { id: "th-2", message: "pool exhausted" }],
+      nextActions: [{ id: "na-1", value: "Page DB" }, { id: "na-2", value: "Roll back DEPL-12" }],
+    });
+    const prompt = await server.call(
+      "harness_execute",
+      { resource_type: "investigation", action, resource_id: "INV_proj-12", params: { [param]: ` ${id} ` }, body: { reason: "duplicate" } },
+      toolHandlerContext() as Record<string, unknown>,
+    );
+    expect(prompt).toMatchObject({ resultType: "input_required" });
+    expect(JSON.stringify(prompt)).toContain(
+      `Removes ${named} from investigation INV_proj-12. Reason: duplicate`.replace(/"/g, '\\"'),
+    );
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+    expect(firstCall(mockRequest)).toMatchObject({ method: "GET", path: `${BASE}/INV_proj-12` });
+  });
+
+  it("names the entry by id in the approval prompt when the investigation doesn't list it", async () => {
+    const { server } = await setup();
+    const prompt = await server.call(
+      "harness_execute",
+      { resource_type: "investigation", action: "remove_hypothesis", resource_id: "INV_proj-12", params: { theory_id: "th-9" }, body: { reason: "wrong" } },
+      toolHandlerContext() as Record<string, unknown>,
+    );
+    expect(JSON.stringify(prompt)).toContain("Removes hypothesis th-9 from investigation INV_proj-12. Reason: wrong");
   });
 
   it("get_session_subscription sends the session id as a query param", async () => {

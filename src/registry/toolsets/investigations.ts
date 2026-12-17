@@ -13,7 +13,10 @@ import { MC_SCOPE } from "./scopes.js";
 import {
   ACTION_ITEM_NULLABLE_FIELDS,
   addActionItemSchema,
+  type EntryOwner,
+  removeEntryConfirm,
   removeReasonSchema,
+  requiredPathIds,
   theoryCitationFields,
   updateActionItemSchema,
 } from "./activity-items.js";
@@ -201,6 +204,13 @@ const HYPOTHESIS_EDIT_RULES =
   "Only an INVESTIGATING hypothesis can be changed; when the caller's credential is the project's bound Agent "
   + "Account, only AI-generated ones.";
 
+const INVESTIGATION_ENTRY_OWNER: EntryOwner = { resourceType: "investigation", idParam: "investigation_id" };
+
+/** An omitted body becomes {} so the registry still checks required body fields locally. */
+function buildInvestigationBody(input: Record<string, unknown>): unknown {
+  return buildBodyNormalized()(input) ?? {};
+}
+
 function hypothesisStatusAction(
   pathSuffix: "confirm" | "rule-out" | "undo",
   effect: string,
@@ -211,7 +221,8 @@ function hypothesisStatusAction(
     operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
     pathParams: { investigation_id: "investigationId", theory_id: "theoryId" },
     paramsSchema: hypothesisParamsSchema,
-    bodyBuilder: buildBodyNormalized(),
+    ...requiredPathIds(hypothesisParamsSchema),
+    bodyBuilder: buildInvestigationBody,
     bodySchema: hypothesisStatusSchema,
     responseExtractor: investigationGetExtract,
     actionDescription:
@@ -297,7 +308,7 @@ export const investigationsToolset: ToolsetDefinition = {
           path: BASE,
           // Can start the project's Cosmos agent, so it prompts unless auto-approved.
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
-          bodyBuilder: buildBodyNormalized(),
+          bodyBuilder: buildInvestigationBody,
           bodySchema: startSchema,
           responseExtractor: investigationGetExtract,
           description: "Start an investigation of a question. With a slackThread, it returns the "
@@ -311,7 +322,7 @@ export const investigationsToolset: ToolsetDefinition = {
           path: `${BASE}/{investigationId}`,
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { investigation_id: "investigationId" },
-          bodyBuilder: buildBodyNormalized(),
+          bodyBuilder: buildInvestigationBody,
           bodySchema: updateSchema,
           responseExtractor: investigationGetExtract,
           description: "Change an investigation's findings, summary, status or Cosmos session (merge-patch; each text "
@@ -325,7 +336,7 @@ export const investigationsToolset: ToolsetDefinition = {
           path: `${BASE}/{investigationId}/hypotheses`,
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { investigation_id: "investigationId" },
-          bodyBuilder: buildBodyNormalized(),
+          bodyBuilder: buildInvestigationBody,
           bodySchema: addHypothesisSchema,
           responseExtractor: addRootCauseTheoryExtract,
           actionDescription:
@@ -343,7 +354,8 @@ export const investigationsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { investigation_id: "investigationId", theory_id: "theoryId" },
           paramsSchema: hypothesisParamsSchema,
-          bodyBuilder: buildBodyNormalized(),
+          ...requiredPathIds(hypothesisParamsSchema),
+          bodyBuilder: buildInvestigationBody,
           bodySchema: updateHypothesisSchema,
           responseExtractor: addRootCauseTheoryExtract,
           actionDescription:
@@ -359,8 +371,10 @@ export const investigationsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { investigation_id: "investigationId", theory_id: "theoryId" },
           paramsSchema: hypothesisParamsSchema,
-          bodyBuilder: buildBodyNormalized(),
+          ...requiredPathIds(hypothesisParamsSchema),
+          bodyBuilder: buildInvestigationBody,
           bodySchema: removeReasonSchema,
+          ...removeEntryConfirm(INVESTIGATION_ENTRY_OWNER, "hypothesis", "hypotheses", "theory_id", "message"),
           responseExtractor: investigationGetExtract,
           actionDescription:
             "Delete a hypothesis that is a duplicate or a mistake. Pass theory_id via params and body.reason. To keep "
@@ -379,7 +393,7 @@ export const investigationsToolset: ToolsetDefinition = {
           path: `${BASE}/{investigationId}/next-actions`,
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { investigation_id: "investigationId" },
-          bodyBuilder: buildBodyNormalized(),
+          bodyBuilder: buildInvestigationBody,
           bodySchema: addActionItemSchema,
           responseExtractor: actionItemExtract,
           actionDescription:
@@ -393,6 +407,7 @@ export const investigationsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { investigation_id: "investigationId", next_action_id: "nextActionId" },
           paramsSchema: nextActionParamsSchema,
+          ...requiredPathIds(nextActionParamsSchema),
           bodyBuilder: buildBodyNormalized({ keepNullFields: ACTION_ITEM_NULLABLE_FIELDS }),
           bodySchema: updateActionItemSchema,
           responseExtractor: actionItemExtract,
@@ -409,8 +424,10 @@ export const investigationsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { investigation_id: "investigationId", next_action_id: "nextActionId" },
           paramsSchema: nextActionParamsSchema,
-          bodyBuilder: buildBodyNormalized(),
+          ...requiredPathIds(nextActionParamsSchema),
+          bodyBuilder: buildInvestigationBody,
           bodySchema: removeReasonSchema,
+          ...removeEntryConfirm(INVESTIGATION_ENTRY_OWNER, "next action", "nextActions", "next_action_id", "value"),
           responseExtractor: investigationGetExtract,
           actionDescription:
             "Delete a next action. Pass next_action_id via params and body.reason. When the caller's credential is the "
@@ -422,7 +439,7 @@ export const investigationsToolset: ToolsetDefinition = {
           // Visible to people outside AI SRE, so it prompts unless auto-approved.
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           pathParams: { investigation_id: "investigationId" },
-          bodyBuilder: buildBodyNormalized(),
+          bodyBuilder: buildInvestigationBody,
           bodySchema: slackReplySchema,
           responseExtractor: slackThreadReplyExtract,
           actionDescription:

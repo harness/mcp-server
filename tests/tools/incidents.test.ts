@@ -1116,6 +1116,34 @@ describe("incident — harness_execute (key event and action item actions)", () 
     expect(mockRequest).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["update_key_event", "key_event_id", { details: "x" }],
+    ["remove_key_event", "key_event_id", { reason: "x" }],
+    ["update_action_item", "action_item_id", { complete: true }],
+    ["remove_action_item", "action_item_id", { reason: "x" }],
+    ["update_root_cause_theory", "theory_id", { confidence: 1 }],
+    ["remove_root_cause_theory", "theory_id", { reason: "x" }],
+    ["confirm_root_cause_theory", "theory_id", { expectedOldRcaSha: "sha-1" }],
+  ])("%s rejects a blank or non-string %s before calling the API", async (action, param, body) => {
+    for (const bad of ["", "   ", 7, { id: "x" }]) {
+      const result = await server.call("harness_execute", {
+        resource_type: "incident", action, resource_id: "INC-42", params: { [param]: bad }, body, confirm: true,
+      });
+      expect(result.isError).toBe(true);
+      expect((parseResult(result) as { error: string }).error).toContain(param);
+    }
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("trims a path id before it reaches the path", async () => {
+    const result = await server.call("harness_execute", {
+      resource_type: "incident", action: "remove_key_event", resource_id: "INC-42",
+      params: { key_event_id: " ke-1  " }, body: { reason: "duplicate" }, confirm: true,
+    });
+    expect(result.isError).toBeUndefined();
+    expect(writeCalls(mockRequest)[0]!.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42/key-events/ke-1/remove");
+  });
+
   it("add_action_item posts the action item and returns it with its id", async () => {
     mockRequest.mockResolvedValueOnce({
       id: "ai-1", value: "Add an alert", complete: false, aiGenerated: true, internal: "x",

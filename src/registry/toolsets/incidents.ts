@@ -1,4 +1,4 @@
-import type { ToolsetDefinition, BodySchema, EndpointSpec, ParamsSchema, PreflightContext } from "../types.js";
+import type { ToolsetDefinition, BodySchema, EndpointSpec, ParamsSchema } from "../types.js";
 import { buildBodyNormalized } from "../../utils/body-normalizer.js";
 import {
   actionItemExtract,
@@ -15,11 +15,13 @@ import { MC_SCOPE } from "./scopes.js";
 import {
   ACTION_ITEM_NULLABLE_FIELDS,
   addActionItemSchema,
+  type EntryOwner,
+  removeEntryConfirm,
   removeReasonSchema,
+  requiredPathIds,
   theoryCitationFields,
   updateActionItemSchema,
 } from "./activity-items.js";
-import { isRecord } from "../../utils/type-guards.js";
 
 /**
  * Compact an incident list item. The list response carries the same multi-KB
@@ -259,43 +261,7 @@ const actionItemParamsSchema: ParamsSchema = {
   ],
 };
 
-const CONFIRM_ENTRY_TEXT = "__confirmEntryText";
-const CONFIRM_ENTRY_TEXT_MAX = 200;
-
-/**
- * Approval prompt for deleting one entry (key event, action item or root-cause theory) from an incident.
- * Looks the entry up on the incident so the prompt says which one is going, and quotes the reason.
- */
-function removeEntryConfirm(
-  noun: string,
-  listField: "keyEvents" | "actionItems" | "rootCauseTheories",
-  idParam: string,
-  textField: "details" | "value" | "message",
-): Pick<EndpointSpec, "confirmPrefetch" | "confirmNote"> {
-  return {
-    confirmPrefetch: async (ctx: PreflightContext) => {
-      const { input } = ctx;
-      const entryId = input[idParam];
-      if (typeof input.incident_id !== "string" || typeof entryId !== "string") return;
-      const get: Record<string, unknown> = { incident_id: input.incident_id };
-      for (const key of ["org_id", "project_id"]) if (input[key] !== undefined) get[key] = input[key];
-      const incident = await ctx.registry.dispatch(ctx.client, "incident", "get", get, ctx.signal);
-      const entries: unknown[] = isRecord(incident) && Array.isArray(incident[listField]) ? incident[listField] : [];
-      const entry = entries.find((e) => isRecord(e) && e.id === entryId);
-      const text = isRecord(entry) ? entry[textField] : undefined;
-      if (typeof text === "string" && text.trim()) input[CONFIRM_ENTRY_TEXT] = text.trim();
-    },
-    confirmNote: (input) => {
-      const text = input[CONFIRM_ENTRY_TEXT];
-      const what = typeof text === "string"
-        ? `${noun} "${text.length > CONFIRM_ENTRY_TEXT_MAX ? `${text.slice(0, CONFIRM_ENTRY_TEXT_MAX)}…` : text}"`
-        : `${noun} ${String(input[idParam])}`;
-      const reason = isRecord(input.body) ? input.body.reason : undefined;
-      const because = typeof reason === "string" && reason.trim() ? ` Reason: ${reason.trim()}` : "";
-      return `Removes ${what} from incident ${String(input.incident_id)}.${because}`;
-    },
-  };
-}
+const INCIDENT_ENTRY_OWNER: EntryOwner = { resourceType: "incident", idParam: "incident_id" };
 
 function rootCauseTheoryStatusAction(
   pathSuffix: "confirm" | "rule-out" | "undo",
@@ -307,6 +273,7 @@ function rootCauseTheoryStatusAction(
     operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
     pathParams: { incident_id: "incidentId", theory_id: "theoryId" },
     paramsSchema: rootCauseTheoryParamsSchema,
+    ...requiredPathIds(rootCauseTheoryParamsSchema),
     bodyBuilder: buildIncidentBody,
     bodySchema: rootCauseTheoryStatusSchema,
     responseExtractor: incidentGetExtract,
@@ -465,6 +432,7 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", theory_id: "theoryId" },
           paramsSchema: rootCauseTheoryParamsSchema,
+          ...requiredPathIds(rootCauseTheoryParamsSchema),
           bodyBuilder: buildIncidentBody,
           bodySchema: updateRootCauseTheorySchema,
           responseExtractor: addRootCauseTheoryExtract,
@@ -484,9 +452,10 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", theory_id: "theoryId" },
           paramsSchema: rootCauseTheoryParamsSchema,
+          ...requiredPathIds(rootCauseTheoryParamsSchema),
           bodyBuilder: buildIncidentBody,
           bodySchema: removeRootCauseTheorySchema,
-          ...removeEntryConfirm("root-cause theory", "rootCauseTheories", "theory_id", "message"),
+          ...removeEntryConfirm(INCIDENT_ENTRY_OWNER, "root-cause theory", "rootCauseTheories", "theory_id", "message"),
           responseExtractor: incidentGetExtract,
           actionDescription:
             "Delete a root-cause theory that is wrong or superseded. Pass theory_id via params and body.reason. "
@@ -513,6 +482,7 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", key_event_id: "keyEventId" },
           paramsSchema: keyEventParamsSchema,
+          ...requiredPathIds(keyEventParamsSchema),
           bodyBuilder: buildIncidentBody,
           bodySchema: updateKeyEventSchema,
           responseExtractor: keyEventExtract,
@@ -527,9 +497,10 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", key_event_id: "keyEventId" },
           paramsSchema: keyEventParamsSchema,
+          ...requiredPathIds(keyEventParamsSchema),
           bodyBuilder: buildIncidentBody,
           bodySchema: removeReasonSchema,
-          ...removeEntryConfirm("key event", "keyEvents", "key_event_id", "details"),
+          ...removeEntryConfirm(INCIDENT_ENTRY_OWNER, "key event", "keyEvents", "key_event_id", "details"),
           responseExtractor: incidentGetExtract,
           actionDescription:
             "Delete a wrong key event from an incident's timeline. Pass key_event_id via params and body.reason. "
@@ -553,6 +524,7 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", action_item_id: "actionItemId" },
           paramsSchema: actionItemParamsSchema,
+          ...requiredPathIds(actionItemParamsSchema),
           bodyBuilder: buildBodyNormalized({ keepNullFields: ACTION_ITEM_NULLABLE_FIELDS }),
           bodySchema: updateActionItemSchema,
           responseExtractor: actionItemExtract,
@@ -570,9 +542,10 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", action_item_id: "actionItemId" },
           paramsSchema: actionItemParamsSchema,
+          ...requiredPathIds(actionItemParamsSchema),
           bodyBuilder: buildIncidentBody,
           bodySchema: removeReasonSchema,
-          ...removeEntryConfirm("action item", "actionItems", "action_item_id", "value"),
+          ...removeEntryConfirm(INCIDENT_ENTRY_OWNER, "action item", "actionItems", "action_item_id", "value"),
           responseExtractor: incidentGetExtract,
           actionDescription:
             "Delete an action item that is wrong. Pass action_item_id via params and body.reason. When the "

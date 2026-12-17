@@ -1,4 +1,6 @@
-import type { BodySchema } from "../types.js";
+import type { BodySchema, EndpointSpec, ParamsSchema, PreflightContext } from "../types.js";
+import { requireIdParam } from "../../utils/body-normalizer.js";
+import { isRecord } from "../../utils/type-guards.js";
 
 /**
  * Body schemas shared by AI-SRE activities that carry the same backend DTOs: incidents
@@ -62,3 +64,68 @@ export const updateActionItemSchema: BodySchema = {
 
 /** null clears these fields on an action item / next action update. */
 export const ACTION_ITEM_NULLABLE_FIELDS = ["assigneeHarnessUserId", "dueDate"] as const;
+
+/**
+ * Checks for the entry ids an activity item's path carries. A missing, blank or non-string id fails
+ * before the approval prompt and the request, and an accepted one is trimmed before it reaches the path.
+ */
+export function requiredPathIds(schema: ParamsSchema): Pick<EndpointSpec, "validateInput" | "inputNormalizer"> {
+  const ids = schema.fields
+    .filter((f) => f.required)
+    .map((f) => ({ key: f.name, hint: f.description.charAt(0).toLowerCase() + f.description.slice(1) }));
+  return {
+    validateInput: (input) => {
+      for (const { key, hint } of ids) requireIdParam(input, key, hint);
+    },
+    inputNormalizer: (input) => {
+      for (const { key, hint } of ids) input[key] = requireIdParam(input, key, hint);
+    },
+  };
+}
+
+const CONFIRM_ENTRY_TEXT = "__confirmEntryText";
+const CONFIRM_ENTRY_TEXT_MAX = 200;
+
+/** The activity an entry belongs to: the resource to harness_get it from and the id param naming it. */
+export interface EntryOwner {
+  resourceType: "incident" | "investigation";
+  idParam: "incident_id" | "investigation_id";
+}
+
+/**
+ * Approval prompt for deleting one entry (a key event, action item, root-cause theory, hypothesis or next
+ * action) from an incident or investigation. Looks the entry up on its owner so the prompt quotes the
+ * server's text for it rather than the caller's, and quotes the reason.
+ */
+export function removeEntryConfirm(
+  owner: EntryOwner,
+  noun: string,
+  listField: string,
+  idParam: string,
+  textField: string,
+): Pick<EndpointSpec, "confirmPrefetch" | "confirmNote"> {
+  return {
+    confirmPrefetch: async (ctx: PreflightContext) => {
+      const { input } = ctx;
+      const ownerId = input[owner.idParam];
+      const entryId = input[idParam];
+      if (typeof ownerId !== "string" || typeof entryId !== "string") return;
+      const get: Record<string, unknown> = { [owner.idParam]: ownerId };
+      for (const key of ["org_id", "project_id"]) if (input[key] !== undefined) get[key] = input[key];
+      const record = await ctx.registry.dispatch(ctx.client, owner.resourceType, "get", get, ctx.signal);
+      const entries: unknown[] = isRecord(record) && Array.isArray(record[listField]) ? record[listField] : [];
+      const entry = entries.find((e) => isRecord(e) && e.id === entryId.trim());
+      const text = isRecord(entry) ? entry[textField] : undefined;
+      if (typeof text === "string" && text.trim()) input[CONFIRM_ENTRY_TEXT] = text.trim();
+    },
+    confirmNote: (input) => {
+      const text = input[CONFIRM_ENTRY_TEXT];
+      const what = typeof text === "string"
+        ? `${noun} "${text.length > CONFIRM_ENTRY_TEXT_MAX ? `${text.slice(0, CONFIRM_ENTRY_TEXT_MAX)}…` : text}"`
+        : `${noun} ${String(input[idParam])}`;
+      const reason = isRecord(input.body) ? input.body.reason : undefined;
+      const because = typeof reason === "string" && reason.trim() ? ` Reason: ${reason.trim()}` : "";
+      return `Removes ${what} from ${owner.resourceType} ${String(input[owner.idParam])}.${because}`;
+    },
+  };
+}
