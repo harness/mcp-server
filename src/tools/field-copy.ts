@@ -43,7 +43,7 @@ const COPY = {
   },
   "create.params": {
     full: "Additional parameters. For external Git pipelines: store_type='REMOTE', connector_ref, repo_name, branch, file_path, commit_msg. For Harness Code pipelines: store_type='REMOTE', is_harness_code_repo=true, repo_name, branch, file_path.",
-    compact: "Extra parameters for remote Git pipelines. See harness_describe.",
+    compact: "Extra parameters, e.g. store_type='REMOTE' with connector_ref, repo_name, branch, file_path for remote Git pipelines. See harness_describe.",
   },
   "get.select": {
     full: "Scoped Resource-as-Code inspection without loading the full YAML/Rego/grammar into context. Pass 'outline' for the structural selector tree + revision, or pass node selector(s) (e.g. 'stage:CI/step:integration_tests', 'rule:deny', 'rule:joinClause', 'policy:block_log4j', comma-separated) to read only matching nodes and value provenance.",
