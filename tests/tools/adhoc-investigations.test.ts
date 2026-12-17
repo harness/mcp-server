@@ -134,13 +134,22 @@ describe("adhoc_investigation resource definition", () => {
     expect(hint.length).toBeLessThanOrEqual(500);
   });
 
-  it("carries the record-keeping protocol on the operations it applies to", () => {
+  it("is opt-in: absent from the default toolsets, loaded with +adhoc_investigations", () => {
+    const types = (toolsets: string) =>
+      new Registry(makeConfig({ HARNESS_TOOLSETS: toolsets })).getAllResourceTypes();
+    expect(types("")).not.toContain("adhoc_investigation");
+    expect(types("+adhoc_investigations")).toContain("adhoc_investigation");
+  });
+
+  it("gates create at medium_write, since it can start the project's Cosmos agent", () => {
     const def = new Registry(makeConfig()).getResource("adhoc_investigation");
-    expect(def.operations.update?.description).toContain("cosmosSessionId");
-    expect(def.executeActions?.post_slack_reply?.actionDescription).toContain("never another Slack tool");
-    expect(def.executeActions?.add_next_action?.actionDescription).toContain("rather than carrying it out yourself");
+    expect(def.operations.create?.operationPolicy.risk).toBe("medium_write");
+  });
+
+  it("links incidents declared from an investigation through sourceActivityId", () => {
+    const def = new Registry(makeConfig()).getResource("adhoc_investigation");
     const incident = def.relatedResources?.find((r) => r.resourceType === "incident");
-    expect(incident?.description).toContain("get_session_subscription");
+    expect(incident?.description).toContain("sourceActivityId");
   });
 
   it("does not outrank incident in a search for incident investigations", () => {

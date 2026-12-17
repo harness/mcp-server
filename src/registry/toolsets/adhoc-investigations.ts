@@ -222,11 +222,9 @@ function hypothesisStatusAction(
 }
 
 const DESCRIPTION =
-  "An AI SRE ad hoc investigation: an agent's record of answering a question, from a Slack thread or started in "
-  + "AI SRE. People who weren't in the thread read the record, so keep it current as you work: findings (harness_update), "
-  + "every cause you put forward as a hypothesis, every check you suggest a human take as a next action, and a summary "
-  + "with status=concluded once the question is answered (status=open again if it picks up). Gated per account "
-  + "on the ad hoc investigations feature.";
+  "An AI SRE ad hoc investigation: the record of answering a question, from a Slack thread or started in AI SRE. "
+  + "It holds findings, hypotheses, next actions and a summary; status is open or concluded. Gated per account on "
+  + "the ad hoc investigations feature.";
 
 const DIAGNOSTIC_HINT =
   "Not found: resource_id is the investigation's publicId (e.g. INV_<project>-17), from harness_list or the "
@@ -240,6 +238,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
   displayName: "AI-SRE Ad Hoc Investigations",
   description: "Harness AI-SRE ad hoc investigations — start, read, and keep an investigation's record: findings, "
     + "hypotheses, next actions, summary, and replies in its Slack thread",
+  optIn: true,
   resources: [
     {
       resourceType: "adhoc_investigation",
@@ -256,10 +255,8 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
         {
           resourceType: "incident",
           relationship: "sibling",
-          description: "Declare an incident once users are affected and the user agrees one is warranted; it becomes "
-            + "the record from then on. Subscribe with get_session_subscription before declaring, add the standing "
-            + "hypotheses to the incident as root-cause theories, then conclude this investigation with a summary that "
-            + "names the incident",
+          description: "An incident declared from an investigation is linked to it by create's sourceActivityId "
+            + "(the investigation's publicId)",
         },
       ],
       listFilterFields: [
@@ -298,12 +295,13 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: BASE,
-          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          // Can start the project's Cosmos agent, so it prompts unless auto-approved.
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           bodyBuilder: buildBodyNormalized(),
           bodySchema: startSchema,
           responseExtractor: adhocInvestigationGetExtract,
-          description: "Start an investigation of a question. With a slackThread, call it for each new message in the "
-            + "thread: it returns the thread's investigation if it has one (created=false), linking it to cosmosSessionId if given. Without one, every call creates an "
+          description: "Start an investigation of a question. With a slackThread, it returns the "
+            + "thread's investigation if it has one (created=false), linking it to cosmosSessionId if given. Without one, every call creates an "
             + "investigation: for cosmosSessionId if given, for the caller to work itself if startCosmosSession is "
             + "false, or else handed to the project's Cosmos agent, which needs the project's Cosmos ad hoc "
             + "investigation integration",
@@ -331,8 +329,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           bodySchema: addHypothesisSchema,
           responseExtractor: addRootCauseTheoryExtract,
           actionDescription:
-            "Add a hypothesis (candidate explanation) to the investigation, citing what it rests on; confirm or rule "
-            + "it out once the evidence settles it, since ruled-out hypotheses tell readers what was eliminated. "
+            "Add a hypothesis (candidate explanation) to the investigation, with the items it cites. "
             + AGENT_ACCOUNT_AUTHORSHIP
             + " If one with the same message exists, its citations are added to it instead (created=false), under the "
             + "same rules as update_hypothesis. Cited items that weren't found are returned in notLinked; those that "
@@ -386,8 +383,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           bodySchema: addActionItemSchema,
           responseExtractor: actionItemExtract,
           actionDescription:
-            "Add a next action for the people following the investigation: a check to run or a fix to consider. "
-            + "Record remediation here rather than carrying it out yourself. "
+            "Add a next action to the investigation: a check to run or a fix to consider. "
             + AGENT_ACCOUNT_AUTHORSHIP
             + " Returns the next action with its id.",
         },
@@ -431,8 +427,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           responseExtractor: slackThreadReplyExtract,
           actionDescription:
             "Post a reply in the investigation's own Slack thread as Harness AI SRE, the bot the thread was started "
-            + "with. Use only this to reply in the thread, never another Slack tool, so the thread hears from one bot. "
-            + "The reply ends with a link to the investigation. Fails for an investigation with no Slack thread. "
+            + "with. The reply ends with a link to the investigation. Fails for an investigation with no Slack thread. "
             + "Returns the reply's ts and permalink, and truncated=true when it was too long for one Slack message.",
         },
         get_session_subscription: {
@@ -444,8 +439,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           responseExtractor: sessionSubscriptionExtract,
           actionDescription:
             "Get the webhook subscription that sends changes to an incident your Cosmos session commands back to the "
-            + "session: what people change, and key events AI SRE detects. Your own writes aren't sent. Subscribe "
-            + "once, before declaring the incident, so no early update is missed. Pass cosmos_session_id via params; "
+            + "session: what people change, and key events AI SRE detects. Your own writes aren't sent. Pass cosmos_session_id via params; "
             + "no resource_id. Returns webhookId and a JSON Logic filter. 404s when the project has no Cosmos ad hoc "
             + "investigation integration, so the incident's updates won't reach the session.",
         },

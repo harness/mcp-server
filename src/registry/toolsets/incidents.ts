@@ -235,8 +235,7 @@ const updateKeyEventSchema: BodySchema = {
 };
 
 const DETECTORS_NOTE =
-  "AI SRE's detectors already record these from the incident's conversation (Slack, meeting transcripts), so "
-  + "add what only your investigation knows and fix what they got wrong; don't re-record what was said.";
+  "AI SRE's detectors also record these from the incident's conversation (Slack, meeting transcripts).";
 
 function rootCauseTheoryStatusAction(
   pathSuffix: "confirm" | "rule-out" | "undo",
