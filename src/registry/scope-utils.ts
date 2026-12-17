@@ -72,13 +72,22 @@ export function pipelineV1BasePathFromScope(
     return `/v1/orgs/${encodePathSegment(org)}/projects/${encodePathSegment(project)}/pipelines`;
   }
 
-  if (org && project) {
-    return `/v1/orgs/${encodePathSegment(org)}/projects/${encodePathSegment(project)}/pipelines`;
+  // Scope omitted: stay project-scoped like before. Account/org scope must be requested explicitly,
+  // so a missing org/project fails instead of silently targeting a wider scope.
+  if (!org) throw new Error("org_id is required (or configure HARNESS_ORG). For account/org-level pipelines pass resource_scope='account' or 'org'.");
+  if (!project) throw new Error("project_id is required (or configure HARNESS_PROJECT). For org-level pipelines pass resource_scope='org'.");
+  return `/v1/orgs/${encodePathSegment(org)}/projects/${encodePathSegment(project)}/pipelines`;
+}
+
+/**
+ * validateInput guard for operations that only exist at project scope. Rejects an explicit
+ * account/org `resource_scope` instead of letting it reach a project-oriented endpoint.
+ */
+export function assertProjectScopeOnly(input: Readonly<Record<string, unknown>>, operation: string): void {
+  const scope = input.resource_scope;
+  if (scope === "account" || scope === "org") {
+    throw new Error(`${operation} is project-scope only; resource_scope="${scope}" is not supported. Account/org-level pipelines can only be created or updated with pipeline_v1 (run them from the Harness UI).`);
   }
-  if (org) {
-    return `/v1/orgs/${encodePathSegment(org)}/pipelines`;
-  }
-  return "/v1/pipelines";
 }
 
 /**

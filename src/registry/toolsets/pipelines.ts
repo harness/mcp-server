@@ -5,7 +5,7 @@ import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
 import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
-import { pipelineV1BasePathFromScope, pipelineV1ItemPath, SCOPE_BEHAVIOR_DOC } from "../scope-utils.js";
+import { assertProjectScopeOnly, pipelineV1BasePathFromScope, pipelineV1ItemPath, SCOPE_BEHAVIOR_DOC } from "../scope-utils.js";
 import YAML from "yaml";
 import { readStageSelection, selectRuntimeStageInputs, validateSelectedStages } from "../../utils/pipeline-stage-selection.js";
 
@@ -606,7 +606,10 @@ export const pipelinesToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "/pipeline/api/pipelines/v2",
-          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline", body),
+          validateInput: (input) => {
+            assertProjectScopeOnly(input, "pipeline create");
+            assertPipelineDialectMatch("pipeline", input.body);
+          },
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           headers: { "Content-Type": "application/yaml" },
           queryParams: {
@@ -639,7 +642,10 @@ export const pipelinesToolset: ToolsetDefinition = {
         update: {
           method: "PUT",
           path: "/pipeline/api/pipelines/v2/{pipelineIdentifier}",
-          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline", body),
+          validateInput: (input) => {
+            assertProjectScopeOnly(input, "pipeline update");
+            assertPipelineDialectMatch("pipeline", input.body);
+          },
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           pathParams: { pipeline_id: "pipelineIdentifier" },
           preflight: pipelineGitUpdatePreflight,
@@ -675,6 +681,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           bodySchema: pipelineUpdateSchema,
         },
         delete: {
+          validateInput: (input) => assertProjectScopeOnly(input, "pipeline delete"),
           method: "DELETE",
           path: "/pipeline/api/pipelines/{pipelineIdentifier}",
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
@@ -695,7 +702,10 @@ export const pipelinesToolset: ToolsetDefinition = {
               ? { path }
               : { path: `${path}/stages`, headers: { "Content-Type": "application/json" } };
           },
-          validateInput: readStageSelection,
+          validateInput: (input) => {
+            assertProjectScopeOnly(input, "pipeline run");
+            readStageSelection(input);
+          },
           confirmNote: (input) => {
             const stages = readStageSelection(input);
             return stages ? `Selected stages: ${stages.join(", ")}.` : undefined;
@@ -790,6 +800,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           },
         },
         retry: {
+          validateInput: (input) => assertProjectScopeOnly(input, "pipeline retry"),
           method: "POST",
           path: "/pipeline/api/pipeline/execute/retry/{pipelineIdentifier}",
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
@@ -822,6 +833,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           },
         },
         import: {
+          validateInput: (input) => assertProjectScopeOnly(input, "pipeline import"),
           method: "POST",
           path: "/pipeline/api/pipelines/import",
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
@@ -970,6 +982,7 @@ export const pipelinesToolset: ToolsetDefinition = {
       },
       executeActions: {
         run: {
+          validateInput: (input) => assertProjectScopeOnly(input, "pipeline_v1 run"),
           method: "POST",
           path: "/v1/orgs/{org}/projects/{project}/pipelines/{pipeline}/execute",
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
