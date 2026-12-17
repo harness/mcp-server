@@ -270,3 +270,5 @@
 ## Profile cold schema compilation in the skills linter
 - **Issue**: Compiling the annotated pipeline examples exceeded the five-second contract test timeout on Node 20 CI.
 - **Rule**: For schemas used by only a few examples, favor fast compilation over generated-code optimization. Check both valid and invalid examples on the oldest supported Node version before changing a timeout.
+
+- When an optional selector narrows a pipeline run, reject it on unsupported actions before approval. Verify the selected-run JSON body by exact equality so generic scope injection cannot add undocumented fields.

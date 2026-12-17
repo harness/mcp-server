@@ -2026,6 +2026,52 @@ export const fmeExperimentResultExtract = (raw: unknown): unknown => {
 };
 
 /**
+ * FME raw impressions/events (`{ data, limit, hasMore, startAt, endAt }`) — not paginated, no
+ * `totalCount`. Promote `data`→`items` and keep `hasMore` plus the effective window, which tell the
+ * caller whether to narrow the window or add filters.
+ */
+export const fmeRawDataListExtract = (raw: unknown): unknown => {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.data)) return raw;
+  return {
+    items: r.data,
+    total: r.data.length,
+    hasMore: r.hasMore ?? false,
+    limit: r.limit,
+    startAt: r.startAt,
+    endAt: r.endAt,
+  };
+};
+
+/**
+ * Single-experiment GET (`GET /fme/api/v4/experiments/{id}`): the response is the experiment
+ * definition plus a `summary` object. Return only `{sampleCounts, calculatedAt}` so the
+ * `fme_experiment_result` `summary` action keeps its response contract. A never-calculated
+ * experiment still carries a summary (zero counts, `calculatedAt: null`); a response without one
+ * is a contract violation, so fail loudly instead of returning the experiment definition.
+ */
+export const fmeExperimentSummaryExtract = (raw: unknown): unknown => {
+  const summary =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>).summary
+      : undefined;
+  if (
+    summary === null ||
+    typeof summary !== "object" ||
+    Array.isArray(summary) ||
+    !Array.isArray((summary as Record<string, unknown>).sampleCounts)
+  ) {
+    throw new Error(
+      "Experiment response did not include a summary with sampleCounts. The Harness FME backend may not return " +
+        "summary on GET /fme/api/v4/experiments/{id} yet.",
+    );
+  }
+  const s = summary as Record<string, unknown>;
+  return { sampleCounts: s.sampleCounts, calculatedAt: s.calculatedAt ?? null };
+};
+
+/**
  * Public v4 mutation envelopes (`ExperimentResponse`, `ExperimentSettingsResponse`, and other
  * `{ entity, governance }` shapes): flatten `entity`'s fields to the top level and keep
  * `governance` alongside them, so callers get the resource directly instead of having to reach
@@ -3268,6 +3314,7 @@ export {
 } from "./extractors/scs.js";
 
 export {
+  actionItemExtract,
   addRootCauseTheoryExtract,
   alertGetExtract,
   deployGetExtract,
@@ -3278,6 +3325,7 @@ export {
   incidentGetExtract,
   infrastructureExtract,
   infrastructurePageExtract,
+  keyEventExtract,
   observabilityEvalExtract,
   observabilityEvalListExtract,
   projectAlert,
