@@ -178,6 +178,15 @@ describe("fme_sdk_api_key", () => {
     })).rejects.toThrow(/requires org_id and project_id/);
   });
 
+  it("documents backend name rules and SDK-key failure modes", () => {
+    const resource = findResource();
+    expect(resource.operations.create?.bodySchema?.fields.find((field) => field.name === "name")?.description)
+      .toMatch(/backend rejects.*control characters.*exactly \. or \.\./);
+    expect(resource.operations.list?.description).toMatch(/every environment.*403.*pass environment_id/);
+    expect(resource.operations.create?.description).toMatch(/write gate.*409 can come from another project/);
+    expect(resource.operations.delete?.description).toContain("write gate");
+  });
+
   it("uses non-retrying write policies and compacts list items without credentials", () => {
     const resource = findResource();
     expect(resource.operations.create?.operationPolicy).toEqual({ risk: "low_write", retryPolicy: "do_not_retry" });
@@ -356,6 +365,9 @@ describe("fme_sdk_api_key consolidated tools", () => {
     const described = await server.call("harness_describe", describeArgs);
     expect(resultText(described)).toContain('"resource_type":"fme_sdk_api_key"');
     expect(resultText(described)).toContain('"scope":"project"');
+    expect(resultText(described)).toContain("write gate");
+    expect(resultText(described)).toContain("every environment");
+    expect(resultText(described)).toContain("another project");
   });
 
   it("harness_delete sends no request when confirmation is declined", async () => {

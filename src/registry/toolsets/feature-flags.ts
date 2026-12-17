@@ -525,7 +525,7 @@ const fmeSdkApiKeyWriteParamsSchema: ParamsSchema = {
 const fmeSdkApiKeyCreateSchema: BodySchema = {
   description: "Create a server-side or client-side SDK API key in one environment. Pass environment_id in params, not in the body. The generated key is returned only by this create operation.",
   fields: [
-    { name: "name", type: "string", required: true, description: "Non-blank key name. Path-unsafe names are rejected." },
+    { name: "name", type: "string", required: true, description: "Non-blank key name. The backend rejects names containing %, /, \\, control characters, or exactly . or .." },
     { name: "type", type: "string", required: true, description: "Required. SERVER_SIDE or CLIENT_SIDE." },
     { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters)" },
     { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters)" },
@@ -1850,7 +1850,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           inputNormalizer: applyFmeSdkApiKeyListPaging,
           queryParams: { environment_id: "environment_id", type: "type", offset: "offset", size: "limit", limit: "limit" },
           responseExtractor: fmeV4PaginatedListExtract,
-          description: "List server-side and client-side SDK API keys with non-sensitive metadata. Optional environment_id, type, offset, and limit.",
+          description: "List server-side and client-side SDK API keys with non-sensitive metadata. Optional environment_id, type, offset, and limit. Without environment_id, view permission is required on every environment in the project (else 403); pass environment_id to avoid that requirement.",
         },
         create: {
           method: "POST",
@@ -1871,7 +1871,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: fmeV4EntityExtract,
           bodySchema: fmeSdkApiKeyCreateSchema,
-          description: "Create an SDK API key with environment_id in params. Body requires name and type (SERVER_SIDE or CLIENT_SIDE). Optional title is limited to 120 characters and comment to 480. Returns the generated credential only once. Returns 402 when the account is in read-only mode.",
+          description: "Create an SDK API key with environment_id in params. Body requires name and type (SERVER_SIDE or CLIENT_SIDE). Optional title is limited to 120 characters and comment to 480. Returns the generated credential only once. Returns 402 when the account is in read-only mode. Can return 404 when the SDK-key write gate is off. Names are unique across the account, so 409 can come from another project.",
         },
         delete: {
           method: "DELETE",
@@ -1890,7 +1890,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: passthrough,
           bodySchema: fmeSdkApiKeyDeleteSchema,
-          description: "Delete an SDK API key by sdk_api_key_name with environment_id in params. Ambiguous duplicate names in that environment return 400 without mutation.",
+          description: "Delete an SDK API key by sdk_api_key_name with environment_id in params. Ambiguous duplicate names in that environment return 400 without mutation. Can return 404 when the SDK-key write gate is off.",
         },
       },
     },
