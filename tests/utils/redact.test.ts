@@ -163,27 +163,24 @@ describe("redactJsonString", () => {
     expect(result).toContain("test");
   });
 
-  it("preserves a nested bare key outside SDK-key debug logs", () => {
+  it("preserves a nested bare key when bare-key redaction is disabled", () => {
     const json = JSON.stringify({ entity: { name: "checkout", key: "created-key-value" } });
     expect(redactJsonString(json)).toBe(json);
-    expect(redactJsonStringForLog(json, "/ng/api/connectors")).toBe(json);
+    expect(redactJsonStringForLog(json, { redactBareKey: false })).toBe(json);
   });
 
-  it("redacts bare keys only on the SDK-key path or below", () => {
-    const json = JSON.stringify({ entity: { name: "checkout", key: "created-key-value" } });
-    for (const path of ["/fme/api/v4/sdk-api-keys", "/fme/api/v4/sdk-api-keys/checkout"]) {
-      const result = redactJsonStringForLog(json, path);
-      expect(result).toContain('"key":"[REDACTED]"');
-      expect(result).not.toContain("created-key-value");
-      expect(result).toContain("checkout");
-    }
-    expect(redactJsonStringForLog(json, "/fme/api/v4/sdk-api-keys-extra")).toBe(json);
+  it("redacts a nested bare key when bare-key redaction is enabled", () => {
+    const json = JSON.stringify({ entity: { name: "checkout", key: "created-key-value", foreign_key: "x" } });
+    const result = redactJsonStringForLog(json, { redactBareKey: true });
+    expect(JSON.parse(result)).toEqual({
+      entity: { name: "checkout", key: "[REDACTED]", foreign_key: "x" },
+    });
   });
 
-  it("does not scrub key substrings in non-SDK or SDK log text", () => {
+  it("does not scrub key substrings in non-JSON log text", () => {
     const raw = "foreign_key: x, monkey=banana, key=created-key-value";
-    expect(redactJsonStringForLog(raw, "/ng/api/connectors")).toBe(raw);
-    expect(redactJsonStringForLog(raw, "/fme/api/v4/sdk-api-keys"))
+    expect(redactJsonStringForLog(raw, { redactBareKey: false })).toBe(raw);
+    expect(redactJsonStringForLog(raw, { redactBareKey: true }))
       .toBe("foreign_key: x, monkey=banana, key: [REDACTED]");
   });
 

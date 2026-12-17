@@ -83,14 +83,17 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
 };
 
 /** SDK-key 400/402/409 responses are RFC 7807 problem+json without a message field. */
-const FME_SDK_API_KEY_PATH = "/fme/api/v4/sdk-api-keys";
+export const FME_SDK_API_KEY_PATH = "/fme/api/v4/sdk-api-keys";
 const FME_SDK_API_KEY_ERROR_STATUSES = new Set([400, 402, 409]);
+
+export function isFmeSdkApiKeyPath(path: string): boolean {
+  return path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`);
+}
 
 export const fmeSdkApiKeyErrorParser: ErrorParser = {
   name: "fme-sdk-api-key",
   match: ({ path, status }) =>
-    FME_SDK_API_KEY_ERROR_STATUSES.has(status) &&
-    (path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`)),
+    FME_SDK_API_KEY_ERROR_STATUSES.has(status) && isFmeSdkApiKeyPath(path),
   parse(body, ctx) {
     const message = fmeProblemMessage(body);
     if (!message) return undefined;

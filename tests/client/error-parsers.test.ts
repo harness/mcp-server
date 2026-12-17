@@ -4,6 +4,7 @@ import {
   fmeSdkApiKeyErrorParser,
   fmeChangeRequestErrorParser,
   fmeUnprocessableEntityParser,
+  isFmeSdkApiKeyPath,
   MAX_FME_MESSAGE_CHARS,
   runErrorParsers,
   type ErrorParser,
@@ -95,6 +96,18 @@ describe("fmeUnprocessableEntityParser.parse", () => {
     expect(detail.length).toBe(2001);
     expect(detail.endsWith("…")).toBe(true);
   });
+});
+
+describe("isFmeSdkApiKeyPath", () => {
+  it.each(["/fme/api/v4/sdk-api-keys", "/fme/api/v4/sdk-api-keys/checkout", "/fme/api/v4/sdk-api-keys/legacy/name"])(
+    "matches SDK-key path %s",
+    (path) => expect(isFmeSdkApiKeyPath(path)).toBe(true),
+  );
+
+  it.each(["/fme/api/v4/sdk-api-keys-extra", "/fme/api/v4/feature-flags", "/ng/api/connectors"])(
+    "does not match path %s",
+    (path) => expect(isFmeSdkApiKeyPath(path)).toBe(false),
+  );
 });
 
 describe("fmeSdkApiKeyErrorParser", () => {

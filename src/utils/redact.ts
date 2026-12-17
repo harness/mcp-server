@@ -4,7 +4,6 @@ const SENSITIVE_KEYS =
 const SENSITIVE_KEY_PATTERN = new RegExp(`^(${SENSITIVE_KEYS})$`, "i");
 
 const REDACTED = "[REDACTED]";
-const FME_SDK_API_KEY_PATH = "/fme/api/v4/sdk-api-keys";
 
 function redactFields(obj: unknown, depth: number, includeBareKey: boolean): unknown {
   if (depth > 10) return REDACTED;
@@ -78,8 +77,11 @@ export function redactJsonString(jsonStr: string, maxLen = 1000): string {
   return redactJsonStringInternal(jsonStr, maxLen, false);
 }
 
-/** Redact an HTTP body for debug logs, including bare SDK-key fields only on their API path. */
-export function redactJsonStringForLog(jsonStr: string, path: string, maxLen = 1000): string {
-  const includeBareKey = path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`);
-  return redactJsonStringInternal(jsonStr, maxLen, includeBareKey);
+/** Redact an HTTP body for debug logs, optionally including bare `key` fields. */
+export function redactJsonStringForLog(
+  jsonStr: string,
+  options: { redactBareKey: boolean },
+  maxLen = 1000,
+): string {
+  return redactJsonStringInternal(jsonStr, maxLen, options.redactBareKey);
 }
