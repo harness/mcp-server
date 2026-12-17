@@ -12,6 +12,10 @@
 
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 /** Recursively remove null and undefined so they are omitted from JSON. */
 export function stripNulls(obj: unknown): unknown {
   if (obj === null || obj === undefined) return undefined;
@@ -167,6 +171,11 @@ export interface BodyBuilderOptions {
    * When set, after unwrap/strip, ensure a non-empty ``yaml`` string exists. See ``ensureYamlField``.
    */
   ensureYamlWrapper?: string;
+  /**
+   * Top-level fields copied verbatim from the body, nulls included. For merge-patch APIs where an
+   * explicit null clears a value, including nulls nested in a map such as ``customFields``.
+   */
+  preserveFields?: readonly string[];
 }
 
 function getInjectionTarget(body: unknown, wrapKey?: string): Record<string, unknown> | undefined {
@@ -243,6 +252,12 @@ export function buildBodyNormalized(opts: BodyBuilderOptions = {}): (input: Reco
     // Step 4: Strip nulls
     let out = stripNulls(body);
     out = typeof out === "object" && out !== null ? out : body;
+    if (opts.preserveFields && isPlainObject(body) && isPlainObject(out)) {
+      const preserved = opts.preserveFields.filter((field) => Object.hasOwn(body, field));
+      if (preserved.length > 0) {
+        out = { ...out, ...Object.fromEntries(preserved.map((field) => [field, body[field]])) };
+      }
+    }
 
     // Step 5: NG APIs that require body.yaml (service/infra create/update)
     if (opts.ensureYamlWrapper) {

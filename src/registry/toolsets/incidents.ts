@@ -34,6 +34,11 @@ function buildIncidentBody(input: Record<string, unknown>): unknown {
   return buildBodyNormalized()(input) ?? {};
 }
 
+/** Merge-patch update: a null in customFields clears that field, so keep it. */
+function buildIncidentUpdateBody(input: Record<string, unknown>): unknown {
+  return buildBodyNormalized({ preserveFields: ["customFields"] })(input) ?? {};
+}
+
 /**
  * Body field names are camelCase to match the Jackson-mapped Java DTOs
  * (CreateIncidentRequest / UpdateIncidentRequest) — no @JsonProperty overrides,
@@ -62,7 +67,13 @@ const incidentCreateSchema: BodySchema = {
     { name: "videoConferenceLink", type: "string", required: false, description: "URL to the incident video conference" },
     { name: "slackChannelUrl", type: "string", required: false, description: "URL to the incident Slack channel" },
     { name: "reportedAtTimestamp", type: "number", required: false, description: "Epoch-millis time the incident was reported" },
-    { name: "customFields", type: "object", required: false, description: "Custom field key-value map" },
+    {
+      name: "customFields",
+      type: "object",
+      required: false,
+      description:
+        "Template fields without a typed property, keyed by field id. harness_get(resource_type='incident_type') lists each field's type, options, and whether it's required; every required custom field without a default must be set here, or the create fails listing the missing ones. A select takes an option id or label, a multi-select an array of them, and a person a Harness user id; other types take the value a read returns.",
+    },
     {
       name: "cosmosSessionId",
       type: "string",
@@ -96,7 +107,13 @@ const incidentUpdateSchema: BodySchema = {
     { name: "environments", type: "array", required: false, description: "Affected environments", itemType: "string" },
     { name: "commanderHarnessUserId", type: "string", required: false, description: "Harness user ID of the incident commander" },
     { name: "videoConferenceLink", type: "string", required: false, description: "URL to the incident video conference" },
-    { name: "customFields", type: "object", required: false, description: "Custom field key-value map" },
+    {
+      name: "customFields",
+      type: "object",
+      required: false,
+      description:
+        "Per-key merge-patch over the incident type's fields without a typed property, keyed by field id (schema: harness_get(resource_type='incident_type')). Omitted keys are unchanged; null clears a field, except a required one. Values take the same shapes as create, including what a read returns.",
+    },
     {
       name: "cosmosSessionId",
       type: "string",
@@ -296,15 +313,9 @@ const updateActionItemSchema: BodySchema = {
   ],
 };
 
-const CLEARABLE_ACTION_ITEM_FIELDS = ["assigneeHarnessUserId", "dueDate"] as const;
-
 /** The normalized body, keeping an explicit null on the fields where null clears the value. */
 function buildUpdateActionItemBody(input: Record<string, unknown>): unknown {
-  const body = buildIncidentBody(input);
-  if (!isRecord(input.body) || !isRecord(body)) return body;
-  const raw = input.body;
-  const cleared = CLEARABLE_ACTION_ITEM_FIELDS.filter((field) => raw[field] === null);
-  return cleared.length === 0 ? body : { ...body, ...Object.fromEntries(cleared.map((field) => [field, null])) };
+  return buildBodyNormalized({ preserveFields: ["assigneeHarnessUserId", "dueDate"] })(input) ?? {};
 }
 
 const removeActionItemSchema: BodySchema = {
@@ -475,7 +486,7 @@ export const incidentsToolset: ToolsetDefinition = {
           path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}",
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId" },
-          bodyBuilder: buildIncidentBody,
+          bodyBuilder: buildIncidentUpdateBody,
           responseExtractor: incidentGetExtract,
           description: "Update an incident (merge-patch; only provided fields change)",
           bodySchema: incidentUpdateSchema,
@@ -660,8 +671,9 @@ export const incidentsToolset: ToolsetDefinition = {
       resourceType: "incident_type",
       displayName: "Incident Type",
       description: "An AI-SRE incident template. Its shortId is the templateShortId an incident create takes. "
-        + "List the project's types to pick one; get a type for its field schema (severity options, custom fields) "
-        + "before filling a create.",
+        + "List the project's types to pick one; get a type for its field schema (severity options, custom fields "
+        + "with their types, options, and which are required) before filling a create. Fields with custom: true are "
+        + "the ones an incident's customFields holds.",
       toolset: "incidents",
       scope: "project",
       scopeParams: MC_SCOPE,
