@@ -78,6 +78,29 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
   },
 };
 
+const FME_CHANGE_REQUEST_ERROR_STATUSES = new Set([400, 402, 403, 404, 409]);
+
+/**
+ * FME change request 400/402/403/404/409 responses are problem+json with `detail` and `errorType`
+ * but no `message`. Without this parser a 403 gets the generic RBAC hint, and the API's reason
+ * (not a listed approver, own change request, wrong status) is lost.
+ */
+export const fmeChangeRequestErrorParser: ErrorParser = {
+  name: "fme-change-request",
+  match: ({ path, status }) =>
+    path.startsWith("/fme/api/v4/change-requests") && FME_CHANGE_REQUEST_ERROR_STATUSES.has(status),
+  parse(body, ctx) {
+    const parsed = fmeUnprocessableEntityParser.parse(body, ctx);
+    const errorType = nonEmptyString(body.errorType);
+    // pendingChangeConflict names the open change request that blocks a submit; the agent can get or withdraw it.
+    const blocking = nonEmptyString(body.blockingChangeRequestId);
+    if (!parsed?.message && !errorType && !blocking) return parsed;
+    const base = parsed?.message ? `: ${parsed.message}` : "";
+    const suffix = blocking ? ` (blocking change request: ${blocking})` : "";
+    return { ...parsed, message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}${base}${suffix}` };
+  },
+};
+
 const UNIFIED_SEARCH_HINTS: Record<number, { message: string; detail: string }> = {
   401: {
     message: "Unified search returned 401 Unauthorized",
@@ -126,7 +149,11 @@ export const unifiedSearchErrorParser: ErrorParser = {
 };
 
 /** Registered parsers, checked in order. Add new API-specific parsers here. */
-export const ERROR_PARSERS: readonly ErrorParser[] = [fmeUnprocessableEntityParser, unifiedSearchErrorParser];
+export const ERROR_PARSERS: readonly ErrorParser[] = [
+  fmeUnprocessableEntityParser,
+  fmeChangeRequestErrorParser,
+  unifiedSearchErrorParser,
+];
 
 /** Run the first matching parser that produces a result; undefined means "use generic parsing". */
 export function runErrorParsers(

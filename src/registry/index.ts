@@ -8,6 +8,7 @@ import type { AuditManager } from "../audit/manager.js";
 import type { AuditContext, AuditEvent, AuditOutcome } from "../audit/types.js";
 import { createLogger } from "../utils/logger.js";
 import { buildDeepLink, appendStoreType, appendAgentTypeQuery, LIST_ARRAY_KEYS } from "../utils/deep-links.js";
+import { resolveOperationRisk } from "./types.js";
 import { applyHeaderPagination } from "./pagination.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { canonicalizeListFilterEnums } from "./enum-utils.js";
@@ -312,7 +313,10 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_experiment_settings: "flag_experiment_settings",
   fme_experiment_alerting: "flag_experiment_alerting",
   fme_experiment_result: "flag_experiment_result",
+  fme_change_request: "flag_change_request",
   fme_event_type: "event_type",
+  fme_impression: "flag_impression",
+  fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
@@ -848,7 +852,7 @@ export class Registry {
       throw new Error(`Resource "${resourceType}" has no execute action "${action}". Available: ${available}`);
     }
 
-    if (this.config.HARNESS_READ_ONLY && actionSpec.operationPolicy.risk !== "read") {
+    if (this.config.HARNESS_READ_ONLY && resolveOperationRisk(actionSpec.operationPolicy, input) !== "read") {
       throw new Error(`Read-only mode is enabled (HARNESS_READ_ONLY=true). Execute action "${action}" is not allowed.`);
     }
 
@@ -1007,7 +1011,7 @@ export class Registry {
           ? undefined
           : (input.project_id as string | undefined) ?? (def.scopeOptional && !spec.scope ? undefined : this.config.HARNESS_PROJECT),
       account_id: this.getAccountId(),
-      risk: spec.operationPolicy?.risk ?? "read",
+      risk: resolveOperationRisk(spec.operationPolicy, input),
       confirmation: auditCtx?.confirmation,
       outcome,
       duration_ms: durationMs,
@@ -1027,6 +1031,7 @@ export class Registry {
     input: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    spec.validateInput?.(input);
     const resolvedAccountId = this.getAccountId();
     const resolvedConfig: Config = { ...this.config, HARNESS_ACCOUNT_ID: resolvedAccountId };
     const effectiveDefScope = spec.scope ?? def.scope;
@@ -1352,7 +1357,7 @@ export class Registry {
     }
 
     // Attach deep link if available
-    if (def.deepLinkTemplate && typeof result === "object" && result !== null) {
+    if (def.deepLinkTemplate && !spec.skipDeepLink && typeof result === "object" && result !== null) {
       const resultRecord = result as Record<string, unknown>;
       const baseLinkParams: Record<string, string> = {
         orgIdentifier: (params.orgIdentifier as string) ?? (params.organizationIdentifier as string) ?? "",

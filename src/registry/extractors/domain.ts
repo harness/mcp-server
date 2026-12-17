@@ -7,14 +7,37 @@ import { projectRelatedActivity } from "../toolsets/related-activities.js";
 
 const ALERT_LIST_DESCRIPTION_MAX = 400;
 const INCIDENT_LIST_SUMMARY_MAX = 400;
+const LATEST_KEY_EVENT_DETAILS_MAX = 200;
 
 function projectKeyEvent(e: unknown): unknown {
   if (!isRecord(e)) return e;
   const out: Record<string, unknown> = {};
+  if (typeof e.id === "string") out.id = e.id;
   if (typeof e.timestamp === "number") out.timestamp = e.timestamp;
-  if (typeof e.status === "string") out.status = e.status;
   if (typeof e.details === "string") out.details = e.details;
+  if (typeof e.aiGenerated === "boolean") out.aiGenerated = e.aiGenerated;
   return out;
+}
+
+function projectActionItem(item: unknown): unknown {
+  if (!isRecord(item)) return item;
+  const out: Record<string, unknown> = {};
+  if (typeof item.id === "string") out.id = item.id;
+  if (typeof item.value === "string") out.value = item.value;
+  if (typeof item.details === "string") out.details = item.details;
+  if (typeof item.complete === "boolean") out.complete = item.complete;
+  if (isRecord(item.assignee)) out.assignee = item.assignee;
+  if (typeof item.dueDate === "number") out.dueDate = item.dueDate;
+  if (typeof item.aiGenerated === "boolean") out.aiGenerated = item.aiGenerated;
+  return out;
+}
+
+export function keyEventExtract(raw: unknown): unknown {
+  return projectKeyEvent(raw);
+}
+
+export function actionItemExtract(raw: unknown): unknown {
+  return projectActionItem(raw);
 }
 
 export function projectAlert(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
@@ -146,6 +169,7 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (raw.reporter !== undefined) slim.reporter = raw.reporter;
   if (raw.commander !== undefined) slim.commander = raw.commander;
   if (typeof raw.videoConferenceLink === "string") slim.videoConferenceLink = raw.videoConferenceLink;
+  if (typeof raw.cosmosSessionId === "string") slim.cosmosSessionId = raw.cosmosSessionId;
   if (Array.isArray(raw.commsLinks)) slim.commsLinks = raw.commsLinks;
   for (const key of [
     "reportedAtTimestamp",
@@ -160,6 +184,22 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   }
   if (Array.isArray(raw.keyEvents)) {
     slim.keyEvents = verbose ? raw.keyEvents.map(projectKeyEvent) : raw.keyEvents.length;
+    // The list keeps only a count of key events; the latest one says where the incident stands.
+    if (!verbose && raw.keyEvents.length > 0) {
+      const latest = projectKeyEvent(
+        raw.keyEvents.reduce((latest, e) =>
+          isRecord(e) && isRecord(latest) && Number(e.timestamp) > Number(latest.timestamp) ? e : latest,
+        ),
+      );
+      if (isRecord(latest) && typeof latest.details === "string" && latest.details.length > LATEST_KEY_EVENT_DETAILS_MAX) {
+        latest.details =
+          `${latest.details.slice(0, LATEST_KEY_EVENT_DETAILS_MAX)}… [truncated — use harness_get for the full key event]`;
+      }
+      slim.latestKeyEvent = latest;
+    }
+  }
+  if (Array.isArray(raw.actionItems)) {
+    slim.actionItems = verbose ? raw.actionItems.map(projectActionItem) : raw.actionItems.length;
   }
   if (Array.isArray(raw.rootCauseTheories)) {
     slim.rootCauseTheories = verbose

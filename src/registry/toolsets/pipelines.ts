@@ -3,8 +3,12 @@ import type { ToolsetDefinition, BodySchema, ParamsSchema, PreflightContext } fr
 import { ngExtract, pipelineGetExtract, pageExtract, passthrough, v1ListExtract, runtimeInputExtract, runtimeInputV1Extract, runtimeInputTemplatePreflight, pipelineResolvedYamlExtract, executionInputsExtract, dynamicExecutionExtract, triggerListExtract } from "../extractors.js";
 import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
+import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import YAML from "yaml";
+import { readStageSelection, selectRuntimeStageInputs, validateSelectedStages } from "../../utils/pipeline-stage-selection.js";
+
+const PIPELINE_RUN_PATH = "/pipeline/api/pipeline/execute/{pipelineIdentifier}";
 
 function coerceTriggerBodyRecord(body: unknown): Record<string, unknown> {
   if (body == null || body === "") {
@@ -74,7 +78,7 @@ function normalizeTriggerBody(
 // ---------------------------------------------------------------------------
 
 const pipelineV1CreateSchema: BodySchema = {
-  description: "V1 pipeline definition. Pass pipeline_yaml (YAML string of the v1 pipeline definition), identifier, and name. The version field defaults to '1'. Alternatively, pass a raw YAML string as body — identifier (from pipeline.identifier or v1 pipeline.id) and name will be extracted from the YAML. You can also pass {pipeline: {...}} as a JSON object which will be serialized to YAML automatically. For remote/Git-backed pipelines, pass Git Experience fields via params (store_type, repo_name, branch, file_path, connector_ref) or body.git_details — they are sent in the JSON body, not as query params.",
+  description: "V1 pipeline definition. Pass pipeline_yaml (YAML string of the v1 pipeline definition), identifier, and name. The version field defaults to '1'. Alternatively, pass a raw YAML string as body — identifier (from pipeline.id) and name will be extracted from the YAML. You can also pass {pipeline: {...}} as a JSON object which will be serialized to YAML automatically. For remote/Git-backed pipelines, pass Git Experience fields via params (store_type, repo_name, branch, file_path, connector_ref) or body.git_details — they are sent in the JSON body, not as query params.",
   fields: [
     { name: "pipeline_yaml", type: "string", required: true, description: "Pipeline YAML string (the v1 pipeline definition including 'pipeline:' root key)" },
     { name: "identifier", type: "string", required: true, description: "Unique pipeline identifier" },
@@ -598,6 +602,7 @@ export const pipelinesToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "/pipeline/api/pipelines/v2",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline", body),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           headers: { "Content-Type": "application/yaml" },
           queryParams: {
@@ -630,6 +635,7 @@ export const pipelinesToolset: ToolsetDefinition = {
         update: {
           method: "PUT",
           path: "/pipeline/api/pipelines/v2/{pipelineIdentifier}",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline", body),
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           pathParams: { pipeline_id: "pipelineIdentifier" },
           preflight: pipelineGitUpdatePreflight,
@@ -676,11 +682,40 @@ export const pipelinesToolset: ToolsetDefinition = {
       executeActions: {
         run: {
           method: "POST",
-          path: "/pipeline/api/pipeline/execute/{pipelineIdentifier}",
+          path: PIPELINE_RUN_PATH,
+          routeResolver: (input) => {
+            const pipelineId = asString(input.pipeline_id);
+            if (!pipelineId) throw new Error('Missing required field "pipeline_id" for pipeline.');
+            const path = PIPELINE_RUN_PATH.replace("{pipelineIdentifier}", () => encodePathSegment(pipelineId));
+            return input.stage_identifiers === undefined
+              ? { path }
+              : { path: `${path}/stages`, headers: { "Content-Type": "application/json" } };
+          },
+          validateInput: readStageSelection,
+          confirmNote: (input) => {
+            const stages = readStageSelection(input);
+            return stages ? `Selected stages: ${stages.join(", ")}.` : undefined;
+          },
+          preflight: async ({ client, input, registry, signal }) => {
+            const stages = readStageSelection(input);
+            if (!stages) return;
+            const pipeline = await registry.dispatch(client, "pipeline", "get", {
+              pipeline_id: input.pipeline_id,
+              org_id: input.org_id,
+              project_id: input.project_id,
+              resource_scope: input.resource_scope,
+              branch: input.pipeline_branch ?? input.branch,
+              store_type: input.store_type,
+              connector_ref: input.connector_ref,
+              repo_name: input.repo_name,
+            }, signal);
+            validateSelectedStages(asString(asRecord(pipeline)?.yamlPipeline), stages, String(input.pipeline_id));
+          },
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
           pathParams: { pipeline_id: "pipelineIdentifier" },
           queryParams: {
             module: "module",
+            module_type: "moduleType",
             input_set_ids: "inputSetIdentifiers",
             branch: "branch",
             // Keep pipeline_branch after branch: later entries overwrite the same query key.
@@ -690,8 +725,19 @@ export const pipelinesToolset: ToolsetDefinition = {
             repo_name: "repoName",
           },
           headers: { "Content-Type": "application/yaml" },
+          skipScopeBodyInjection: true,
           bodyBuilder: (input) => {
             const inputs = input.inputs;
+            const stages = readStageSelection(input);
+            if (stages) {
+              if (Array.isArray(input.input_set_ids) && input.input_set_ids.length > 0) {
+                throw new Error("Could not materialize all input sets for selected-stage execution.");
+              }
+              input.module_type ??= input.module;
+              delete input.module;
+              const yaml = typeof inputs === "string" ? inputs : inputs ? YAML.stringify(inputs) : "";
+              return { stageIdentifiers: stages, runtimeInputYaml: yaml ? selectRuntimeStageInputs(yaml, stages) : "" };
+            }
             // No inline runtime inputs: send empty YAML so Harness applies
             // `inputSetIdentifiers` from the query string. HarnessClient must pass `""`
             // as the fetch body (not omit it) — see serializeRequestBody / hasExplicitBody.
@@ -725,6 +771,11 @@ export const pipelinesToolset: ToolsetDefinition = {
             },
           ],
           actionDescription: "Execute/run a pipeline. RECOMMENDED: first check harness_get(resource_type='runtime_input_template', resource_id='PIPELINE_ID') to see required inputs. For simple variable inputs: pass key-value pairs in inputs (e.g. {branch: 'main'}) — auto-resolved. For CI pipelines with codebase: pass {branch: 'main'}, {tag: 'v1.0'}, {pr_number: '42'}, or {commit_sha: 'abc123'} — auto-expanded to the full build structure. For complex pipelines with template inputs: use input_set_ids to reference a saved input set. List available sets with harness_list(resource_type='input_set', filters={pipeline_id: '...'}). To load the pipeline YAML from a specific git branch (e.g. a feature branch): pass params={pipeline_branch: 'feature/my-fix'} — sent as ?branch= on the API call. pipeline_branch takes precedence over params.branch; inputs.branch independently selects the CI codebase branch.",
+          paramsSchema: {
+            fields: [
+              { name: "stage_identifiers", required: false, description: "Run only these stage identifiers. Pass a non-empty array via params. Supports inputs, input_set_ids, and wait." },
+            ],
+          },
           bodySchema: {
             description: "Runtime inputs for pipeline execution. For simple variables: pass key-value pairs in inputs like {branch: 'main', env: 'prod'}, auto-resolved against the pipeline's runtime input template. CI codebase shorthands (branch, tag, pr_number, commit_sha) are auto-expanded to full build structures. For complex pipelines with template inputs, use input_set_ids to reference saved input sets. You can combine both: input_set_ids for the base config + inputs for simple overrides. Check runtime_input_template first to see what the pipeline expects.",
             fields: [
@@ -876,17 +927,19 @@ export const pipelinesToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "/v1/orgs/{org}/projects/{project}/pipelines",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline_v1", body),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { org_id: "org", project_id: "project" },
           bodyBuilder: buildV1PipelineBody,
           responseExtractor: passthrough,
           paramsSchema: PIPELINE_V1_CREATE_PARAMS,
-          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from pipeline.identifier or v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
+          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
           bodySchema: pipelineV1CreateSchema,
         },
         update: {
           method: "PUT",
           path: "/v1/orgs/{org}/projects/{project}/pipelines/{pipeline}",
+          validateInput: ({ body }) => assertPipelineDialectMatch("pipeline_v1", body),
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           pathParams: { org_id: "org", project_id: "project", pipeline_id: "pipeline" },
           preflight: pipelineV1GitUpdatePreflight,

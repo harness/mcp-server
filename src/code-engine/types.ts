@@ -91,6 +91,11 @@ export interface ResourceCodeSpec {
     | {
         field: string;
         carryFields?: readonly string[];
+        /**
+         * Fields copied from the GET response only when their value is in the allowed list
+         * (e.g. `{ rego_version: ["v1"] }`). Missing or other values are not carried.
+         */
+        carryFieldsWhen?: Readonly<Record<string, readonly string[]>>;
         carryFromPath?: string;
       };
   /** Schema reference used for pre-commit validation (synced automatically from upstream). */

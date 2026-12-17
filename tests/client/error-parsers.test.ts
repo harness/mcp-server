@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   ERROR_PARSERS,
+  fmeChangeRequestErrorParser,
   fmeUnprocessableEntityParser,
   MAX_FME_MESSAGE_CHARS,
   runErrorParsers,
@@ -92,6 +93,85 @@ describe("fmeUnprocessableEntityParser.parse", () => {
     const detail = parse({ detail: "d", errors: [{ title: "P", detail: "y".repeat(5000) }] })?.detail ?? "";
     expect(detail.length).toBe(2001);
     expect(detail.endsWith("…")).toBe(true);
+  });
+});
+
+describe("fmeChangeRequestErrorParser", () => {
+  const path = "/fme/api/v4/change-requests/cr1/reject";
+
+  it.each([400, 402, 403, 404, 409])("matches %i on change request paths", (status) => {
+    expect(fmeChangeRequestErrorParser.match({ path, status })).toBe(true);
+  });
+  it.each([401, 422, 429, 500])("does not match status %i", (status) => {
+    expect(fmeChangeRequestErrorParser.match({ path, status })).toBe(false);
+  });
+  it("does not match other FME paths", () => {
+    expect(fmeChangeRequestErrorParser.match({ path: "/fme/api/v4/feature-flags", status: 403 })).toBe(false);
+  });
+
+  it("prefixes status and errorType to the detail", () => {
+    expect(
+      fmeChangeRequestErrorParser.parse(
+        { title: "Invalid State", errorType: "invalidState", detail: "not REQUESTED" },
+        { path, status: 409 },
+      ),
+    ).toEqual({ message: "HTTP 409 invalidState: not REQUESTED" });
+  });
+
+  it("appends blockingChangeRequestId so the agent can get or withdraw the blocker", () => {
+    expect(
+      fmeChangeRequestErrorParser.parse(
+        { errorType: "pendingChangeConflict", detail: "An open change request already exists", blockingChangeRequestId: "cr-abc123" },
+        { path: "/fme/api/v4/change-requests", status: 409 },
+      ),
+    ).toEqual({ message: "HTTP 409 pendingChangeConflict: An open change request already exists (blocking change request: cr-abc123)" });
+  });
+
+  it("keeps errorType and blockingChangeRequestId when the body has no detail or title", () => {
+    const submit = { path: "/fme/api/v4/change-requests", status: 409 };
+    expect(
+      fmeChangeRequestErrorParser.parse({ errorType: "pendingChangeConflict", blockingChangeRequestId: "cr-abc123" }, submit),
+    ).toEqual({ message: "HTTP 409 pendingChangeConflict (blocking change request: cr-abc123)" });
+    expect(fmeChangeRequestErrorParser.parse({ errorType: "invalidState" }, { path, status: 409 })).toEqual({
+      message: "HTTP 409 invalidState",
+    });
+  });
+
+  it("keeps errorType and the errors[] detail when the body has only errors[]", () => {
+    expect(
+      fmeChangeRequestErrorParser.parse(
+        { errorType: "validationError", errors: [{ title: "title", detail: "too long" }] },
+        { path: "/fme/api/v4/change-requests", status: 400 },
+      ),
+    ).toEqual({ message: "HTTP 400 validationError", detail: "title: too long" });
+  });
+
+  it("ignores a whitespace-only errorType", () => {
+    expect(fmeChangeRequestErrorParser.parse({ errorType: "  ", detail: "nope" }, { path, status: 403 })).toEqual({
+      message: "HTTP 403: nope",
+    });
+  });
+
+  it("leaves 422 submit errors to the fme-422 parser", () => {
+    const submit422 = { path: "/fme/api/v4/change-requests", status: 422 };
+    expect(fmeChangeRequestErrorParser.match(submit422)).toBe(false);
+    expect(fmeUnprocessableEntityParser.match(submit422)).toBe(true);
+    expect(
+      runErrorParsers(
+        { errorType: "approversRequired", detail: "Environment 'Production' requires approval. Supply at least one approver." },
+        submit422,
+      )?.message,
+    ).toBe("Environment 'Production' requires approval. Supply at least one approver.");
+  });
+
+  it("omits errorType when absent and falls back to title", () => {
+    expect(fmeChangeRequestErrorParser.parse({ title: "Forbidden" }, { path, status: 403 })).toEqual({
+      message: "HTTP 403: Forbidden",
+    });
+  });
+
+  it("returns undefined when the body has no detail, title or errors", () => {
+    expect(fmeChangeRequestErrorParser.parse({}, { path, status: 404 })).toBeUndefined();
   });
 });
 
