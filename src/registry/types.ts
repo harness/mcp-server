@@ -569,6 +569,8 @@ export interface ResourceDefinition {
    * Default: false (scope params always added based on `scope` field).
    */
   scopeOptional?: boolean;
+  /** Include effective org/project/environment identifiers in this resource's delete confirmation title. */
+  includeDeleteScopeInConfirmation?: boolean;
   /**
    * Override default scope query parameter names.
    * Standard NG API uses orgIdentifier / projectIdentifier.

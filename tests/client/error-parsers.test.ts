@@ -1,8 +1,10 @@
 import { describe, it, expect } from "vitest";
 import {
   ERROR_PARSERS,
+  fmeSdkApiKeyErrorParser,
   fmeChangeRequestErrorParser,
   fmeUnprocessableEntityParser,
+  isFmeSdkApiKeyPath,
   MAX_FME_MESSAGE_CHARS,
   runErrorParsers,
   type ErrorParser,
@@ -93,6 +95,50 @@ describe("fmeUnprocessableEntityParser.parse", () => {
     const detail = parse({ detail: "d", errors: [{ title: "P", detail: "y".repeat(5000) }] })?.detail ?? "";
     expect(detail.length).toBe(2001);
     expect(detail.endsWith("…")).toBe(true);
+  });
+});
+
+describe("isFmeSdkApiKeyPath", () => {
+  it.each(["/fme/api/v4/sdk-api-keys", "/fme/api/v4/sdk-api-keys/checkout", "/fme/api/v4/sdk-api-keys/legacy/name"])(
+    "matches SDK-key path %s",
+    (path) => expect(isFmeSdkApiKeyPath(path)).toBe(true),
+  );
+
+  it.each(["/fme/api/v4/sdk-api-keys-extra", "/fme/api/v4/feature-flags", "/ng/api/connectors"])(
+    "does not match path %s",
+    (path) => expect(isFmeSdkApiKeyPath(path)).toBe(false),
+  );
+});
+
+describe("fmeSdkApiKeyErrorParser", () => {
+  const context = { path: "/fme/api/v4/sdk-api-keys", status: 402 };
+
+  it("matches 400, 402, and 409 only on SDK-key paths", () => {
+    for (const status of [400, 402, 409]) {
+      expect(fmeSdkApiKeyErrorParser.match({ ...context, status })).toBe(true);
+      expect(fmeSdkApiKeyErrorParser.match({ ...context, status, path: "/fme/api/v4/sdk-api-keys/legacy/name" })).toBe(true);
+    }
+    expect(fmeSdkApiKeyErrorParser.match({ ...context, path: "/fme/api/v4/feature-flags" })).toBe(false);
+    expect(fmeSdkApiKeyErrorParser.match({ ...context, path: "/fme/api/v4/sdk-api-keys-extra" })).toBe(false);
+    expect(fmeSdkApiKeyErrorParser.match({ ...context, path: "/ng/api/connectors" })).toBe(false);
+    for (const status of [401, 403, 404, 422, 500]) {
+      expect(fmeSdkApiKeyErrorParser.match({ ...context, status })).toBe(false);
+    }
+  });
+
+  it("uses detail, then title, with status, errorType, and the FME message cap", () => {
+    expect(fmeSdkApiKeyErrorParser.parse({ detail: "read-only", title: "Payment Required", errorType: "paymentRequired" }, context))
+      .toEqual({ message: "HTTP 402 paymentRequired: read-only" });
+    expect(fmeSdkApiKeyErrorParser.parse({ detail: " ", title: "Payment Required" }, context))
+      .toEqual({ message: "HTTP 402: Payment Required" });
+    expect(fmeSdkApiKeyErrorParser.parse(
+      { detail: "Resource already exists", errorType: "resourceAlreadyExists" },
+      { ...context, status: 409 },
+    )).toEqual({ message: "HTTP 409 resourceAlreadyExists: Resource already exists" });
+    expect(fmeSdkApiKeyErrorParser.parse({}, context)).toBeUndefined();
+    const message = fmeSdkApiKeyErrorParser.parse({ detail: "x".repeat(1000) }, context)?.message ?? "";
+    expect(message).toHaveLength("HTTP 402: ".length + MAX_FME_MESSAGE_CHARS + 1);
+    expect(message.endsWith("…")).toBe(true);
   });
 });
 

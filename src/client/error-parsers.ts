@@ -44,6 +44,11 @@ function nonEmptyString(value: unknown): string | undefined {
   return text || undefined;
 }
 
+function fmeProblemMessage(body: Record<string, unknown>): string | undefined {
+  const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
+  return rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+}
+
 /**
  * FME API 422 responses are RFC 7807 `application/problem+json`:
  * `{ title, detail, errors: [{ title, detail }] }` with no `message` field.
@@ -55,8 +60,7 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
   name: "fme-422",
   match: ({ path, status }) => path.startsWith("/fme/") && status === 422,
   parse(body) {
-    const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
-    const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+    const message = fmeProblemMessage(body);
 
     const lines: string[] = [];
     for (const entry of Array.isArray(body.errors) ? body.errors : []) {
@@ -75,6 +79,27 @@ export const fmeUnprocessableEntityParser: ErrorParser = {
 
     if (!message && !detail) return undefined;
     return { message: message || undefined, detail: detail || undefined };
+  },
+};
+
+/** SDK-key 400/402/409 responses are RFC 7807 problem+json without a message field. */
+export const FME_SDK_API_KEY_PATH = "/fme/api/v4/sdk-api-keys";
+const FME_SDK_API_KEY_ERROR_STATUSES = new Set([400, 402, 409]);
+
+export function isFmeSdkApiKeyPath(path: string): boolean {
+  return path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`);
+}
+
+export const fmeSdkApiKeyErrorParser: ErrorParser = {
+  name: "fme-sdk-api-key",
+  match: ({ path, status }) =>
+    FME_SDK_API_KEY_ERROR_STATUSES.has(status) && isFmeSdkApiKeyPath(path),
+  parse(body, ctx) {
+    const message = fmeProblemMessage(body);
+    if (!message) return undefined;
+    // Keep the status and errorType: SDK-key detail text can be generic (e.g. 409 "Resource already exists").
+    const errorType = nonEmptyString(body.errorType);
+    return { message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}: ${message}` };
   },
 };
 
@@ -151,6 +176,7 @@ export const unifiedSearchErrorParser: ErrorParser = {
 /** Registered parsers, checked in order. Add new API-specific parsers here. */
 export const ERROR_PARSERS: readonly ErrorParser[] = [
   fmeUnprocessableEntityParser,
+  fmeSdkApiKeyErrorParser,
   fmeChangeRequestErrorParser,
   unifiedSearchErrorParser,
 ];
