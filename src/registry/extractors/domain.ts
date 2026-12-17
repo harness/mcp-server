@@ -7,14 +7,43 @@ import { projectRelatedActivity } from "../toolsets/related-activities.js";
 
 const ALERT_LIST_DESCRIPTION_MAX = 400;
 const INCIDENT_LIST_SUMMARY_MAX = 400;
+const LATEST_KEY_EVENT_DETAILS_MAX = 200;
 
 function projectKeyEvent(e: unknown): unknown {
   if (!isRecord(e)) return e;
   const out: Record<string, unknown> = {};
+  if (typeof e.id === "string") out.id = e.id;
   if (typeof e.timestamp === "number") out.timestamp = e.timestamp;
-  if (typeof e.status === "string") out.status = e.status;
   if (typeof e.details === "string") out.details = e.details;
+  if (typeof e.aiGenerated === "boolean") out.aiGenerated = e.aiGenerated;
   return out;
+}
+
+function projectActionItem(item: unknown): unknown {
+  if (!isRecord(item)) return item;
+  const out: Record<string, unknown> = {};
+  if (typeof item.id === "string") out.id = item.id;
+  if (typeof item.value === "string") out.value = item.value;
+  if (typeof item.details === "string") out.details = item.details;
+  if (typeof item.complete === "boolean") out.complete = item.complete;
+  if (isRecord(item.assignee)) {
+    const assignee: Record<string, unknown> = {};
+    for (const key of ["userId", "displayName", "email"]) {
+      if (typeof item.assignee[key] === "string") assignee[key] = item.assignee[key];
+    }
+    out.assignee = assignee;
+  }
+  if (typeof item.dueDate === "number") out.dueDate = item.dueDate;
+  if (typeof item.aiGenerated === "boolean") out.aiGenerated = item.aiGenerated;
+  return out;
+}
+
+export function keyEventExtract(raw: unknown): unknown {
+  return projectKeyEvent(raw);
+}
+
+export function actionItemExtract(raw: unknown): unknown {
+  return projectActionItem(raw);
 }
 
 export function projectAlert(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
@@ -126,38 +155,6 @@ function projectRootCauseTheory(t: unknown): unknown {
   return out;
 }
 
-/** An incident key event, with the id and authorship its update and remove actions need. */
-function projectIncidentKeyEvent(e: unknown): unknown {
-  if (!isRecord(e)) return e;
-  const out: Record<string, unknown> = {};
-  if (typeof e.id === "string") out.id = e.id;
-  if (typeof e.timestamp === "number") out.timestamp = e.timestamp;
-  if (typeof e.status === "string") out.status = e.status;
-  if (typeof e.details === "string") out.details = e.details;
-  if (typeof e.aiGenerated === "boolean") out.aiGenerated = e.aiGenerated;
-  return out;
-}
-
-/** An action item (ActionItemInfo): an incident's action item or an investigation's next action. */
-function projectActionItem(a: unknown): unknown {
-  if (!isRecord(a)) return a;
-  const out: Record<string, unknown> = {};
-  if (typeof a.id === "string") out.id = a.id;
-  if (typeof a.value === "string") out.value = a.value;
-  if (typeof a.details === "string") out.details = a.details;
-  if (typeof a.complete === "boolean") out.complete = a.complete;
-  if (isRecord(a.assignee)) {
-    const assignee: Record<string, unknown> = {};
-    for (const key of ["userId", "displayName", "email"]) {
-      if (typeof a.assignee[key] === "string") assignee[key] = a.assignee[key];
-    }
-    out.assignee = assignee;
-  }
-  if (typeof a.dueDate === "number") out.dueDate = a.dueDate;
-  if (typeof a.aiGenerated === "boolean") out.aiGenerated = a.aiGenerated;
-  return out;
-}
-
 export function projectIncident(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
   const slim: Record<string, unknown> = {};
   if (typeof raw.prettyId === "string") slim.prettyId = raw.prettyId;
@@ -192,7 +189,20 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
     if (typeof raw[key] === "number") slim[key] = raw[key];
   }
   if (Array.isArray(raw.keyEvents)) {
-    slim.keyEvents = verbose ? raw.keyEvents.map(projectIncidentKeyEvent) : raw.keyEvents.length;
+    slim.keyEvents = verbose ? raw.keyEvents.map(projectKeyEvent) : raw.keyEvents.length;
+    // The list keeps only a count of key events; the latest one says where the incident stands.
+    if (!verbose && raw.keyEvents.length > 0) {
+      const latest = projectKeyEvent(
+        raw.keyEvents.reduce((latest, e) =>
+          isRecord(e) && isRecord(latest) && Number(e.timestamp) > Number(latest.timestamp) ? e : latest,
+        ),
+      );
+      if (isRecord(latest) && typeof latest.details === "string" && latest.details.length > LATEST_KEY_EVENT_DETAILS_MAX) {
+        latest.details =
+          `${latest.details.slice(0, LATEST_KEY_EVENT_DETAILS_MAX)}… [truncated — use harness_get for the full key event]`;
+      }
+      slim.latestKeyEvent = latest;
+    }
   }
   if (Array.isArray(raw.actionItems)) {
     slim.actionItems = verbose ? raw.actionItems.map(projectActionItem) : raw.actionItems.length;
@@ -233,15 +243,7 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
   return out;
 }
 
-export function keyEventExtract(raw: unknown): unknown {
-  return projectIncidentKeyEvent(raw);
-}
-
-export function actionItemExtract(raw: unknown): unknown {
-  return projectActionItem(raw);
-}
-
-// ── Investigations ───────────────────────────────────────────────────
+// ── Investigations ──────────────────────────────────────────────────────────
 
 const INVESTIGATION_LIST_TEXT_MAX = 400;
 

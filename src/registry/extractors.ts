@@ -170,6 +170,17 @@ export const lwResponseExtract = (raw: unknown): unknown => {
   return raw;
 };
 
+/**
+ * Lightwing envelope for `harness_execute` actions: MCP structured content must be an object,
+ * so a bare array becomes `{ items, total }` and a missing or scalar payload becomes `{ result }`.
+ */
+export const lwActionExtract = (raw: unknown): Record<string, unknown> => {
+  const inner = lwResponseExtract(raw);
+  if (Array.isArray(inner)) return { items: inner, total: inner.length };
+  if (isRecord(inner)) return inner;
+  return { result: inner ?? null };
+};
+
 /** Lightwing paginated list inside LWResponse or at root (`items`, `total`). */
 export const lwPaginatedExtract = (raw: unknown): { items: unknown[]; total: number } => {
   const inner = lwResponseExtract(raw);
@@ -1971,6 +1982,106 @@ export const sdV2PageExtract = (raw: unknown): { items: unknown[]; total: number
   return { items, total: r.pagination?.total ?? items.length };
 };
 
+function sdCursor(raw: unknown, name: string): string | undefined {
+  if (raw === null || typeof raw !== "object") return undefined;
+  const value = (raw as Record<string, unknown>)[name];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function sdCursorHint(param: string, cursor: string | undefined): string | undefined {
+  return cursor ? `More edges match. Call this action again with ${param} set to ${cursor}.` : undefined;
+}
+
+/**
+ * Extract a service-discovery traffic edge list. Same shape as sdV2PageExtract,
+ * plus nextCursor when the server has another page.
+ */
+export const sdTrafficListExtract = (
+  raw: unknown,
+): { items: unknown[]; total: number; nextCursor?: string; _hint?: string } => {
+  const page = sdV2PageExtract(raw);
+  const nextCursor = sdCursor(raw, "nextCursor");
+  const hint = sdCursorHint("cursor", nextCursor);
+  return { ...page, ...(nextCursor ? { nextCursor } : {}), ...(hint ? { _hint: hint } : {}) };
+};
+
+/**
+ * Extract the SD v2 service-connection graph:
+ *   { source: "traffic" | "connection", items: [...], correlationID }
+ * `source` is kept because it tells the caller whether the rows carry traffic counters.
+ */
+export const sdServiceConnectionsExtract = (
+  raw: unknown,
+): { source?: string; items: unknown[]; total: number; nextCursor?: string; _hint?: string } => {
+  const r = raw as { source?: string; items?: unknown[] };
+  const items = r.items ?? [];
+  const nextCursor = sdCursor(raw, "nextCursor");
+  if (items.length === 0 && !nextCursor) {
+    return {
+      source: r.source,
+      items,
+      total: 0,
+      _hint:
+        "Empty result. Check agent_identity and environment_id against discovered_agent, and that the agent has " +
+        "completed a discovery sync. Connections are only recorded between services the agent can see traffic for.",
+    };
+  }
+  const hint = sdCursorHint("cursor", nextCursor);
+  return {
+    source: r.source,
+    items,
+    total: items.length,
+    ...(nextCursor ? { nextCursor } : {}),
+    ...(hint ? { _hint: hint } : {}),
+  };
+};
+
+/**
+ * Extract SD v2 discovered-service dependencies:
+ *   { upstream: [...], downstream: [...], correlationID }
+ * Flattens both lists into `items`, tagging each edge with `direction`, so list compaction and search apply.
+ */
+export const sdServiceDependenciesExtract = (
+  raw: unknown,
+  input?: Record<string, unknown>,
+): {
+  items: Array<Record<string, unknown>>;
+  total: number;
+  upstream: number;
+  downstream: number;
+  nextUpstreamCursor?: string;
+  nextDownstreamCursor?: string;
+  _hint?: string;
+} => {
+  const r = raw as { upstream?: Array<Record<string, unknown>>; downstream?: Array<Record<string, unknown>> };
+  const upstream = (r.upstream ?? []).map(edge => ({ ...edge, direction: "upstream" }));
+  const downstream = (r.downstream ?? []).map(edge => ({ ...edge, direction: "downstream" }));
+  const items = [...upstream, ...downstream];
+  const nextUpstreamCursor = sdCursor(raw, "nextUpstreamCursor");
+  const nextDownstreamCursor = sdCursor(raw, "nextDownstreamCursor");
+  let hint: string | undefined;
+  if (nextUpstreamCursor && nextDownstreamCursor) {
+    hint = [sdCursorHint("upstream_cursor", nextUpstreamCursor), sdCursorHint("downstream_cursor", nextDownstreamCursor)]
+      .filter((line): line is string => line !== undefined)
+      .join(" ");
+  } else if (nextUpstreamCursor) {
+    const status = input?.direction === "upstream" ? "downstream was not queried" : "downstream is complete";
+    hint = `More upstream edges match; ${status}. Call this action again with direction set to upstream and upstream_cursor set to ${nextUpstreamCursor}.`;
+  } else if (nextDownstreamCursor) {
+    const status = input?.direction === "downstream" ? "upstream was not queried" : "upstream is complete";
+    hint = `More downstream edges match; ${status}. Call this action again with direction set to downstream and downstream_cursor set to ${nextDownstreamCursor}.`;
+  }
+  return {
+    items,
+    total: items.length,
+    upstream: upstream.length,
+    downstream: downstream.length,
+    ...(nextUpstreamCursor ? { nextUpstreamCursor } : {}),
+    ...(nextDownstreamCursor ? { nextDownstreamCursor } : {}),
+    ...(hint ? { _hint: hint } : {}),
+  };
+};
+
 // ---------------------------------------------------------------------------
 // Feature Management Enterprise (FME) extractors
 // ---------------------------------------------------------------------------
@@ -2012,6 +2123,52 @@ export const fmeExperimentResultExtract = (raw: unknown): unknown => {
   const r = raw as Record<string, unknown>;
   if (!Array.isArray(r.data)) return raw;
   return { items: r.data, total: r.data.length, calculatedAt: r.calculatedAt ?? null };
+};
+
+/**
+ * FME raw impressions/events (`{ data, limit, hasMore, startAt, endAt }`) — not paginated, no
+ * `totalCount`. Promote `data`→`items` and keep `hasMore` plus the effective window, which tell the
+ * caller whether to narrow the window or add filters.
+ */
+export const fmeRawDataListExtract = (raw: unknown): unknown => {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.data)) return raw;
+  return {
+    items: r.data,
+    total: r.data.length,
+    hasMore: r.hasMore ?? false,
+    limit: r.limit,
+    startAt: r.startAt,
+    endAt: r.endAt,
+  };
+};
+
+/**
+ * Single-experiment GET (`GET /fme/api/v4/experiments/{id}`): the response is the experiment
+ * definition plus a `summary` object. Return only `{sampleCounts, calculatedAt}` so the
+ * `fme_experiment_result` `summary` action keeps its response contract. A never-calculated
+ * experiment still carries a summary (zero counts, `calculatedAt: null`); a response without one
+ * is a contract violation, so fail loudly instead of returning the experiment definition.
+ */
+export const fmeExperimentSummaryExtract = (raw: unknown): unknown => {
+  const summary =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>).summary
+      : undefined;
+  if (
+    summary === null ||
+    typeof summary !== "object" ||
+    Array.isArray(summary) ||
+    !Array.isArray((summary as Record<string, unknown>).sampleCounts)
+  ) {
+    throw new Error(
+      "Experiment response did not include a summary with sampleCounts. The Harness FME backend may not return " +
+        "summary on GET /fme/api/v4/experiments/{id} yet.",
+    );
+  }
+  const s = summary as Record<string, unknown>;
+  return { sampleCounts: s.sampleCounts, calculatedAt: s.calculatedAt ?? null };
 };
 
 /**

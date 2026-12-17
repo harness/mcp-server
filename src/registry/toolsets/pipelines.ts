@@ -6,6 +6,9 @@ import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs
 import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import YAML from "yaml";
+import { readStageSelection, selectRuntimeStageInputs, validateSelectedStages } from "../../utils/pipeline-stage-selection.js";
+
+const PIPELINE_RUN_PATH = "/pipeline/api/pipeline/execute/{pipelineIdentifier}";
 
 function coerceTriggerBodyRecord(body: unknown): Record<string, unknown> {
   if (body == null || body === "") {
@@ -679,11 +682,40 @@ export const pipelinesToolset: ToolsetDefinition = {
       executeActions: {
         run: {
           method: "POST",
-          path: "/pipeline/api/pipeline/execute/{pipelineIdentifier}",
+          path: PIPELINE_RUN_PATH,
+          routeResolver: (input) => {
+            const pipelineId = asString(input.pipeline_id);
+            if (!pipelineId) throw new Error('Missing required field "pipeline_id" for pipeline.');
+            const path = PIPELINE_RUN_PATH.replace("{pipelineIdentifier}", () => encodePathSegment(pipelineId));
+            return input.stage_identifiers === undefined
+              ? { path }
+              : { path: `${path}/stages`, headers: { "Content-Type": "application/json" } };
+          },
+          validateInput: readStageSelection,
+          confirmNote: (input) => {
+            const stages = readStageSelection(input);
+            return stages ? `Selected stages: ${stages.join(", ")}.` : undefined;
+          },
+          preflight: async ({ client, input, registry, signal }) => {
+            const stages = readStageSelection(input);
+            if (!stages) return;
+            const pipeline = await registry.dispatch(client, "pipeline", "get", {
+              pipeline_id: input.pipeline_id,
+              org_id: input.org_id,
+              project_id: input.project_id,
+              resource_scope: input.resource_scope,
+              branch: input.pipeline_branch ?? input.branch,
+              store_type: input.store_type,
+              connector_ref: input.connector_ref,
+              repo_name: input.repo_name,
+            }, signal);
+            validateSelectedStages(asString(asRecord(pipeline)?.yamlPipeline), stages, String(input.pipeline_id));
+          },
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
           pathParams: { pipeline_id: "pipelineIdentifier" },
           queryParams: {
             module: "module",
+            module_type: "moduleType",
             input_set_ids: "inputSetIdentifiers",
             branch: "branch",
             // Keep pipeline_branch after branch: later entries overwrite the same query key.
@@ -693,8 +725,19 @@ export const pipelinesToolset: ToolsetDefinition = {
             repo_name: "repoName",
           },
           headers: { "Content-Type": "application/yaml" },
+          skipScopeBodyInjection: true,
           bodyBuilder: (input) => {
             const inputs = input.inputs;
+            const stages = readStageSelection(input);
+            if (stages) {
+              if (Array.isArray(input.input_set_ids) && input.input_set_ids.length > 0) {
+                throw new Error("Could not materialize all input sets for selected-stage execution.");
+              }
+              input.module_type ??= input.module;
+              delete input.module;
+              const yaml = typeof inputs === "string" ? inputs : inputs ? YAML.stringify(inputs) : "";
+              return { stageIdentifiers: stages, runtimeInputYaml: yaml ? selectRuntimeStageInputs(yaml, stages) : "" };
+            }
             // No inline runtime inputs: send empty YAML so Harness applies
             // `inputSetIdentifiers` from the query string. HarnessClient must pass `""`
             // as the fetch body (not omit it) — see serializeRequestBody / hasExplicitBody.
@@ -728,6 +771,11 @@ export const pipelinesToolset: ToolsetDefinition = {
             },
           ],
           actionDescription: "Execute/run a pipeline. RECOMMENDED: first check harness_get(resource_type='runtime_input_template', resource_id='PIPELINE_ID') to see required inputs. For simple variable inputs: pass key-value pairs in inputs (e.g. {branch: 'main'}) — auto-resolved. For CI pipelines with codebase: pass {branch: 'main'}, {tag: 'v1.0'}, {pr_number: '42'}, or {commit_sha: 'abc123'} — auto-expanded to the full build structure. For complex pipelines with template inputs: use input_set_ids to reference a saved input set. List available sets with harness_list(resource_type='input_set', filters={pipeline_id: '...'}). To load the pipeline YAML from a specific git branch (e.g. a feature branch): pass params={pipeline_branch: 'feature/my-fix'} — sent as ?branch= on the API call. pipeline_branch takes precedence over params.branch; inputs.branch independently selects the CI codebase branch.",
+          paramsSchema: {
+            fields: [
+              { name: "stage_identifiers", required: false, description: "Run only these stage identifiers. Pass a non-empty array via params. Supports inputs, input_set_ids, and wait." },
+            ],
+          },
           bodySchema: {
             description: "Runtime inputs for pipeline execution. For simple variables: pass key-value pairs in inputs like {branch: 'main', env: 'prod'}, auto-resolved against the pipeline's runtime input template. CI codebase shorthands (branch, tag, pr_number, commit_sha) are auto-expanded to full build structures. For complex pipelines with template inputs, use input_set_ids to reference saved input sets. You can combine both: input_set_ids for the base config + inputs for simple overrides. Check runtime_input_template first to see what the pipeline expects.",
             fields: [

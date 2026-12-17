@@ -313,7 +313,10 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_experiment_settings: "flag_experiment_settings",
   fme_experiment_alerting: "flag_experiment_alerting",
   fme_experiment_result: "flag_experiment_result",
+  fme_change_request: "flag_change_request",
   fme_event_type: "event_type",
+  fme_impression: "flag_impression",
+  fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
@@ -1354,7 +1357,7 @@ export class Registry {
     }
 
     // Attach deep link if available
-    if (def.deepLinkTemplate && typeof result === "object" && result !== null) {
+    if (def.deepLinkTemplate && !spec.skipDeepLink && typeof result === "object" && result !== null) {
       const resultRecord = result as Record<string, unknown>;
       const baseLinkParams: Record<string, string> = {
         orgIdentifier: (params.orgIdentifier as string) ?? (params.organizationIdentifier as string) ?? "",
