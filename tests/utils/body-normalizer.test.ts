@@ -33,6 +33,21 @@ describe("unwrapBody", () => {
   });
 });
 
+describe("buildBodyNormalized preserveFields", () => {
+  const builder = buildBodyNormalized({ preserveFields: ["customFields", "dueDate"] });
+
+  it("keeps nulls inside and at the top of preserved fields while stripping others", () => {
+    const result = builder({
+      body: { title: null, status: "open", customFields: { a: null, b: "x" }, dueDate: null },
+    }) as Record<string, unknown>;
+    expect(result).toEqual({ status: "open", customFields: { a: null, b: "x" }, dueDate: null });
+  });
+
+  it("does not add preserved fields that were absent", () => {
+    expect(builder({ body: { status: "open" } })).toEqual({ status: "open" });
+  });
+});
+
 describe("buildBodyNormalized", () => {
   const connectorUpdateBuilder = buildBodyNormalized({
     wrapKey: "connector",

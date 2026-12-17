@@ -1,6 +1,6 @@
 import type { ToolsetDefinition, BodySchema } from "../types.js";
 import { buildBodyNormalized } from "../../utils/body-normalizer.js";
-import { alertGetExtract, offsetListExtract, projectAlert } from "../extractors.js";
+import { alertGetExtract, offsetListExtract, passthrough, projectAlert } from "../extractors.js";
 import { MC_SCOPE } from "./scopes.js";
 
 /**
@@ -43,6 +43,13 @@ const alertUpdateSchema: BodySchema = {
     { name: "environments", type: "array", required: false, description: "Environment labels (replaces the full list)", itemType: "string" },
     { name: "monitoringLink", type: "string", required: false, description: "Monitoring link for the alert" },
     { name: "quietMode", type: "boolean", required: false, description: "When true, suppresses user notifications and on-call pages" },
+    {
+      name: "customFields",
+      type: "object",
+      required: false,
+      description:
+        "Per-key merge-patch over the alert type's fields without a typed property, keyed by field id (schema: harness_get(resource_type='alert_type') with the alert's template.shortId). Omitted keys are unchanged; null clears a field, except a required one. A select takes an option id or label, a multi-select an array of them, and a person a Harness user id; other types take the value a read returns.",
+    },
   ],
 };
 
@@ -68,6 +75,11 @@ export const alertsToolset: ToolsetDefinition = {
           resourceType: "activity_timeline",
           relationship: "child",
           description: "Chronological event stream for this alert; list it with filters.activity_id = the alert prettyId",
+        },
+        {
+          resourceType: "alert_type",
+          relationship: "parent",
+          description: "The alert template an alert was created from (the alert's template.shortId); get it for the custom field schema",
         },
       ],
       deepLinkTemplate:
@@ -133,7 +145,8 @@ export const alertsToolset: ToolsetDefinition = {
           path: "/gateway/ir/tp/api/v1/mc/alerts/{alertId}",
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { alert_id: "alertId" },
-          bodyBuilder: buildBodyNormalized(),
+          // A null in customFields clears that field, so keep it.
+          bodyBuilder: buildBodyNormalized({ preserveFields: ["customFields"] }),
           responseExtractor: alertGetExtract,
           description: "Update an alert (merge-patch; only provided fields change)",
           bodySchema: alertUpdateSchema,
@@ -163,6 +176,38 @@ export const alertsToolset: ToolsetDefinition = {
           pathParams: { alert_id: "alertId" },
           responseExtractor: alertGetExtract,
           actionDescription: "Dismiss an alert (transitions status to dismissed).",
+        },
+      },
+    },
+    {
+      resourceType: "alert_type",
+      displayName: "Alert Type",
+      description: "An AI-SRE alert template. An alert's template.shortId names its type. Get a type for its field "
+        + "schema (priority options, custom fields with their types, options, and which are required); fields with "
+        + "custom: true are the ones an alert's customFields holds.",
+      toolset: "alerts",
+      scope: "project",
+      scopeParams: MC_SCOPE,
+      identifierFields: ["alert_type_id"],
+      operations: {
+        list: {
+          method: "GET",
+          path: "/gateway/ir/tp/api/v1/mc/alert-types",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            page: "page",
+            size: "pageSize",
+          },
+          responseExtractor: offsetListExtract,
+          description: "List the project's alert types (templates)",
+        },
+        get: {
+          method: "GET",
+          path: "/gateway/ir/tp/api/v1/mc/alert-types/{shortId}",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { alert_type_id: "shortId" },
+          responseExtractor: passthrough,
+          description: "Get an alert type's field schema by its shortId",
         },
       },
     },
