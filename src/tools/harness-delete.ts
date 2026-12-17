@@ -118,7 +118,10 @@ export function registerDeleteTool(server: McpServer, registry: Registry, client
         const deleteNote = await resolveConfirmNoteAsync(def.operations.delete, input, { client, registry, accountId: registry.getAccountId() });
         // Same layout as create/update/execute: the note is the line under the title. It replaces the
         // generic warning because it already says what the delete does (e.g. archives, not erases).
-        const deleteTitle = `Delete ${args.resource_type} "${resolvedResourceId}"${deleteScopeSuffix(input, config, def.scopeOptional === true)}?`;
+        const scopeSuffix = def.includeDeleteScopeInConfirmation
+          ? deleteScopeSuffix(input, config, def.scopeOptional === true)
+          : "";
+        const deleteTitle = `Delete ${args.resource_type} "${resolvedResourceId}"${scopeSuffix}?`;
         const elicit = await confirmViaElicitation({
           server,
           ctx,

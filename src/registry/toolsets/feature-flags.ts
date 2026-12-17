@@ -1831,6 +1831,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
       toolset: "feature-flags",
       scope: "project",
       scopeOptional: true,
+      includeDeleteScopeInConfirmation: true,
       identifierFields: ["environment_id", "sdk_api_key_name"],
       compactItem: compactFmeSdkApiKey,
       product: "fme",
