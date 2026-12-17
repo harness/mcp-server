@@ -208,6 +208,8 @@ describe("Registry & Skills contract manifest exporter", () => {
       (a: string) => a !== "run",
     );
     delete breakingNext.resources.pipeline_v1.actionContracts.run;
+    breakingNext.resources.pipeline_v1.identifierFields = ["parent_id", "pipeline_id"];
+    breakingNext.resources.pull_request.identifierFields = ["pr_number", "repo_id"];
     breakingNext.resources.pipeline_v1.operationContracts.create.policy.risk = "high_write";
     breakingNext.resources.pipeline_v1.operationContracts.update.policy.risk = "read";
     breakingNext.resources.fme_segment.operationContracts.delete.policy.risk = "read";
@@ -231,6 +233,8 @@ describe("Registry & Skills contract manifest exporter", () => {
         "fme_segment.list: added required list filter 'new_mandatory_filter'",
         "fme_segment.list: removed list filter 'status'",
         "pipeline_v1: removed execute action 'run'",
+        'pipeline_v1: identifierFields changed from ["pipeline_id"] to ["parent_id","pipeline_id"]',
+        'pull_request: identifierFields changed from ["repo_id","pr_number"] to ["pr_number","repo_id"]',
         "pipeline_v1.operation:create: policy.risk escalated from 'low_write' to 'high_write'",
         "pipeline_v1.operation:update: policy.risk downgraded from 'low_write' to 'read' (alters safety/read-only gating)",
         "fme_segment.operation:delete: policy.risk downgraded from 'destructive' to 'read' (alters safety/read-only gating)",
@@ -355,6 +359,48 @@ describe("Registry & Skills contract manifest exporter", () => {
       },
     });
     expect(additiveKeys).toEqual({ valid: true, errors: [], effectiveRisk: "medium_write" });
+
+    const missingLeafIdOnMultiIdGet = evaluateManifestCallContract(manifest, {
+      tool: "harness_get",
+      args: { resource_type: "pull_request", org_id: "o1", project_id: "p1", params: { repo_id: "r1" } },
+    });
+    expect(missingLeafIdOnMultiIdGet.valid).toBe(false);
+    expect(missingLeafIdOnMultiIdGet.errors).toContain(
+      "pull_request.get: missing resource identifier ('resource_id' or 'pr_number')",
+    );
+
+    const hqlBatchValidate = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "hql_query",
+        action: "validate",
+        queries: [{ query_string: 'find view "ci:pipeline_execution_summary_ci" | select {count()}' }],
+      },
+    });
+    expect(hqlBatchValidate).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
+    const hqlBatchRun = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "hql_query",
+        action: "run",
+        queries: [{ query_string: 'find view "ci:pipeline_execution_summary_ci" | select {count()}' }],
+      },
+    });
+    expect(hqlBatchRun).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
+    const hqlBatchEmptyQuery = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "hql_query",
+        action: "validate",
+        queries: [{ query_string: "   " }],
+      },
+    });
+    expect(hqlBatchEmptyQuery.valid).toBe(false);
+    expect(hqlBatchEmptyQuery.errors).toContain(
+      "hql_query: every entry in 'queries' requires a non-empty 'query_string'",
+    );
 
     const destructiveReplace = evaluateManifestCallContract(manifest, {
       tool: "harness_execute",

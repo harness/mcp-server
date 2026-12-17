@@ -310,17 +310,15 @@ export function compareRegistryManifests(baseline, current) {
     if (prevRes.scope !== nextRes.scope) {
       breaking.push(`${rt}: scope changed from '${prevRes.scope}' to '${nextRes.scope}'`);
     }
-    const prevIds = new Set(prevRes.identifierFields ?? []);
-    const nextIds = new Set(nextRes.identifierFields ?? []);
-    for (const idField of prevIds) {
-      if (!nextIds.has(idField)) {
-        breaking.push(`${rt}: removed identifierField '${idField}'`);
-      }
-    }
-    for (const idField of nextIds) {
-      if (!prevIds.has(idField)) {
-        additive.push(`${rt}: added identifierField '${idField}'`);
-      }
+    const prevIdTuple = prevRes.identifierFields ?? [];
+    const nextIdTuple = nextRes.identifierFields ?? [];
+    if (
+      prevIdTuple.length !== nextIdTuple.length ||
+      prevIdTuple.some((idField, idx) => idField !== nextIdTuple[idx])
+    ) {
+      breaking.push(
+        `${rt}: identifierFields changed from ${JSON.stringify(prevIdTuple)} to ${JSON.stringify(nextIdTuple)}`,
+      );
     }
     const prevOps = new Set(prevRes.operations ?? []);
     const nextOps = new Set(nextRes.operations ?? []);
@@ -474,11 +472,20 @@ export function evaluateManifestCallContract(manifest, call) {
       } else if (
         (op === "get" || op === "update" || op === "delete") &&
         (res.identifierFields?.length ?? 0) > 0 &&
-        !flatParams.url &&
-        flatParams.resource_id === undefined &&
-        !res.identifierFields.some((f) => flatParams[f] !== undefined && flatParams[f] !== "")
+        !flatParams.url
       ) {
-        errors.push(`${rt}.${op}: missing resource identifier ('resource_id' or '${res.identifierFields[0]}')`);
+        const idFields = res.identifierFields;
+        const primaryField = idFields[idFields.length - 1];
+        const hasResourceId = flatParams.resource_id !== undefined && flatParams.resource_id !== "";
+        const hasPrimaryField = flatParams[primaryField] !== undefined && flatParams[primaryField] !== "";
+        if (!hasResourceId && !hasPrimaryField) {
+          errors.push(`${rt}.${op}: missing resource identifier ('resource_id' or '${primaryField}')`);
+        }
+        for (const parentField of idFields.slice(0, -1)) {
+          if (flatParams[parentField] === undefined || flatParams[parentField] === "") {
+            errors.push(`${rt}.${op}: missing parent identifier '${parentField}'`);
+          }
+        }
       }
       if (op === "create" && !body && !hasNonEmptyStringBody) {
         errors.push(`${rt}.create: missing required 'body'`);
@@ -499,14 +506,34 @@ export function evaluateManifestCallContract(manifest, call) {
     }
   }
 
+  if (args.queries !== undefined) {
+    if (tool !== "harness_execute" || rt !== "hql_query") {
+      errors.push("queries batch parameter is only supported for harness_execute on resource_type='hql_query'");
+    } else if (!Array.isArray(args.queries) || args.queries.length === 0) {
+      errors.push("hql_query: 'queries' must be a non-empty array");
+    } else if (
+      !args.queries.every(
+        (q) => q && typeof q === "object" && typeof q.query_string === "string" && q.query_string.trim() !== "",
+      )
+    ) {
+      errors.push("hql_query: every entry in 'queries' requires a non-empty 'query_string'");
+    }
+  }
+
+  const hasValidHqlBatch =
+    tool === "harness_execute" &&
+    rt === "hql_query" &&
+    ["validate", "run"].includes(call?.action ?? args.action) &&
+    Array.isArray(args.queries) &&
+    args.queries.length > 0 &&
+    args.queries.every(
+      (q) => q && typeof q === "object" && typeof q.query_string === "string" && q.query_string.trim() !== "",
+    );
+
   const skipBodyFieldChecks =
     (tool === "harness_update" && (hasPatches || hasPreviewToken) && args.body === undefined) ||
     ((tool === "harness_create" || tool === "harness_update") && hasNonEmptyStringBody) ||
-    (tool === "harness_execute" &&
-      rt === "hql_query" &&
-      (call?.action ?? args.action) === "run" &&
-      Array.isArray(args.queries) &&
-      args.queries.length > 0);
+    hasValidHqlBatch;
 
   if (!skipBodyFieldChecks && contract?.bodyFields) {
     for (const bf of contract.bodyFields) {
