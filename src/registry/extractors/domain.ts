@@ -138,7 +138,7 @@ function projectIncidentKeyEvent(e: unknown): unknown {
   return out;
 }
 
-/** An action item (ActionItemInfo): an incident's action item or an ad hoc investigation's next action. */
+/** An action item (ActionItemInfo): an incident's action item or an investigation's next action. */
 function projectActionItem(a: unknown): unknown {
   if (!isRecord(a)) return a;
   const out: Record<string, unknown> = {};
@@ -241,9 +241,9 @@ export function actionItemExtract(raw: unknown): unknown {
   return projectActionItem(raw);
 }
 
-// ── Ad hoc investigations ───────────────────────────────────────────────────
+// ── Investigations ───────────────────────────────────────────────────
 
-const ADHOC_INVESTIGATION_LIST_TEXT_MAX = 400;
+const INVESTIGATION_LIST_TEXT_MAX = 400;
 
 function projectSlackThread(t: unknown): unknown {
   if (!isRecord(t)) return t;
@@ -255,20 +255,20 @@ function projectSlackThread(t: unknown): unknown {
 }
 
 /**
- * An ad hoc investigation (AdhocInvestigationResponse). The list view drops the question, which
+ * An investigation (AdhocInvestigationResponse). The list view drops the question, which
  * `title` already abbreviates, truncates the summary, and keeps findings, the Slack thread,
  * hypotheses and next actions to the detail view.
  */
-export function projectAdhocInvestigation(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
+export function projectInvestigation(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
   const slim: Record<string, unknown> = {};
   for (const key of ["publicId", "projectId", "url", "title", "status", "cosmosSessionId"]) {
     if (typeof raw[key] === "string") slim[key] = raw[key];
   }
   if (verbose && typeof raw.question === "string") slim.question = raw.question;
   if (typeof raw.summary === "string") {
-    slim.summary = verbose || raw.summary.length <= ADHOC_INVESTIGATION_LIST_TEXT_MAX
+    slim.summary = verbose || raw.summary.length <= INVESTIGATION_LIST_TEXT_MAX
       ? raw.summary
-      : `${raw.summary.slice(0, ADHOC_INVESTIGATION_LIST_TEXT_MAX)}… [truncated — use harness_get for the full summary]`;
+      : `${raw.summary.slice(0, INVESTIGATION_LIST_TEXT_MAX)}… [truncated — use harness_get for the full summary]`;
   }
   if (verbose) {
     if (typeof raw.findings === "string") slim.findings = raw.findings;
@@ -285,9 +285,9 @@ export function projectAdhocInvestigation(raw: Record<string, unknown>, verbose:
   return slim;
 }
 
-export function adhocInvestigationGetExtract(raw: unknown): unknown {
+export function investigationGetExtract(raw: unknown): unknown {
   if (!isRecord(raw)) return raw;
-  return projectAdhocInvestigation(raw, true);
+  return projectInvestigation(raw, true);
 }
 
 export function slackThreadReplyExtract(raw: unknown): unknown {

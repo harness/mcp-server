@@ -3,9 +3,9 @@ import { buildBodyNormalized } from "../../utils/body-normalizer.js";
 import {
   actionItemExtract,
   addRootCauseTheoryExtract,
-  adhocInvestigationGetExtract,
+  investigationGetExtract,
   offsetListExtract,
-  projectAdhocInvestigation,
+  projectInvestigation,
   sessionSubscriptionExtract,
   slackThreadReplyExtract,
 } from "../extractors.js";
@@ -213,7 +213,7 @@ function hypothesisStatusAction(
     paramsSchema: hypothesisParamsSchema,
     bodyBuilder: buildBodyNormalized(),
     bodySchema: hypothesisStatusSchema,
-    responseExtractor: adhocInvestigationGetExtract,
+    responseExtractor: investigationGetExtract,
     actionDescription:
       `${effect} Pass theory_id via params and body.expectedOldRcaSha (hypothesesSha from the latest harness_get). `
       + "Fails if the hypotheses changed since that read: call harness_get again and retry with the new hypothesesSha. "
@@ -222,9 +222,9 @@ function hypothesisStatusAction(
 }
 
 const DESCRIPTION =
-  "An AI SRE ad hoc investigation: the record of answering a question, from a Slack thread or started in AI SRE. "
+  "An AI SRE investigation: the record of answering a question, from a Slack thread or started in AI SRE. "
   + "It holds findings, hypotheses, next actions and a summary; status is open or concluded. Gated per account on "
-  + "the ad hoc investigations feature.";
+  + "the investigations feature.";
 
 const DIAGNOSTIC_HINT =
   "Not found: resource_id is the investigation's publicId (e.g. INV_<project>-17), from harness_list or the "
@@ -233,24 +233,24 @@ const DIAGNOSTIC_HINT =
   + "slackThread every create makes a new record, so harness_get the one you made rather than creating again. "
   + "Stale hypothesesSha: harness_get and retry with the new one.";
 
-export const adhocInvestigationsToolset: ToolsetDefinition = {
-  name: "adhoc_investigations",
-  displayName: "AI-SRE Ad Hoc Investigations",
-  description: "Harness AI-SRE ad hoc investigations — start, read, and keep an investigation's record: findings, "
+export const investigationsToolset: ToolsetDefinition = {
+  name: "investigations",
+  displayName: "AI-SRE Investigations",
+  description: "Harness AI-SRE investigations — start, read, and keep an investigation's record: findings, "
     + "hypotheses, next actions, summary, and replies in its Slack thread",
   optIn: true,
   resources: [
     {
-      resourceType: "adhoc_investigation",
-      displayName: "Ad Hoc Investigation",
+      resourceType: "investigation",
+      displayName: "Investigation",
       description: DESCRIPTION,
-      toolset: "adhoc_investigations",
+      toolset: "investigations",
       scope: "project",
       scopeParams: MC_SCOPE,
       identifierFields: ["investigation_id"],
-      searchAliases: ["ad hoc investigation", "adhoc investigation", "slack investigation"],
+      searchAliases: ["slack investigation"],
       diagnosticHint: DIAGNOSTIC_HINT,
-      compactItem: (item) => projectAdhocInvestigation(item, false),
+      compactItem: (item) => projectInvestigation(item, false),
       relatedResources: [
         {
           resourceType: "incident",
@@ -281,7 +281,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
             size: "pageSize",
           },
           responseExtractor: offsetListExtract,
-          description: "List the project's ad hoc investigations, newest first. Items omit findings, hypotheses and "
+          description: "List the project's investigations, newest first. Items omit findings, hypotheses and "
             + "next actions; harness_get one for them",
         },
         get: {
@@ -289,7 +289,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           path: `${BASE}/{investigationId}`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { investigation_id: "investigationId" },
-          responseExtractor: adhocInvestigationGetExtract,
+          responseExtractor: investigationGetExtract,
           description: "Get an investigation by publicId, with its hypotheses, hypothesesSha and next actions",
         },
         create: {
@@ -299,11 +299,11 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           bodyBuilder: buildBodyNormalized(),
           bodySchema: startSchema,
-          responseExtractor: adhocInvestigationGetExtract,
+          responseExtractor: investigationGetExtract,
           description: "Start an investigation of a question. With a slackThread, it returns the "
             + "thread's investigation if it has one (created=false), linking it to cosmosSessionId if given. Without one, every call creates an "
             + "investigation: for cosmosSessionId if given, for the caller to work itself if startCosmosSession is "
-            + "false, or else handed to the project's Cosmos agent, which needs the project's Cosmos ad hoc "
+            + "false, or else handed to the project's Cosmos agent, which needs the project's Cosmos "
             + "investigation integration",
         },
         update: {
@@ -313,7 +313,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           pathParams: { investigation_id: "investigationId" },
           bodyBuilder: buildBodyNormalized(),
           bodySchema: updateSchema,
-          responseExtractor: adhocInvestigationGetExtract,
+          responseExtractor: investigationGetExtract,
           description: "Change an investigation's findings, summary, status or Cosmos session (merge-patch; each text "
             + "replaces the field's whole value). Setting cosmosSessionId is the only way to link a record someone started "
             + "in AI SRE to your session. A summary from the project's Agent Account is recorded as AI-generated",
@@ -361,7 +361,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           paramsSchema: hypothesisParamsSchema,
           bodyBuilder: buildBodyNormalized(),
           bodySchema: removeReasonSchema,
-          responseExtractor: adhocInvestigationGetExtract,
+          responseExtractor: investigationGetExtract,
           actionDescription:
             "Delete a hypothesis that is a duplicate or a mistake. Pass theory_id via params and body.reason. To keep "
             + "it on the record as excluded, use rule_out_hypothesis instead. "
@@ -411,7 +411,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           paramsSchema: nextActionParamsSchema,
           bodyBuilder: buildBodyNormalized(),
           bodySchema: removeReasonSchema,
-          responseExtractor: adhocInvestigationGetExtract,
+          responseExtractor: investigationGetExtract,
           actionDescription:
             "Delete a next action. Pass next_action_id via params and body.reason. When the caller's credential is the "
             + "project's bound Agent Account, only AI-generated ones can be removed. Returns the updated investigation.",
@@ -440,7 +440,7 @@ export const adhocInvestigationsToolset: ToolsetDefinition = {
           actionDescription:
             "Get the webhook subscription that sends changes to an incident your Cosmos session commands back to the "
             + "session: what people change, and key events AI SRE detects. Your own writes aren't sent. Pass cosmos_session_id via params; "
-            + "no resource_id. Returns webhookId and a JSON Logic filter. 404s when the project has no Cosmos ad hoc "
+            + "no resource_id. Returns webhookId and a JSON Logic filter. 404s when the project has no Cosmos "
             + "investigation integration, so the incident's updates won't reach the session.",
         },
       },

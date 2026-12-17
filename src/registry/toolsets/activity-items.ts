@@ -2,7 +2,7 @@ import type { BodySchema } from "../types.js";
 
 /**
  * Body schemas shared by AI-SRE activities that carry the same backend DTOs: incidents
- * (root-cause theories, action items) and ad hoc investigations (hypotheses, next actions).
+ * (root-cause theories, action items) and investigations (hypotheses, next actions).
  */
 
 export const theoryCitationFields: BodySchema["fields"] = [
@@ -32,7 +32,7 @@ export const removeReasonSchema: BodySchema = {
   ],
 };
 
-/** AddActionItemRequest: an incident's action item or an ad hoc investigation's next action. */
+/** AddActionItemRequest: an incident's action item or an investigation's next action. */
 export const addActionItemSchema: BodySchema = {
   description: "Item to add (AddActionItemRequest)",
   fields: [
@@ -43,7 +43,7 @@ export const addActionItemSchema: BodySchema = {
   ],
 };
 
-/** UpdateActionItemRequest: an incident's action item or an ad hoc investigation's next action. */
+/** UpdateActionItemRequest: an incident's action item or an investigation's next action. */
 export const updateActionItemSchema: BodySchema = {
   description: "Parts of the item to change (UpdateActionItemRequest); omitted fields are unchanged",
   fields: [

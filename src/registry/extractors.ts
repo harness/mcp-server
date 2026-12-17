@@ -3259,7 +3259,7 @@ export {
 export {
   actionItemExtract,
   addRootCauseTheoryExtract,
-  adhocInvestigationGetExtract,
+  investigationGetExtract,
   alertGetExtract,
   deployGetExtract,
   extractCostCategoryFilterPanel,
@@ -3272,7 +3272,7 @@ export {
   keyEventExtract,
   observabilityEvalExtract,
   observabilityEvalListExtract,
-  projectAdhocInvestigation,
+  projectInvestigation,
   projectAlert,
   projectIncident,
   queryableTypeSummaryExtract,

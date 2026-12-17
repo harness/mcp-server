@@ -74,7 +74,7 @@ const incidentCreateSchema: BodySchema = {
       type: "string",
       required: false,
       description:
-        "prettyId of the activity in the same project the incident is declared from, such as an ad hoc investigation's publicId (e.g. INV_proj-12). The incident is linked to it.",
+        "prettyId of the activity in the same project the incident is declared from, such as an investigation's publicId (e.g. INV_proj-12). The incident is linked to it.",
     },
   ],
 };

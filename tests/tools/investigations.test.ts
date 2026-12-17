@@ -1,5 +1,5 @@
 /**
- * Tests for the `adhoc_investigation` resource type (adhoc_investigations toolset).
+ * Tests for the `investigation` resource type (investigations toolset).
  *
  * Verifies paths, scope params, filter mapping, body validation, response projection and
  * risk gating for every operation and execute action, with a mocked client.request.
@@ -22,7 +22,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     HARNESS_MAX_RETRIES: 3,
     LOG_LEVEL: "info",
     HARNESS_AUTO_APPROVE_RISK: "none",
-    HARNESS_TOOLSETS: "adhoc_investigations",
+    HARNESS_TOOLSETS: "investigations",
     ...overrides,
   } as Config;
 }
@@ -103,11 +103,11 @@ async function setup() {
 type Call = { method: string; path: string; params: Record<string, unknown>; body: unknown };
 const firstCall = (m: ReturnType<typeof vi.fn>) => m.mock.calls[0]![0] as Call;
 
-describe("adhoc_investigation resource definition", () => {
+describe("investigation resource definition", () => {
   it("is in its own toolset and the sre group", async () => {
     const { TOOLSET_GROUP_ALIASES } = await import("../../src/registry/index.js");
-    expect(TOOLSET_GROUP_ALIASES.sre).toContain("adhoc_investigations");
-    expect(new Registry(makeConfig()).getResource("adhoc_investigation").toolset).toBe("adhoc_investigations");
+    expect(TOOLSET_GROUP_ALIASES.sre).toContain("investigations");
+    expect(new Registry(makeConfig()).getResource("investigation").toolset).toBe("investigations");
   });
 
   it.each([
@@ -123,31 +123,31 @@ describe("adhoc_investigation resource definition", () => {
     ["post_slack_reply", "medium_write"],
     ["get_session_subscription", "read"],
   ])("%s is %s", (action, risk) => {
-    const spec = new Registry(makeConfig()).getResource("adhoc_investigation").executeActions?.[action];
+    const spec = new Registry(makeConfig()).getResource("investigation").executeActions?.[action];
     expect(spec?.operationPolicy.risk).toBe(risk);
   });
 
   it("keeps its diagnostic hint to recovery facts, since it is appended to 404 errors", () => {
-    const hint = new Registry(makeConfig()).getResource("adhoc_investigation").diagnosticHint ?? "";
+    const hint = new Registry(makeConfig()).getResource("investigation").diagnosticHint ?? "";
     expect(hint).toContain("filters.cosmos_session_id");
     expect(hint).toContain("hypothesesSha");
     expect(hint.length).toBeLessThanOrEqual(500);
   });
 
-  it("is opt-in: absent from the default toolsets, loaded with +adhoc_investigations", () => {
+  it("is opt-in: absent from the default toolsets, loaded with +investigations", () => {
     const types = (toolsets: string) =>
       new Registry(makeConfig({ HARNESS_TOOLSETS: toolsets })).getAllResourceTypes();
-    expect(types("")).not.toContain("adhoc_investigation");
-    expect(types("+adhoc_investigations")).toContain("adhoc_investigation");
+    expect(types("")).not.toContain("investigation");
+    expect(types("+investigations")).toContain("investigation");
   });
 
   it("gates create at medium_write, since it can start the project's Cosmos agent", () => {
-    const def = new Registry(makeConfig()).getResource("adhoc_investigation");
+    const def = new Registry(makeConfig()).getResource("investigation");
     expect(def.operations.create?.operationPolicy.risk).toBe("medium_write");
   });
 
   it("links incidents declared from an investigation through sourceActivityId", () => {
-    const def = new Registry(makeConfig()).getResource("adhoc_investigation");
+    const def = new Registry(makeConfig()).getResource("investigation");
     const incident = def.relatedResources?.find((r) => r.resourceType === "incident");
     expect(incident?.description).toContain("sourceActivityId");
   });
@@ -155,17 +155,17 @@ describe("adhoc_investigation resource definition", () => {
   it("does not outrank incident in a search for incident investigations", () => {
     const registry = new Registry(makeConfig());
     const rank = (q: string, type: string) => registry.searchResources(q).findIndex((r) => r.type === type);
-    expect(rank("incident investigation", "adhoc_investigation")).toBe(-1);
-    expect(rank("investigation", "adhoc_investigation")).toBe(0);
+    expect(rank("incident investigation", "investigation")).toBe(-1);
+    expect(rank("investigation", "investigation")).toBe(0);
   });
 });
 
-describe("adhoc_investigation — list", () => {
+describe("investigation — list", () => {
   it("hits the list path with scope params and maps filters", async () => {
     const { server, mockRequest } = await setup();
     mockRequest.mockResolvedValueOnce({ entities: [], totalCount: 0 });
     const result = await server.call("harness_list", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       filters: { status: ["OPEN"], cosmos_session_id: "sess-1", text: "checkout", sort_direction: "asc" },
       page: 2,
       size: 5,
@@ -189,14 +189,14 @@ describe("adhoc_investigation — list", () => {
   it("maps search_term to text", async () => {
     const { server, mockRequest } = await setup();
     mockRequest.mockResolvedValueOnce({ entities: [], totalCount: 0 });
-    await server.call("harness_list", { resource_type: "adhoc_investigation", search_term: "latency" });
+    await server.call("harness_list", { resource_type: "investigation", search_term: "latency" });
     expect(firstCall(mockRequest).params.text).toBe("latency");
   });
 
   it("compacts items: keeps the id, title and counts, drops detail fields and truncates a long summary", async () => {
     const { server, mockRequest } = await setup();
     mockRequest.mockResolvedValueOnce({ entities: [{ ...detail, summary: "q".repeat(500) }], totalCount: 1 });
-    const data = parseResult(await server.call("harness_list", { resource_type: "adhoc_investigation" })) as {
+    const data = parseResult(await server.call("harness_list", { resource_type: "investigation" })) as {
       items: Array<Record<string, unknown>>;
       total: number;
     };
@@ -218,11 +218,11 @@ describe("adhoc_investigation — list", () => {
   });
 });
 
-describe("adhoc_investigation — get", () => {
+describe("investigation — get", () => {
   it("substitutes the publicId and projects the full record", async () => {
     const { server, mockRequest } = await setup();
     const data = parseResult(
-      await server.call("harness_get", { resource_type: "adhoc_investigation", resource_id: "INV_proj-12" }),
+      await server.call("harness_get", { resource_type: "investigation", resource_id: "INV_proj-12" }),
     ) as Record<string, unknown>;
     expect(firstCall(mockRequest).path).toBe(`${BASE}/INV_proj-12`);
     expect(data.question).toBe("Why did checkout latency spike?");
@@ -235,7 +235,7 @@ describe("adhoc_investigation — get", () => {
   });
 });
 
-describe("adhoc_investigation — create (start)", () => {
+describe("investigation — create (start)", () => {
   it("posts the question and Slack thread and passes created through", async () => {
     const { server, mockRequest } = await setup();
     mockRequest.mockResolvedValueOnce({ ...detail, created: false });
@@ -244,7 +244,7 @@ describe("adhoc_investigation — create (start)", () => {
       cosmosSessionId: "sess-1",
       slackThread: { teamId: "T1", channelId: "C1", threadTs: "1.2" },
     };
-    const result = await server.call("harness_create", { resource_type: "adhoc_investigation", body });
+    const result = await server.call("harness_create", { resource_type: "investigation", body });
     expect(result.isError).toBeUndefined();
     const call = firstCall(mockRequest);
     expect(call.method).toBe("POST");
@@ -256,18 +256,18 @@ describe("adhoc_investigation — create (start)", () => {
 
   it("rejects a start without a question before calling the API", async () => {
     const { server, mockRequest } = await setup();
-    const result = await server.call("harness_create", { resource_type: "adhoc_investigation", body: { startCosmosSession: false } });
+    const result = await server.call("harness_create", { resource_type: "investigation", body: { startCosmosSession: false } });
     expect(result.isError).toBe(true);
     expect((parseResult(result) as { error: string }).error).toContain("question");
     expect(mockRequest).not.toHaveBeenCalled();
   });
 });
 
-describe("adhoc_investigation — update", () => {
+describe("investigation — update", () => {
   it("patches the investigation path", async () => {
     const { server, mockRequest } = await setup();
     const body = { summary: "The pool change caused it", status: "concluded" };
-    const result = await server.call("harness_update", { resource_type: "adhoc_investigation", resource_id: "INV_proj-12", body });
+    const result = await server.call("harness_update", { resource_type: "investigation", resource_id: "INV_proj-12", body });
     expect(result.isError).toBeUndefined();
     const call = firstCall(mockRequest);
     expect(call.method).toBe("PATCH");
@@ -276,7 +276,7 @@ describe("adhoc_investigation — update", () => {
   });
 });
 
-describe("adhoc_investigation — execute", () => {
+describe("investigation — execute", () => {
   it.each([
     ["add_hypothesis", {}, "POST", "/hypotheses", { message: "pool", confidence: 70, relatedActivities: [{ type: "LINK", id: "https://x" }] }],
     ["update_hypothesis", { theory_id: "th-1" }, "PATCH", "/hypotheses/th-1", { confidence: 85, reason: "metric lines up" }],
@@ -291,7 +291,7 @@ describe("adhoc_investigation — execute", () => {
   ])("%s sends %s to %s", async (action, params, method, suffix, body) => {
     const { server, mockRequest } = await setup();
     const result = await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action,
       resource_id: "INV_proj-12",
       params,
@@ -310,7 +310,7 @@ describe("adhoc_investigation — execute", () => {
     const { server, mockRequest } = await setup();
     mockRequest.mockResolvedValueOnce({ ...detail, hypothesesSha: "sha-2" });
     const data = parseResult(await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action: "confirm_hypothesis",
       resource_id: "INV_proj-12",
       params: { theory_id: "th-1" },
@@ -328,7 +328,7 @@ describe("adhoc_investigation — execute", () => {
       unverified: [],
     });
     const data = parseResult(await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action: "add_hypothesis",
       resource_id: "INV_proj-12",
       body: { message: "pool" },
@@ -343,7 +343,7 @@ describe("adhoc_investigation — execute", () => {
   it("update_next_action sends an explicit null to unassign and clear the due date", async () => {
     const { server, mockRequest } = await setup();
     await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action: "update_next_action",
       resource_id: "INV_proj-12",
       params: { next_action_id: "na-1" },
@@ -356,7 +356,7 @@ describe("adhoc_investigation — execute", () => {
     const { server, mockRequest } = await setup();
     mockRequest.mockResolvedValueOnce({ ts: "1.3", permalink: "https://slack/r", truncated: true, extra: 1 });
     const data = parseResult(await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action: "post_slack_reply",
       resource_id: "INV_proj-12",
       body: { text: "Found it" },
@@ -372,7 +372,7 @@ describe("adhoc_investigation — execute", () => {
   ])("%s asks for confirmation before calling the API", async (action, params, body) => {
     const { server, mockRequest } = await setup();
     const result = await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action,
       resource_id: "INV_proj-12",
       params,
@@ -393,7 +393,7 @@ describe("adhoc_investigation — execute", () => {
   ])("%s rejects a missing %s before calling the API", async (action, params, body, missing) => {
     const { server, mockRequest } = await setup();
     const result = await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action,
       resource_id: "INV_proj-12",
       params,
@@ -409,7 +409,7 @@ describe("adhoc_investigation — execute", () => {
     const { server, mockRequest } = await setup();
     mockRequest.mockResolvedValueOnce({ webhookId: "wh-1", filter: { "==": [{ var: "session" }, "sess-1"] }, extra: 1 });
     const result = await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action: "get_session_subscription",
       params: { cosmos_session_id: "sess-1" },
     });
@@ -428,7 +428,7 @@ describe("adhoc_investigation — execute", () => {
     const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
     registerExecuteTool(server, new Registry(config), makeClient(mockRequest), config);
     const result = await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action: "get_session_subscription",
       params: { cosmos_session_id: "sess-1" },
     });
@@ -439,7 +439,7 @@ describe("adhoc_investigation — execute", () => {
   it("get_session_subscription requires cosmos_session_id", async () => {
     const { server, mockRequest } = await setup();
     const result = await server.call("harness_execute", {
-      resource_type: "adhoc_investigation",
+      resource_type: "investigation",
       action: "get_session_subscription",
     });
     expect(result.isError).toBe(true);
