@@ -4568,7 +4568,8 @@ describe("harness_search", () => {
     expect(mockRequest).toHaveBeenCalledTimes(data.searched_types);
     const paths = mockRequest.mock.calls.map((call) => (call[0] as { path: string }).path);
     expect(paths).toContain("/ng/api/connectors/listV2");
-    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(false);
+    // pipeline now supports account scope (PIPE_ACCOUNT_ORG_LEVEL_PIPELINES), so it's included.
+    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(true);
   });
 
   it("uses account resource_scope from account-level URLs during search", async () => {
@@ -4616,7 +4617,8 @@ describe("harness_search", () => {
     expect(mockRequest).toHaveBeenCalledTimes(data.searched_types);
     const paths = mockRequest.mock.calls.map((call) => (call[0] as { path: string }).path);
     expect(paths).toContain("/ng/api/connectors/listV2");
-    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(false);
+    // pipeline now supports account scope (PIPE_ACCOUNT_ORG_LEVEL_PIPELINES), so it's included.
+    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(true);
   });
 
   it("gracefully handles search failures for individual types", async () => {

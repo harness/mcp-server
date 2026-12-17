@@ -5,6 +5,7 @@ import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
 import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
+import { pipelineV1BasePathFromScope, pipelineV1ItemPath, SCOPE_BEHAVIOR_DOC } from "../scope-utils.js";
 import YAML from "yaml";
 import { readStageSelection, selectRuntimeStageInputs, validateSelectedStages } from "../../utils/pipeline-stage-selection.js";
 
@@ -541,9 +542,12 @@ export const pipelinesToolset: ToolsetDefinition = {
     {
       resourceType: "pipeline",
       displayName: "Pipeline",
-      description: "CI/CD pipeline definition. Supports list, get, create, update, delete, and execute (run, retry, import).",
+      description: "CI/CD pipeline definition. Supports list, get, create, update, delete, and execute (run, retry, import). " +
+        "Account/org-scoped pipelines (resource_scope='account'|'org') need PIPE_ACCOUNT_ORG_LEVEL_PIPELINES and are V1 YAML only; use pipeline_v1 to create/update them.\n" +
+        SCOPE_BEHAVIOR_DOC,
       toolset: "pipelines",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       identifierFields: ["pipeline_id"],
       codeSpec: {
         format: "yaml",
@@ -865,9 +869,12 @@ export const pipelinesToolset: ToolsetDefinition = {
     {
       resourceType: "pipeline_v1",
       displayName: "Pipeline (V1)",
-      description: "V1 pipeline definition using simplified YAML format. Use ONLY when user explicitly requests v1, says 'agent pipeline', or provides YAML with v1 indicators: kebab-case keys (allow-stage-executions, fixed-inputs-on-rerun), top-level step keys (run, action, template, approval) without nested stage/step wrappers. Supports list, get, create, update, delete, and execute (run).",
+      description: "V1 pipeline definition using simplified YAML format. Use ONLY when user explicitly requests v1, says 'agent pipeline', or provides YAML with v1 indicators: kebab-case keys (allow-stage-executions, fixed-inputs-on-rerun), top-level step keys (run, action, template, approval) without nested stage/step wrappers. Supports list, get, create, update, delete, and execute (run). " +
+        "With PIPE_ACCOUNT_ORG_LEVEL_PIPELINES, also works at account/org scope via resource_scope; run is project-only.",
       toolset: "pipelines",
       scope: "project",
+      scopeOptional: true,
+      supportedScopes: ["account", "org", "project"],
       headerBasedScoping: true,
       identifierFields: ["pipeline_id"],
       codeSpec: {
@@ -895,8 +902,8 @@ export const pipelinesToolset: ToolsetDefinition = {
         list: {
           method: "GET",
           path: "/v1/orgs/{org}/projects/{project}/pipelines",
+          pathBuilder: (input, config) => pipelineV1BasePathFromScope(input, config),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          pathParams: { org_id: "org", project_id: "project" },
           queryParams: {
             search_term: "search_term",
             module: "module",
@@ -904,13 +911,14 @@ export const pipelinesToolset: ToolsetDefinition = {
             size: "limit",
           },
           responseExtractor: v1ListExtract(),
-          description: "List all v1 pipelines in a project",
+          description: "List all v1 pipelines. Defaults to project scope; pass resource_scope='account' or 'org' (with org_id) to list account/org-scoped pipelines.",
         },
         get: {
           method: "GET",
           path: "/v1/orgs/{org}/projects/{project}/pipelines/{pipeline}",
+          pathBuilder: (input, config) => pipelineV1ItemPath(input, config),
+          pathParams: { pipeline_id: "pipeline" },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          pathParams: { org_id: "org", project_id: "project", pipeline_id: "pipeline" },
           queryParams: {
             branch: "branch_name",
             branch_name: "branch_name",
@@ -927,35 +935,37 @@ export const pipelinesToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "/v1/orgs/{org}/projects/{project}/pipelines",
+          pathBuilder: (input, config) => pipelineV1BasePathFromScope(input, config),
           validateInput: ({ body }) => assertPipelineDialectMatch("pipeline_v1", body),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
-          pathParams: { org_id: "org", project_id: "project" },
           bodyBuilder: buildV1PipelineBody,
           responseExtractor: passthrough,
           paramsSchema: PIPELINE_V1_CREATE_PARAMS,
-          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details.",
+          description: "Create a new v1 pipeline. Pass pipeline_yaml (YAML string), identifier, name. Version defaults to '1'. Alternatively pass a raw YAML string as body; identifier is extracted from v1 pipeline.id. For remote/Git-backed pipelines, pass store_type='REMOTE' with repo_name, branch, file_path (and connector_ref for external Git) via params — they become body.git_details. To create at account or org scope (requires PIPE_ACCOUNT_ORG_LEVEL_PIPELINES), pass resource_scope='account' or resource_scope='org' with org_id — only V1 YAML is accepted at those scopes.",
           bodySchema: pipelineV1CreateSchema,
         },
         update: {
           method: "PUT",
           path: "/v1/orgs/{org}/projects/{project}/pipelines/{pipeline}",
+          pathBuilder: (input, config) => pipelineV1ItemPath(input, config),
+          pathParams: { pipeline_id: "pipeline" },
           validateInput: ({ body }) => assertPipelineDialectMatch("pipeline_v1", body),
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
-          pathParams: { org_id: "org", project_id: "project", pipeline_id: "pipeline" },
           preflight: pipelineV1GitUpdatePreflight,
           bodyBuilder: buildV1PipelineBody,
           responseExtractor: passthrough,
           paramsSchema: PIPELINE_V1_UPDATE_PARAMS,
-          description: "Update a v1 pipeline (full replacement). Same body format as create. For remote pipelines, pass store_type='REMOTE' with git location fields and last_object_id/last_commit_id from GET git_details.object_id/commit_id — v1 sends these in body.git_details, not as query params.",
+          description: "Update a v1 pipeline (full replacement). Same body format as create. For remote pipelines, pass store_type='REMOTE' with git location fields and last_object_id/last_commit_id from GET git_details.object_id/commit_id — v1 sends these in body.git_details, not as query params. Pass resource_scope='account' or 'org' to update an account/org-scoped pipeline.",
           bodySchema: pipelineV1UpdateSchema,
         },
         delete: {
           method: "DELETE",
           path: "/v1/orgs/{org}/projects/{project}/pipelines/{pipeline}",
+          pathBuilder: (input, config) => pipelineV1ItemPath(input, config),
+          pathParams: { pipeline_id: "pipeline" },
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
-          pathParams: { org_id: "org", project_id: "project", pipeline_id: "pipeline" },
           responseExtractor: passthrough,
-          description: "Delete a v1 pipeline",
+          description: "Delete a v1 pipeline. Pass resource_scope='account' or 'org' to delete an account/org-scoped pipeline.",
         },
       },
       executeActions: {
@@ -976,7 +986,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           bodyBuilder: buildV1RuntimeInputsBody,
           responseExtractor: dynamicExecutionExtract,
           paramsSchema: PIPELINE_V1_EXECUTE_PARAMS,
-          actionDescription: "Execute a v1 pipeline. First fetch runtime_input_template_v1, then pass named values through the top-level inputs argument. Values are wrapped under an inputs: YAML root and sent as inputs_yaml.",
+          actionDescription: "Execute a v1 pipeline. First fetch runtime_input_template_v1, then pass named values through the top-level inputs argument. Values are wrapped under an inputs: YAML root and sent as inputs_yaml. Project-scoped only for now — account/org-scoped pipeline execution is not yet wired here; run those via the Harness UI until support is added.",
           bodySchema: {
             description: "Do not put v1 runtime inputs under body. Use the top-level harness_execute inputs argument; the MCP server constructs the inputs_yaml API body.",
             fields: [],
@@ -1063,9 +1073,10 @@ export const pipelinesToolset: ToolsetDefinition = {
     {
       resourceType: "execution",
       displayName: "Pipeline Execution",
-      description: "Pipeline execution history and details. Supports list, get, and interrupt.",
+      description: "Pipeline execution history and details. Supports list, get, and interrupt. Pass resource_scope='account' or 'org' for executions of account/org-scoped pipelines.",
       toolset: "pipelines",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       identifierFields: ["execution_id"],
       diagnosticHint: "Use harness_diagnose with execution_id to analyze a failed execution — includes step-level error details, log snippets, delegate info, and chained pipeline traversal.",
       executeHint:
@@ -1152,9 +1163,10 @@ export const pipelinesToolset: ToolsetDefinition = {
       resourceType: "execution_inputs",
       displayName: "Pipeline Execution Inputs",
       description:
-        "Merged input set YAML for a pipeline execution — the inputs that produced a given run. Supports get only. Use to answer 'what inputs triggered this execution?' without leaving the MCP tool chain.",
+        "Merged input set YAML for a pipeline execution — the inputs that produced a given run. Supports get only. Use to answer 'what inputs triggered this execution?' without leaving the MCP tool chain. Pass resource_scope='account' or 'org' for account/org-scoped pipeline executions.",
       toolset: "pipelines",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       identifierFields: ["execution_id"],
       relatedResources: [
         {
@@ -1201,9 +1213,10 @@ export const pipelinesToolset: ToolsetDefinition = {
     {
       resourceType: "trigger",
       displayName: "Pipeline Trigger",
-      description: "Automated pipeline triggers (webhook, cron, etc.)",
+      description: "Automated pipeline triggers (webhook, cron, etc.). Once PIPE_ACCOUNT_ORG_LEVEL_PIPELINES is enabled, triggers are also supported on account/org-scoped (V1) pipelines — pass resource_scope='account' or 'org'.",
       toolset: "pipelines",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       identifierFields: ["pipeline_id", "trigger_id"],
       listFilterFields: [
         { name: "pipeline_id", description: "Pipeline identifier to filter triggers", required: true },
@@ -1293,9 +1306,10 @@ export const pipelinesToolset: ToolsetDefinition = {
     {
       resourceType: "pipeline_summary",
       displayName: "Pipeline Summary",
-      description: "Lightweight pipeline summary — less data than full get_pipeline. Supports get only.",
+      description: "Lightweight pipeline summary — less data than full get_pipeline. Supports get only. Pass resource_scope='account' or 'org' for account/org-scoped pipelines.",
       toolset: "pipelines",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       identifierFields: ["pipeline_id"],
       deepLinkTemplate: "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/pipelines/{pipelineIdentifier}/pipeline-studio",
       operations: {
@@ -1312,9 +1326,10 @@ export const pipelinesToolset: ToolsetDefinition = {
     {
       resourceType: "input_set",
       displayName: "Input Set",
-      description: "Reusable runtime input sets for pipelines. Supports list, get, create, update, and delete.",
+      description: "Reusable runtime input sets for pipelines. Supports list, get, create, update, and delete. Once PIPE_ACCOUNT_ORG_LEVEL_PIPELINES is enabled, input sets are also supported on account/org-scoped (V1) pipelines — pass resource_scope='account' or 'org'.",
       toolset: "pipelines",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       identifierFields: ["pipeline_id", "input_set_id"],
       listFilterFields: [
         { name: "pipeline_id", description: "Pipeline identifier to filter input sets", required: true },
@@ -1433,9 +1448,10 @@ export const pipelinesToolset: ToolsetDefinition = {
     {
       resourceType: "runtime_input_template",
       displayName: "Runtime Input Template",
-      description: "Fetch the runtime input template for a pipeline — shows all `<+input>` placeholders that need values. Use this to discover what runtime inputs a pipeline requires before executing it. variableInputMetadata (when present) covers pipeline-level variables only, not stage/service/env inputs.",
+      description: "Fetch the runtime input template for a pipeline — shows all `<+input>` placeholders that need values. Use this to discover what runtime inputs a pipeline requires before executing it. variableInputMetadata (when present) covers pipeline-level variables only, not stage/service/env inputs. Pass resource_scope='account' or 'org' for account/org-scoped pipelines.",
       toolset: "pipelines",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       identifierFields: ["pipeline_id"],
       relatedResources: [
         {
@@ -1474,9 +1490,10 @@ export const pipelinesToolset: ToolsetDefinition = {
       resourceType: "pipeline_resolved_yaml",
       displayName: "Pipeline Resolved YAML",
       description:
-        "Fetch a pipeline with all template refs resolved — returns resolvedTemplatesPipelineYaml and per-stage deployment metadata (deploymentType, environmentRef). Use with runtime_input_template when authoring release activities that map pipeline runtime inputs. stageMetadataMap includes deployment stages inside parallel blocks and stage groups.",
+        "Fetch a pipeline with all template refs resolved — returns resolvedTemplatesPipelineYaml and per-stage deployment metadata (deploymentType, environmentRef). Use with runtime_input_template when authoring release activities that map pipeline runtime inputs. stageMetadataMap includes deployment stages inside parallel blocks and stage groups. Pass resource_scope='account' or 'org' for account/org-scoped pipelines.",
       toolset: "pipelines",
       scope: "project",
+      supportedScopes: ["account", "org", "project"],
       identifierFields: ["pipeline_id"],
       relatedResources: [
         {
@@ -1510,9 +1527,11 @@ export const pipelinesToolset: ToolsetDefinition = {
     {
       resourceType: "runtime_input_template_v1",
       displayName: "Runtime Input Template (V1)",
-      description: "Fetch the declared runtime inputs for a v1 pipeline. Use this before executing pipeline_v1; returned template_yaml and resolved_yaml show every ${{ inputs.* }} reference that can be supplied.",
+      description: "Fetch the declared runtime inputs for a v1 pipeline. Use this before executing pipeline_v1; returned template_yaml and resolved_yaml show every ${{ inputs.* }} reference that can be supplied. Pass resource_scope='account' or 'org' for an account/org-scoped v1 pipeline.",
       toolset: "pipelines",
       scope: "project",
+      scopeOptional: true,
+      supportedScopes: ["account", "org", "project"],
       headerBasedScoping: true,
       identifierFields: ["pipeline_id"],
       relatedResources: [
@@ -1526,8 +1545,8 @@ export const pipelinesToolset: ToolsetDefinition = {
         get: {
           method: "POST",
           path: "/v1/orgs/{org}/projects/{project}/pipelines/{pipeline}/inputs",
+          pathBuilder: (input, config) => `${pipelineV1ItemPath(input, config)}/inputs`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          pathParams: { org_id: "org", project_id: "project", pipeline_id: "pipeline" },
           queryParams: {
             branch: "branch_name",
             branch_name: "branch_name",
