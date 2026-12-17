@@ -5133,6 +5133,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
+      "fme_change_request.approve", "fme_change_request.create",
       "fme_segment_definition.add_keys",
       "incident.remove_action_item", "incident.remove_key_event", "incident.remove_root_cause_theory",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
@@ -5144,6 +5145,32 @@ describe("approval prompt notes (confirmNote)", () => {
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
+  });
+
+  it("FME change request submit names the operation, flag and environment it will touch", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const prompt = await promptFor(registry, "harness_create", {
+      resource_type: "fme_change_request",
+      org_id: "o1",
+      project_id: "p1",
+      params: { environment_id: "prod-env" },
+      body: { operationType: "DELETE", resourceName: "checkout-flag" },
+    });
+    expect(prompt).toContain("Submits a DELETE change request");
+    expect(prompt).toContain('"checkout-flag"');
+    expect(prompt).toContain("prod-env");
+  });
+
+  it("FME change request approve names the request id, including when it comes from params", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const prompt = await promptFor(registry, "harness_execute", {
+      resource_type: "fme_change_request",
+      action: "approve",
+      org_id: "o1",
+      project_id: "p1",
+      params: { change_request_id: "cr-from-params" },
+    });
+    expect(prompt).toContain('change request "cr-from-params"');
   });
 
   it("operations without a note keep the same prompt, byte for byte", async () => {
