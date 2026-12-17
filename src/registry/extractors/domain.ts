@@ -51,6 +51,8 @@ export function projectAlert(raw: Record<string, unknown>, verbose: boolean): Re
   if (typeof raw.prettyId === "string") slim.prettyId = raw.prettyId;
   if (typeof raw.projectId === "string") slim.projectId = raw.projectId;
   if (typeof raw.title === "string") slim.title = raw.title;
+  // template is { shortId, name }; get alert_type with the shortId for the custom field schema
+  if (raw.template !== undefined) slim.template = raw.template;
   if (typeof raw.description === "string") {
     slim.description =
       verbose || raw.description.length <= ALERT_LIST_DESCRIPTION_MAX
@@ -64,6 +66,10 @@ export function projectAlert(raw: Record<string, unknown>, verbose: boolean): Re
   if (typeof raw.monitoringLink === "string") slim.monitoringLink = raw.monitoringLink;
   if (typeof raw.deduplicationId === "string") slim.deduplicationId = raw.deduplicationId;
   if (typeof raw.quietMode === "boolean") slim.quietMode = raw.quietMode;
+  // Keyed by field id; select values are {id, label}. The type's field schema lives on incident_type/alert_type.
+  if (isRecord(raw.customFields) && (verbose || Object.keys(raw.customFields).length > 0)) {
+    slim.customFields = raw.customFields;
+  }
   if (Array.isArray(raw.commsLinks)) slim.commsLinks = raw.commsLinks;
   for (const key of [
     "createdAtTimestamp",
@@ -176,6 +182,10 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (raw.commander !== undefined) slim.commander = raw.commander;
   if (typeof raw.videoConferenceLink === "string") slim.videoConferenceLink = raw.videoConferenceLink;
   if (typeof raw.cosmosSessionId === "string") slim.cosmosSessionId = raw.cosmosSessionId;
+  // Keyed by field id; select values are {id, label}. The type's field schema lives on incident_type/alert_type.
+  if (isRecord(raw.customFields) && (verbose || Object.keys(raw.customFields).length > 0)) {
+    slim.customFields = raw.customFields;
+  }
   if (Array.isArray(raw.commsLinks)) slim.commsLinks = raw.commsLinks;
   for (const key of [
     "reportedAtTimestamp",

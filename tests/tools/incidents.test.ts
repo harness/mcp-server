@@ -359,6 +359,7 @@ describe("incident — harness_get", () => {
       reportedAtTimestamp: 1781776808000,
       keyEvents: [{ timestamp: 1, details: "looking" }],
       rootCauseTheories: [{ message: "db", status: "CONFIRMED", confidence: 90, aiGenerated: true }],
+      customFields: { tier: { id: "t2", label: "Tier 2" }, customer: "acme" },
       // Backend envelope/internal fields that must NOT cross the tool boundary
       __internalMeta: { trace: "abc" },
       correlationId: "xyz",
@@ -366,6 +367,13 @@ describe("incident — harness_get", () => {
     client = makeClient(mockRequest);
     const { registerGetTool } = await import("../../src/tools/harness-get.js");
     registerGetTool(server, registry, client);
+  });
+
+  it("keeps custom field values keyed by field id", async () => {
+    const data = parseResult(
+      await server.call("harness_get", { resource_type: "incident", resource_id: "INC-42" }),
+    ) as Record<string, unknown>;
+    expect(data.customFields).toEqual({ tier: { id: "t2", label: "Tier 2" }, customer: "acme" });
   });
 
   it("substitutes incident_id into the path", async () => {
@@ -544,6 +552,31 @@ describe("incident — harness_update", () => {
     expect(callArgs.method).toBe("PATCH");
     expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/incidents/INC-42");
     expect(callArgs.body).toMatchObject({ status: "monitoring" });
+  });
+
+  it("sends null custom field values so the merge patch clears them", async () => {
+    await server.call("harness_update", {
+      resource_type: "incident",
+      resource_id: "INC-42",
+      body: { customFields: { severity_reason: null, region: "us-east" } },
+    });
+    const callArgs = mockRequest.mock.calls[0]![0] as { body: Record<string, unknown> };
+    expect(callArgs.body).toEqual({ customFields: { severity_reason: null, region: "us-east" } });
+  });
+
+  it("sends top-level nulls so the merge patch clears or rejects them", async () => {
+    await server.call("harness_update", {
+      resource_type: "incident",
+      resource_id: "INC-42",
+      body: { summary: null, commanderHarnessUserId: null, title: "Renamed", cosmosSessionId: null },
+    });
+    const callArgs = mockRequest.mock.calls[0]![0] as { body: Record<string, unknown> };
+    expect(callArgs.body).toEqual({ summary: null, commanderHarnessUserId: null, title: "Renamed" });
+  });
+
+  it("does not offer slackChannelUrl on create", () => {
+    const fields = registry.getResource("incident").operations.create?.bodySchema?.fields.map((f) => f.name);
+    expect(fields).not.toContain("slackChannelUrl");
   });
 
   it("sends cosmosSessionId so a Cosmos session can take an offered incident", async () => {

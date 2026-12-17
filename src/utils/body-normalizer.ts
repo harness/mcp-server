@@ -12,6 +12,10 @@
 
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 /** Recursively remove null and undefined so they are omitted from JSON. */
 export function stripNulls(obj: unknown): unknown {
   if (obj === null || obj === undefined) return undefined;
@@ -168,8 +172,9 @@ export interface BodyBuilderOptions {
    */
   ensureYamlWrapper?: string;
   /**
-   * Entity fields (inside ``wrapKey`` when set) whose explicit ``null`` is sent rather than
-   * stripped, for merge-patch APIs where ``null`` clears a field (e.g. an assignee or due date).
+   * Entity fields (inside ``wrapKey`` when set) sent with their nulls rather than stripped, for
+   * merge-patch APIs where ``null`` clears a value: a null field (e.g. an assignee or due date), or a
+   * null entry in a map field such as ``customFields``.
    */
   keepNullFields?: readonly string[];
 }
@@ -252,7 +257,7 @@ export function buildBodyNormalized(opts: BodyBuilderOptions = {}): (input: Reco
       const src = getInjectionTarget(body, opts.wrapKey);
       const dst = getInjectionTarget(out, opts.wrapKey);
       for (const field of opts.keepNullFields) {
-        if (src && dst && src[field] === null) dst[field] = null;
+        if (src && dst && Object.hasOwn(src, field)) dst[field] = src[field];
       }
     }
 

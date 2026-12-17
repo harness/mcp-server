@@ -372,6 +372,13 @@ describe("buildBodyNormalized keepNullFields", () => {
     });
   });
 
+  it("keeps nulls inside a listed map field", () => {
+    const mapBuilder = buildBodyNormalized({ keepNullFields: ["customFields"] });
+    expect(mapBuilder({ body: { title: null, customFields: { a: null, b: "x" } } })).toEqual({
+      customFields: { a: null, b: "x" },
+    });
+  });
+
   it("leaves listed fields absent when the body omits them", () => {
     expect(builder({ body: { complete: true } })).toEqual({ complete: true });
   });
