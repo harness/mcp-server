@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { redactSensitiveFields, redactJsonString } from "../../src/utils/redact.js";
+import { redactSensitiveFields, redactJsonString, redactJsonStringForLog } from "../../src/utils/redact.js";
 
 describe("redactSensitiveFields", () => {
   it("redacts top-level sensitive keys", () => {
@@ -25,12 +25,9 @@ describe("redactSensitiveFields", () => {
     expect(config.username).toBe("admin");
   });
 
-  it("redacts bare credential key fields", () => {
-    const input = { entity: { name: "checkout", key: "created-key-value", type: "CLIENT_SIDE" } };
-    const result = redactSensitiveFields(input) as { entity: Record<string, unknown> };
-    expect(result.entity.key).toBe("[REDACTED]");
-    expect(result.entity.name).toBe("checkout");
-    expect(result.entity.type).toBe("CLIENT_SIDE");
+  it("preserves bare key/value pairs in real tool output", () => {
+    const input = { key: "environment", value: "production" };
+    expect(redactSensitiveFields(input)).toEqual(input);
   });
 
   it("redacts credentials key entirely", () => {
@@ -166,12 +163,28 @@ describe("redactJsonString", () => {
     expect(result).toContain("test");
   });
 
-  it("redacts a nested bare key in a create response", () => {
+  it("preserves a nested bare key outside SDK-key debug logs", () => {
     const json = JSON.stringify({ entity: { name: "checkout", key: "created-key-value" } });
-    const result = redactJsonString(json);
-    expect(result).toContain("[REDACTED]");
-    expect(result).not.toContain("created-key-value");
-    expect(result).toContain("checkout");
+    expect(redactJsonString(json)).toBe(json);
+    expect(redactJsonStringForLog(json, "/ng/api/connectors")).toBe(json);
+  });
+
+  it("redacts bare keys only on the SDK-key path or below", () => {
+    const json = JSON.stringify({ entity: { name: "checkout", key: "created-key-value" } });
+    for (const path of ["/fme/api/v4/sdk-api-keys", "/fme/api/v4/sdk-api-keys/checkout"]) {
+      const result = redactJsonStringForLog(json, path);
+      expect(result).toContain('"key":"[REDACTED]"');
+      expect(result).not.toContain("created-key-value");
+      expect(result).toContain("checkout");
+    }
+    expect(redactJsonStringForLog(json, "/fme/api/v4/sdk-api-keys-extra")).toBe(json);
+  });
+
+  it("does not scrub key substrings in non-SDK or SDK log text", () => {
+    const raw = "foreign_key: [redacted]], monkey=banana, key=created-key-value";
+    expect(redactJsonStringForLog(raw, "/ng/api/connectors")).toBe(raw);
+    expect(redactJsonStringForLog(raw, "/fme/api/v4/sdk-api-keys"))
+      .toBe("foreign_key: [redacted]], monkey=banana, key: [REDACTED]");
   });
 
   it("truncates long output", () => {

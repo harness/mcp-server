@@ -5,6 +5,7 @@ import { RateLimiter } from "../../src/utils/rate-limiter.js";
 import { HarnessApiError } from "../../src/utils/errors.js";
 import type { Config } from "../../src/config.js";
 import { getVersion } from "../../src/utils/cli.js";
+import { setLogLevel } from "../../src/utils/logger.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -34,6 +35,7 @@ describe("HarnessClient", () => {
   });
 
   afterEach(() => {
+    setLogLevel("info");
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -117,6 +119,30 @@ describe("HarnessClient", () => {
         "beta:pat.beta.token.secret",
       ]));
       expect(client.account).toBe("test-account");
+    });
+  });
+
+  describe("response debug logging", () => {
+    it("redacts nested SDK-key credentials without changing the returned create response", async () => {
+      setLogLevel("debug");
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      const response = { entity: { name: "checkout", key: "created-key-value", foreign_key: "env-1" } };
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify(response), { status: 200 }));
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+
+      const result = await client.request<typeof response>({
+        path: "/fme/api/v4/sdk-api-keys",
+        method: "POST",
+        body: { name: "checkout", type: "CLIENT_SIDE" },
+      });
+
+      expect(result).toEqual(response);
+      const entries = stderr.mock.calls.map(([line]) => JSON.parse(String(line)) as { msg?: string; body?: string });
+      const responseLog = entries.find((entry) => entry.msg === "Response body");
+      expect(responseLog).toBeDefined();
+      expect(JSON.parse(responseLog!.body!)).toEqual({
+        entity: { name: "checkout", key: "[REDACTED]", foreign_key: "env-1" },
+      });
     });
   });
 
