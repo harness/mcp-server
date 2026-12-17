@@ -40,7 +40,7 @@ export function redactSensitiveFields(obj: unknown, depth = 0): unknown {
 
 /**
  * Inline pattern for key-value pairs in non-JSON text that might contain secrets.
- * Matches patterns like: "token": "[redacted]]", token=[redacted]], authorization: Bearer [redacted], etc.
+ * Matches patterns like: "token": "...", token=..., authorization: Bearer abc.def, etc.
  * Value capture handles quoted strings (double or single) and unquoted values up to the next delimiter.
  */
 const INLINE_SECRET_PATTERN = new RegExp(

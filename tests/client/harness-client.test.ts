@@ -1052,7 +1052,7 @@ describe("HarnessClient", () => {
           method: "POST",
           body: { name: "checkout", type: "SERVER_SIDE" },
         })).rejects.toMatchObject({
-          message: `SDK-key backend detail for ${status}`,
+          message: `HTTP ${status} sdkApiKeyError: SDK-key backend detail for ${status}`,
           statusCode: status,
         });
       }

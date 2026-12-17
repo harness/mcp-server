@@ -113,14 +113,18 @@ describe("fmeSdkApiKeyErrorParser", () => {
     }
   });
 
-  it("uses detail, then title, with the FME message cap", () => {
-    expect(fmeSdkApiKeyErrorParser.parse({ detail: "read-only", title: "Payment Required" }, context))
-      .toEqual({ message: "read-only" });
+  it("uses detail, then title, with status, errorType, and the FME message cap", () => {
+    expect(fmeSdkApiKeyErrorParser.parse({ detail: "read-only", title: "Payment Required", errorType: "paymentRequired" }, context))
+      .toEqual({ message: "HTTP 402 paymentRequired: read-only" });
     expect(fmeSdkApiKeyErrorParser.parse({ detail: " ", title: "Payment Required" }, context))
-      .toEqual({ message: "Payment Required" });
+      .toEqual({ message: "HTTP 402: Payment Required" });
+    expect(fmeSdkApiKeyErrorParser.parse(
+      { detail: "Resource already exists", errorType: "resourceAlreadyExists" },
+      { ...context, status: 409 },
+    )).toEqual({ message: "HTTP 409 resourceAlreadyExists: Resource already exists" });
     expect(fmeSdkApiKeyErrorParser.parse({}, context)).toBeUndefined();
     const message = fmeSdkApiKeyErrorParser.parse({ detail: "x".repeat(1000) }, context)?.message ?? "";
-    expect(message).toHaveLength(MAX_FME_MESSAGE_CHARS + 1);
+    expect(message).toHaveLength("HTTP 402: ".length + MAX_FME_MESSAGE_CHARS + 1);
     expect(message.endsWith("…")).toBe(true);
   });
 });

@@ -181,10 +181,10 @@ describe("redactJsonString", () => {
   });
 
   it("does not scrub key substrings in non-SDK or SDK log text", () => {
-    const raw = "foreign_key: [redacted]], monkey=banana, key=created-key-value";
+    const raw = "foreign_key: x, monkey=banana, key=created-key-value";
     expect(redactJsonStringForLog(raw, "/ng/api/connectors")).toBe(raw);
     expect(redactJsonStringForLog(raw, "/fme/api/v4/sdk-api-keys"))
-      .toBe("foreign_key: [redacted]], monkey=banana, key: [REDACTED]");
+      .toBe("foreign_key: x, monkey=banana, key: [REDACTED]");
   });
 
   it("truncates long output", () => {

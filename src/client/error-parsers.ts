@@ -91,9 +91,12 @@ export const fmeSdkApiKeyErrorParser: ErrorParser = {
   match: ({ path, status }) =>
     FME_SDK_API_KEY_ERROR_STATUSES.has(status) &&
     (path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`)),
-  parse(body) {
+  parse(body, ctx) {
     const message = fmeProblemMessage(body);
-    return message ? { message } : undefined;
+    if (!message) return undefined;
+    // Keep the status and errorType: SDK-key detail text can be generic (e.g. 409 "Resource already exists").
+    const errorType = nonEmptyString(body.errorType);
+    return { message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}: ${message}` };
   },
 };
 
