@@ -136,7 +136,7 @@ describe("fme_sdk_api_key", () => {
     await expect(registry.dispatch(makeClient(), "fme_sdk_api_key", "create", {
       ...nativeScope,
       body: { name: "checkout", type: "SERVER_SIDE" },
-    })).rejects.toThrow(/environment_id/);
+    })).rejects.toThrow(/environment_id.*Pass them via params/s);
   });
 
   it("delete uses the exact encoded name, environment, and governance body", async () => {
@@ -162,7 +162,7 @@ describe("fme_sdk_api_key", () => {
     await expect(registry.dispatch(makeClient(), "fme_sdk_api_key", "delete", {
       ...nativeScope,
       sdk_api_key_name: "checkout",
-    })).rejects.toThrow(/environment_id/);
+    })).rejects.toThrow(/environment_id.*Pass them via params/s);
     await expect(registry.dispatch(makeClient(), "fme_sdk_api_key", "delete", {
       ...nativeScope,
       environment_id: environmentId,
@@ -183,6 +183,12 @@ describe("fme_sdk_api_key", () => {
     expect(resource.operations.create?.operationPolicy).toEqual({ risk: "low_write", retryPolicy: "do_not_retry" });
     expect(resource.operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
     expect(resource.listFilterFields?.find((field) => field.name === "limit")?.description).toContain("default 20");
+    expect(resource.operations.create?.paramsSchema?.fields).toEqual([
+      expect.objectContaining({ name: "environment_id", required: true, description: expect.stringContaining("params") }),
+    ]);
+    expect(resource.operations.delete?.paramsSchema).toEqual(resource.operations.create?.paramsSchema);
+    expect(resource.operations.create?.bodySchema?.description).toContain("params");
+    expect(resource.operations.delete?.bodySchema?.description).toContain("params");
     expect(resource.operations.create?.bodySchema?.fields.find((field) => field.name === "title")?.description).toContain("120");
     expect(resource.operations.create?.bodySchema?.fields.find((field) => field.name === "comment")?.description).toContain("480");
     expect(resource.operations.delete?.bodySchema?.fields.find((field) => field.name === "title")?.description).toContain("120");
@@ -232,7 +238,7 @@ function resultText(result: ToolResult): string {
 }
 
 describe("fme_sdk_api_key consolidated tools", () => {
-  it("harness_create preserves top-level environment_id through public schema parsing", async () => {
+  it("harness_create preserves params.environment_id through public schema parsing", async () => {
     const server = makeMcpServer();
     const mockRequest = vi.fn().mockResolvedValue({
       entity: { name: "checkout", type: "CLIENT_SIDE", environmentId, key: "created-key-value" },
@@ -243,7 +249,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
     await server.callParsed("harness_create", {
       resource_type: "fme_sdk_api_key",
       ...nativeScope,
-      environment_id: environmentId,
+      params: { environment_id: environmentId },
       body: { name: "checkout", type: "CLIENT_SIDE" },
     });
 
@@ -258,7 +264,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
     const result = await server.call("harness_create", {
       resource_type: "fme_sdk_api_key",
       ...nativeScope,
-      environment_id: environmentId,
+      params: { environment_id: environmentId },
       body: { name: "checkout" },
     });
 
@@ -267,7 +273,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
-  it("harness_delete preserves top-level environment_id through public schema parsing", async () => {
+  it("harness_delete preserves params.environment_id through public schema parsing", async () => {
     const server = makeMcpServer();
     const mockRequest = vi.fn().mockResolvedValue({ governance: { status: "NONE", details: [] } });
     registerDeleteTool(server, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
@@ -276,7 +282,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
       resource_type: "fme_sdk_api_key",
       resource_id: "checkout",
       ...nativeScope,
-      environment_id: environmentId,
+      params: { environment_id: environmentId },
       confirm: true,
     });
 
@@ -293,7 +299,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
       resource_type: "fme_sdk_api_key",
       resource_id: "checkout",
       ...nativeScope,
-      environment_id: environmentId,
+      params: { environment_id: environmentId },
     });
 
     expect(result.isError).toBeUndefined();
@@ -309,7 +315,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
       resource_type: "fme_sdk_api_key",
       resource_id: "checkout",
       ...nativeScope,
-      environment_id: environmentId,
+      params: { environment_id: environmentId },
     });
 
     const message = (result as unknown as { inputRequests?: { confirm?: { params?: { message?: string } } } })
@@ -361,7 +367,7 @@ describe("fme_sdk_api_key consolidated tools", () => {
       resource_type: "fme_sdk_api_key",
       resource_id: "checkout",
       ...nativeScope,
-      environment_id: environmentId,
+      params: { environment_id: environmentId },
     });
 
     expect(result.isError).toBe(true);

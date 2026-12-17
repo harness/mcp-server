@@ -47,7 +47,6 @@ export function registerDeleteTool(server: McpServer, registry: Registry, client
               resource_scope: resourceScopeField(registry.compactSchemas),
               org_id: orgIdField(registry.orgId, registry.compactSchemas),
               project_id: projectIdField(registry.projectId, registry.compactSchemas),
-              environment_id: z.string().optional().describe(registry.compactSchemas ? "Env ID." : "Environment identifier required by environment-scoped resources such as FME SDK API keys."),
               confirm: z.boolean().optional().describe(fieldCopy("confirm.delete", registry.schemaProfile)),
               params: z.record(z.string(), z.unknown()).optional().describe("Additional identifiers for nested resources (e.g. pipeline_id for triggers/input sets, environment_id for infrastructure)."),
             }),

@@ -1,5 +1,5 @@
 import { encodePathSegment } from "../../utils/path.js";
-import type { ToolsetDefinition, BodySchema, PathBuilderConfig } from "../types.js";
+import type { ToolsetDefinition, BodySchema, ParamsSchema, PathBuilderConfig } from "../types.js";
 import { passthrough, fmeListExtract, fmeGetExtract, fmeV4PaginatedListExtract, fmeV4EntityExtract, fmeExperimentResultExtract, fmeExperimentSummaryExtract, fmeRawDataListExtract, fmeActionExtract } from "../extractors.js";
 import { isFmeHarnessNativeSelected, logFmeDeprecation, requireFmeIdentifier, requireHarnessNativeSegmentScope, resolveFmeDualMode } from "../scope-utils.js";
 
@@ -518,8 +518,12 @@ const fmeTrafficTypeCreateSchema: BodySchema = {
   ],
 };
 
+const fmeSdkApiKeyWriteParamsSchema: ParamsSchema = {
+  fields: [{ name: "environment_id", required: true, description: "Environment for the SDK API key. Pass environment_id in params." }],
+};
+
 const fmeSdkApiKeyCreateSchema: BodySchema = {
-  description: "Create a server-side or client-side SDK API key in one environment. environment_id is required outside the body. The generated key is returned only by this create operation.",
+  description: "Create a server-side or client-side SDK API key in one environment. Pass environment_id in params, not in the body. The generated key is returned only by this create operation.",
   fields: [
     { name: "name", type: "string", required: true, description: "Non-blank key name. Path-unsafe names are rejected." },
     { name: "type", type: "string", required: true, description: "Required. SERVER_SIDE or CLIENT_SIDE." },
@@ -529,7 +533,7 @@ const fmeSdkApiKeyCreateSchema: BodySchema = {
 };
 
 const fmeSdkApiKeyDeleteSchema: BodySchema = {
-  description: "Optional title and comment for the delete. environment_id is required outside the body.",
+  description: "Optional title and comment for the delete. Pass environment_id in params, not in the body.",
   fields: [
     { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters)" },
     { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters)" },
@@ -1823,7 +1827,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_sdk_api_key",
       displayName: "FME SDK API Key",
       description:
-        "Server-side or client-side SDK credential in one environment. Supports list, create, and delete through Harness-native org_id+project_id only. List and delete never expose the credential; create returns it once. Create and delete require environment_id.",
+        "Server-side or client-side SDK credential in one environment. Supports list, create, and delete through Harness-native org_id+project_id only. List and delete never expose the credential; create returns it once. Create and delete require params.environment_id.",
       toolset: "feature-flags",
       scope: "project",
       scopeOptional: true,
@@ -1831,7 +1835,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
       compactItem: compactFmeSdkApiKey,
       product: "fme",
       listFilterFields: [
-        { name: "environment_id", description: "Filter to one environment. Required for create and delete." },
+        { name: "environment_id", description: "Filter to one environment. Pass in params; required for create and delete." },
         { name: "type", description: "Optional key-type filter: SERVER_SIDE | CLIENT_SIDE. Omit to return both.", enum: ["SERVER_SIDE", "CLIENT_SIDE"] },
         { name: "offset", description: "Pagination offset (default 0). If omitted, harness_list page maps to page × limit.", type: "number" },
         { name: "limit", description: "Page size (default 20, max 100)", type: "number" },
@@ -1852,6 +1856,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "create", { collection: true }),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          paramsSchema: fmeSdkApiKeyWriteParamsSchema,
           queryParams: { environment_id: "environment_id" },
           skipScopeBodyInjection: true,
           bodyBuilder: (input) => {
@@ -1865,13 +1870,14 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: fmeV4EntityExtract,
           bodySchema: fmeSdkApiKeyCreateSchema,
-          description: "Create an SDK API key in environment_id. Body requires name and type (SERVER_SIDE or CLIENT_SIDE). Optional title is limited to 120 characters and comment to 480. Returns the generated credential only once. Returns 402 when the account is in read-only mode.",
+          description: "Create an SDK API key with environment_id in params. Body requires name and type (SERVER_SIDE or CLIENT_SIDE). Optional title is limited to 120 characters and comment to 480. Returns the generated credential only once. Returns 402 when the account is in read-only mode.",
         },
         delete: {
           method: "DELETE",
           path: "",
           routeResolver: (input) => resolveNativeOnlySdkApiKeyRoute(input, "delete"),
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          paramsSchema: fmeSdkApiKeyWriteParamsSchema,
           queryParams: { environment_id: "environment_id" },
           skipScopeBodyInjection: true,
           bodyBuilder: (input) => {
@@ -1883,7 +1889,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: passthrough,
           bodySchema: fmeSdkApiKeyDeleteSchema,
-          description: "Delete an SDK API key by sdk_api_key_name in environment_id. Ambiguous duplicate names in that environment return 400 without mutation.",
+          description: "Delete an SDK API key by sdk_api_key_name with environment_id in params. Ambiguous duplicate names in that environment return 400 without mutation.",
         },
       },
     },

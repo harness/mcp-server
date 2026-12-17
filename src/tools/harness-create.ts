@@ -33,7 +33,6 @@ export function registerCreateTool(server: McpServer, registry: Registry, client
               resource_scope: resourceScopeField(registry.compactSchemas),
               org_id: orgIdField(registry.orgId, registry.compactSchemas),
               project_id: projectIdField(registry.projectId, registry.compactSchemas),
-              environment_id: z.string().optional().describe(registry.compactSchemas ? "Env ID." : "Environment identifier required by environment-scoped resources such as FME SDK API keys."),
               confirm: z.boolean().optional().describe(fieldCopy("confirm.create", registry.schemaProfile)),
               params: z.record(z.string(), z.unknown()).optional().describe(fieldCopy("create.params", registry.schemaProfile)),
             }),
