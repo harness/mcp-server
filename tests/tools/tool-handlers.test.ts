@@ -5136,6 +5136,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "fme_change_request.approve", "fme_change_request.create",
       "fme_segment_definition.add_keys",
       "incident.remove_action_item", "incident.remove_key_event", "incident.remove_root_cause_theory",
+      "investigation.remove_hypothesis", "investigation.remove_next_action",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
       "package.rebuild_index",
       "package_metadata.create", "package_metadata.delete", "package_metadata.replace",

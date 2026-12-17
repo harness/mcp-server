@@ -1,4 +1,4 @@
-import type { ToolsetDefinition, BodySchema, EndpointSpec, ParamsSchema, PreflightContext } from "../types.js";
+import type { ToolsetDefinition, BodySchema, EndpointSpec, ParamsSchema } from "../types.js";
 import { buildBodyNormalized } from "../../utils/body-normalizer.js";
 import {
   actionItemExtract,
@@ -12,7 +12,16 @@ import {
   transcriptListExtract,
 } from "../extractors.js";
 import { MC_SCOPE } from "./scopes.js";
-import { isRecord } from "../../utils/type-guards.js";
+import {
+  ACTION_ITEM_NULLABLE_FIELDS,
+  addActionItemSchema,
+  type EntryOwner,
+  removeEntryConfirm,
+  removeReasonSchema,
+  requiredPathIds,
+  theoryCitationFields,
+  updateActionItemSchema,
+} from "./activity-items.js";
 
 /**
  * Compact an incident list item. The list response carries the same multi-KB
@@ -75,7 +84,7 @@ const incidentCreateSchema: BodySchema = {
       type: "string",
       required: false,
       description:
-        "prettyId (e.g. INV_proj-12) of the activity in the same project the incident is declared from, such as an ad hoc investigation. The incident is linked to it.",
+        "prettyId of the activity in the same project the incident is declared from, such as an investigation's publicId (e.g. INV_proj-12). The incident is linked to it.",
     },
   ],
 };
@@ -106,25 +115,6 @@ const incidentUpdateSchema: BodySchema = {
     },
   ],
 };
-
-const theoryCitationFields: BodySchema["fields"] = [
-  {
-    name: "type",
-    type: "string",
-    required: true,
-    description: "DEPLOY, PR, INCIDENT, ALERT, CHANGE, BUILD, FF, FLAG_CHANGE, TICKET or LINK. For an item "
-      + "cited by web URL the type is a hint: the URL decides how it's stored",
-  },
-  {
-    name: "id",
-    type: "string",
-    required: true,
-    description: "The item's public ID (e.g. DEPL-12). For a PR, its web URL or "
-      + "<repository identifier>#<PR number> for a repository in the incident's project's Harness Code "
-      + "(e.g. checkout-service#42). Anything else, such as a pipeline execution, build, feature flag, "
-      + "ticket or status page, by its web URL",
-  },
-];
 
 const addRootCauseTheorySchema: BodySchema = {
   description: "Root-cause theory to add (AddRootCauseTheoryRequest)",
@@ -234,9 +224,7 @@ const rootCauseTheoryStatusSchema: BodySchema = {
 };
 
 const DETECTORS_NOTE =
-  "AI SRE's detectors already record key events and action items from the incident's conversation (Slack, "
-  + "meeting transcripts), so add what they missed and fix what they got wrong rather than re-recording "
-  + "what was said.";
+  "AI SRE's detectors also record these from the incident's conversation (Slack, meeting transcripts).";
 
 const keyEventTimestampDescription = "Epoch-millis time it happened";
 
@@ -257,13 +245,6 @@ const updateKeyEventSchema: BodySchema = {
   ],
 };
 
-const removeKeyEventSchema: BodySchema = {
-  description: "Why the key event is being removed (RemoveKeyEventRequest)",
-  fields: [
-    { name: "reason", type: "string", required: true, description: "Why the key event is wrong" },
-  ],
-};
-
 const keyEventParamsSchema: ParamsSchema = {
   fields: [
     { name: "key_event_id", required: true, description: "Key event id (keyEvents[].id from harness_get on the incident)" },
@@ -274,89 +255,13 @@ const KEY_EVENT_EDIT_RULES =
   "When the caller's credential is the project's bound Agent Account, only AI-generated key events "
   + "(aiGenerated) can be changed, not ones a person wrote.";
 
-const addActionItemSchema: BodySchema = {
-  description: "Action item to add (AddActionItemRequest)",
-  fields: [
-    { name: "value", type: "string", required: true, description: "What needs to be done" },
-    { name: "details", type: "string", required: false, description: "More detail on the action item" },
-    { name: "assigneeHarnessUserId", type: "string", required: false, description: "Harness user ID of the person to assign the action item to" },
-    { name: "dueDate", type: "number", required: false, description: "Epoch-millis time the action item is due" },
-  ],
-};
-
-const updateActionItemSchema: BodySchema = {
-  description:
-    "Parts of the action item to change (UpdateActionItemRequest). Omitted fields are unchanged; give at least one",
-  fields: [
-    { name: "value", type: "string", required: false, description: "What needs to be done" },
-    { name: "details", type: "string", required: false, description: "More detail; an empty string clears it" },
-    { name: "complete", type: "boolean", required: false, description: "Whether the action item is done" },
-    { name: "assigneeHarnessUserId", type: "string", required: false, description: "Harness user ID of the person to assign the action item to; null unassigns it" },
-    { name: "dueDate", type: "number", required: false, description: "Epoch-millis time the action item is due; null clears it" },
-  ],
-};
-
-const CLEARABLE_ACTION_ITEM_FIELDS = ["assigneeHarnessUserId", "dueDate"] as const;
-
-/** The normalized body, keeping an explicit null on the fields where null clears the value. */
-function buildUpdateActionItemBody(input: Record<string, unknown>): unknown {
-  const body = buildIncidentBody(input);
-  if (!isRecord(input.body) || !isRecord(body)) return body;
-  const raw = input.body;
-  const cleared = CLEARABLE_ACTION_ITEM_FIELDS.filter((field) => raw[field] === null);
-  return cleared.length === 0 ? body : { ...body, ...Object.fromEntries(cleared.map((field) => [field, null])) };
-}
-
-const removeActionItemSchema: BodySchema = {
-  description: "Why the action item is being removed (RemoveActionItemRequest)",
-  fields: [
-    { name: "reason", type: "string", required: true, description: "Why the action item is wrong" },
-  ],
-};
-
 const actionItemParamsSchema: ParamsSchema = {
   fields: [
     { name: "action_item_id", required: true, description: "Action item id (actionItems[].id from harness_get on the incident)" },
   ],
 };
 
-const CONFIRM_ENTRY_TEXT = "__confirmEntryText";
-const CONFIRM_ENTRY_TEXT_MAX = 200;
-
-/**
- * Approval prompt for deleting one entry (key event, action item or root-cause theory) from an incident.
- * Looks the entry up on the incident so the prompt says which one is going, and quotes the reason.
- */
-function removeEntryConfirm(
-  noun: string,
-  listField: "keyEvents" | "actionItems" | "rootCauseTheories",
-  idParam: string,
-  textField: "details" | "value" | "message",
-): Pick<EndpointSpec, "confirmPrefetch" | "confirmNote"> {
-  return {
-    confirmPrefetch: async (ctx: PreflightContext) => {
-      const { input } = ctx;
-      const entryId = input[idParam];
-      if (typeof input.incident_id !== "string" || typeof entryId !== "string") return;
-      const get: Record<string, unknown> = { incident_id: input.incident_id };
-      for (const key of ["org_id", "project_id"]) if (input[key] !== undefined) get[key] = input[key];
-      const incident = await ctx.registry.dispatch(ctx.client, "incident", "get", get, ctx.signal);
-      const entries: unknown[] = isRecord(incident) && Array.isArray(incident[listField]) ? incident[listField] : [];
-      const entry = entries.find((e) => isRecord(e) && e.id === entryId);
-      const text = isRecord(entry) ? entry[textField] : undefined;
-      if (typeof text === "string" && text.trim()) input[CONFIRM_ENTRY_TEXT] = text.trim();
-    },
-    confirmNote: (input) => {
-      const text = input[CONFIRM_ENTRY_TEXT];
-      const what = typeof text === "string"
-        ? `${noun} "${text.length > CONFIRM_ENTRY_TEXT_MAX ? `${text.slice(0, CONFIRM_ENTRY_TEXT_MAX)}…` : text}"`
-        : `${noun} ${String(input[idParam])}`;
-      const reason = isRecord(input.body) ? input.body.reason : undefined;
-      const because = typeof reason === "string" && reason.trim() ? ` Reason: ${reason.trim()}` : "";
-      return `Removes ${what} from incident ${String(input.incident_id)}.${because}`;
-    },
-  };
-}
+const INCIDENT_ENTRY_OWNER: EntryOwner = { resourceType: "incident", idParam: "incident_id" };
 
 function rootCauseTheoryStatusAction(
   pathSuffix: "confirm" | "rule-out" | "undo",
@@ -368,6 +273,7 @@ function rootCauseTheoryStatusAction(
     operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
     pathParams: { incident_id: "incidentId", theory_id: "theoryId" },
     paramsSchema: rootCauseTheoryParamsSchema,
+    ...requiredPathIds(rootCauseTheoryParamsSchema),
     bodyBuilder: buildIncidentBody,
     bodySchema: rootCauseTheoryStatusSchema,
     responseExtractor: incidentGetExtract,
@@ -526,6 +432,7 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", theory_id: "theoryId" },
           paramsSchema: rootCauseTheoryParamsSchema,
+          ...requiredPathIds(rootCauseTheoryParamsSchema),
           bodyBuilder: buildIncidentBody,
           bodySchema: updateRootCauseTheorySchema,
           responseExtractor: addRootCauseTheoryExtract,
@@ -545,9 +452,10 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", theory_id: "theoryId" },
           paramsSchema: rootCauseTheoryParamsSchema,
+          ...requiredPathIds(rootCauseTheoryParamsSchema),
           bodyBuilder: buildIncidentBody,
           bodySchema: removeRootCauseTheorySchema,
-          ...removeEntryConfirm("root-cause theory", "rootCauseTheories", "theory_id", "message"),
+          ...removeEntryConfirm(INCIDENT_ENTRY_OWNER, "root-cause theory", "rootCauseTheories", "theory_id", "message"),
           responseExtractor: incidentGetExtract,
           actionDescription:
             "Delete a root-cause theory that is wrong or superseded. Pass theory_id via params and body.reason. "
@@ -574,6 +482,7 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", key_event_id: "keyEventId" },
           paramsSchema: keyEventParamsSchema,
+          ...requiredPathIds(keyEventParamsSchema),
           bodyBuilder: buildIncidentBody,
           bodySchema: updateKeyEventSchema,
           responseExtractor: keyEventExtract,
@@ -588,9 +497,10 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", key_event_id: "keyEventId" },
           paramsSchema: keyEventParamsSchema,
+          ...requiredPathIds(keyEventParamsSchema),
           bodyBuilder: buildIncidentBody,
-          bodySchema: removeKeyEventSchema,
-          ...removeEntryConfirm("key event", "keyEvents", "key_event_id", "details"),
+          bodySchema: removeReasonSchema,
+          ...removeEntryConfirm(INCIDENT_ENTRY_OWNER, "key event", "keyEvents", "key_event_id", "details"),
           responseExtractor: incidentGetExtract,
           actionDescription:
             "Delete a wrong key event from an incident's timeline. Pass key_event_id via params and body.reason. "
@@ -614,16 +524,16 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", action_item_id: "actionItemId" },
           paramsSchema: actionItemParamsSchema,
-          bodyBuilder: buildUpdateActionItemBody,
+          ...requiredPathIds(actionItemParamsSchema),
+          bodyBuilder: buildBodyNormalized({ keepNullFields: ACTION_ITEM_NULLABLE_FIELDS }),
           bodySchema: updateActionItemSchema,
           responseExtractor: actionItemExtract,
           actionDescription:
             "Change an action item's text, assignee or due date, or mark it complete or incomplete. Pass "
-            + "action_item_id via params and only the parts that change in the body. Any caller can mark any action "
-            + "item complete or incomplete, assign it, or set its due date. Action items from the incident's template "
-            + "can only be marked complete or incomplete, and when the caller's credential is the project's bound "
-            + "Agent Account, only AI-generated action items (aiGenerated) can have their text changed. Returns the "
-            + "action item as changed.",
+            + "action_item_id via params and only the parts that change in the body; a null "
+            + "assigneeHarnessUserId or dueDate clears it. When the caller's credential is the project's bound "
+            + "Agent Account, it can complete, assign or set the due date of any item but change the text only of "
+            + "AI-generated ones. Returns the action item as changed.",
         },
         remove_action_item: {
           method: "POST",
@@ -632,15 +542,15 @@ export const incidentsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId", action_item_id: "actionItemId" },
           paramsSchema: actionItemParamsSchema,
+          ...requiredPathIds(actionItemParamsSchema),
           bodyBuilder: buildIncidentBody,
-          bodySchema: removeActionItemSchema,
-          ...removeEntryConfirm("action item", "actionItems", "action_item_id", "value"),
+          bodySchema: removeReasonSchema,
+          ...removeEntryConfirm(INCIDENT_ENTRY_OWNER, "action item", "actionItems", "action_item_id", "value"),
           responseExtractor: incidentGetExtract,
           actionDescription:
-            "Delete a wrong action item from an incident. Pass action_item_id via params and body.reason. "
-            + "Action items from the incident's template can't be removed, and when the caller's credential is "
-            + "the project's bound Agent Account, only AI-generated action items (aiGenerated) can. "
-            + "Returns the updated incident.",
+            "Delete an action item that is wrong. Pass action_item_id via params and body.reason. When the "
+            + "caller's credential is the project's bound Agent Account, only AI-generated action items can be "
+            + "removed. Returns the updated incident.",
         },
         confirm_root_cause_theory: rootCauseTheoryStatusAction(
           "confirm",

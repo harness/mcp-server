@@ -2125,6 +2125,7 @@ Security exemption execute workflow:
 
 By default, 45 of 53 toolsets are enabled. Eight toolsets are opt-in and excluded from the defaults:
 
+- **`investigations`** — AI-SRE investigations (findings, hypotheses, next actions, summary, Slack thread replies). Opt-in while the investigations feature is off for most accounts.
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
 - **`ansible`** — Harness Ansible (inventories, playbooks, hosts, activity). Opt-in because it is project-scoped and adds concepts many users do not need.
 - **`appsec`** — Traceable Application & API Security (API inventory, OpenAPI specs, sample spans, sensitive data types, runtime threat activities, security events, AST scans, and inventory trends). Opt-in because it requires a dedicated `HARNESS_APPSEC_API_KEY` and targets `api.traceable.ai`.
@@ -2219,6 +2220,7 @@ Available toolset names:
 | `ansible` *(opt-in)*    | ansible_inventory, ansible_playbook, ansible_host, ansible_host_activity, ansible_activity                                                                                                                                                                                                      |
 | `registries-v3` *(opt-in)* | package, package_version, package_file, registry_metadata, package_metadata, version_metadata, file_metadata, metadata_key, metadata_value, conan_revision                                                                                                                                      |
 | `incidents`             | incident, incident_type, incident_transcript                                                                                                                                                                                                                                                    |
+| `investigations` *(opt-in)* | investigation                                                                                                                                                                                                                                                                             |
 | `alerts`                | alert                                                                                                                                                                                                                                                                                           |
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
@@ -2243,7 +2245,7 @@ Available toolset names:
                           |
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
-                | 52 Toolsets (45 default) |
+                | 53 Toolsets (45 default) |
                 |  290 Resource Types|
                  +--------+---------+
                           |

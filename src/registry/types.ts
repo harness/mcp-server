@@ -198,6 +198,7 @@ export type ToolsetName =
   | "ai-evals"
   | "observability-evaluations"
   | "incidents"
+  | "investigations"
   | "alerts"
   | "deploys"
   | "timelines"

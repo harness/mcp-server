@@ -61,6 +61,7 @@ import { aicrToolset } from "./toolsets/aicr.js";
 import { semanticLayerToolset } from "./toolsets/semantic-layer.js";
 import { ansibleToolset } from "./toolsets/ansible.js";
 import { incidentsToolset } from "./toolsets/incidents.js";
+import { investigationsToolset } from "./toolsets/investigations.js";
 import { alertsToolset } from "./toolsets/alerts.js";
 import { deploysToolset } from "./toolsets/deploys.js";
 import { timelinesToolset } from "./toolsets/timelines.js";
@@ -116,7 +117,7 @@ export const TOOLSET_ALIASES: Readonly<Record<string, string>> = {
 export const TOOLSET_GROUP_ALIASES: Readonly<Record<string, readonly string[]>> = {
   artifacts: ["registries", "registries-v3", "registries-firewall", "registries-lifecycle"],
   evals: ["ai-evals", "observability-evaluations"],
-  sre: ["incidents", "alerts", "deploys", "runbooks", "timelines"],
+  sre: ["incidents", "investigations", "alerts", "deploys", "runbooks", "timelines"],
   "worker-agents": ["autonomous_work", "agents"],
   kg: ["knowledge-graph", "semantic-layer"],
   access: ["access_control", "audit"],
@@ -232,6 +233,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   aicrToolset,
   ansibleToolset,
   incidentsToolset,
+  investigationsToolset,
   alertsToolset,
   deploysToolset,
   timelinesToolset,
