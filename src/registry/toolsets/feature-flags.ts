@@ -171,6 +171,69 @@ function compactFmeExperiment(item: Record<string, unknown>): Record<string, unk
   return slim;
 }
 
+function compactFmeFeatureFlagDefinition(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of [
+    "id",
+    "featureFlag",
+    "environment",
+    "defaultTreatment",
+    "baselineTreatment",
+    "trafficAllocation",
+    "isKilled",
+    "killed",
+    "flagSets",
+    "createdAt",
+    "updatedAt",
+    "modifiedAt",
+    "openInHarness",
+  ]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
+function compactFmeSegment(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of [
+    "id",
+    "name",
+    "description",
+    "segmentType",
+    "trafficType",
+    "status",
+    "tags",
+    "owners",
+    "createdAt",
+    "updatedAt",
+    "modifiedAt",
+    "openInHarness",
+  ]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
+function compactFmeSegmentDefinition(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of [
+    "id",
+    "segment",
+    "environment",
+    "segmentType",
+    "trafficType",
+    "description",
+    "status",
+    "createdAt",
+    "updatedAt",
+    "modifiedAt",
+    "openInHarness",
+  ]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
 const FME_CHANGE_REQUEST_STATUSES = ["REQUESTED", "SCHEDULED", "PROCESSING", "PUBLISHED", "REJECTED", "WITHDRAWN", "FAILED"] as const;
 const FME_CHANGE_REQUEST_FILTERS = ["ALL", "APPROVALS", "SUBMISSIONS"] as const;
 const FME_CHANGE_REQUEST_RESOURCE_TYPES = ["FEATURE_FLAG", "SEGMENT"] as const;
@@ -1107,7 +1170,8 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: passthrough,
           bodySchema: fmeFeatureFlagDeleteSchema,
-          description: "Delete a feature flag from a workspace (legacy) or org_id+project_id-scoped project (Harness-native)",
+          description:
+            "Delete a feature flag from a workspace (legacy) or org_id+project_id-scoped project (Harness-native). Blocked while active definitions or ACTIVE fme_experiment runs remain.",
         },
         update: {
           method: "PATCH",
@@ -1301,7 +1365,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: fmeActionExtract,
           actionDescription:
-            "Archive a feature flag. Requires feature_flag_name, plus workspace_id (legacy) or org_id+project_id (Harness-native). Subject to OPA policy checks (409 on failure). Optional comment/title recorded with the change.",
+            "Archive a feature flag. Requires feature_flag_name, plus workspace_id (legacy) or org_id+project_id (Harness-native). Blocked by ACTIVE fme_experiment runs (parent_type='FEATURE_FLAG') and subject to OPA policy checks (409 on failure). Optional comment/title recorded with the change.",
           bodySchema: fmeFeatureFlagArchiveSchema,
         },
         unarchive: {
@@ -1345,10 +1409,11 @@ export const featureFlagsToolset: ToolsetDefinition = {
       scopeOptional: true,
       identifierFields: ["workspace_id", "environment_id", "feature_flag_name"],
       product: "fme",
+      compactItem: compactFmeFeatureFlagDefinition,
       listFilterFields: [
         { name: "feature_flag_name", description: "Feature flag name whose definitions to list. Required.", required: true },
         { name: "offset", description: "Pagination offset (default 0)", type: "number" },
-        { name: "limit", description: "Page size (default 100, max 100)", type: "number" },
+        { name: "limit", description: "Page size (default 100, max 100; overrides harness_list size)", type: "number" },
       ],
       operations: {
         list: {
@@ -1356,10 +1421,10 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           routeResolver: (input) => resolveNativeOnlyDefinitionRoute(input, "list", { collection: true }),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { feature_flag_name: "feature_flag_name", offset: "offset", limit: "limit" },
-          responseExtractor: passthrough,
+          queryParams: { feature_flag_name: "feature_flag_name", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
           description:
-            "List feature flag definitions for a flag across environments (org_id+project_id only). Requires feature_flag_name. Pagination uses offset and limit (default 100, max 100). Do not pass environment_id.",
+            "List feature flag definitions for a flag across environments (org_id+project_id only). Requires feature_flag_name. Pagination uses offset and limit (harness_list size maps to limit; pass compact=false to inspect rules and treatments). Killed definitions (isKilled: true) serve defaultTreatment rather than defaultRule; environments without a definition return 'control'. Do not pass environment_id.",
         },
         get: {
           method: "GET",
@@ -1382,7 +1447,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           queryParams: { environment_id: "environment_id" },
           responseExtractor: passthrough,
           description:
-            "Get a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
+            "Get a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation). Killed definitions (isKilled: true) serve defaultTreatment rather than defaultRule; environments without a definition return 404 and evaluate to 'control'. Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
         },
         create: {
           method: "POST",
@@ -1963,16 +2028,17 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_segment",
       displayName: "FME Segment",
       description:
-        "FME segment (STANDARD, LARGE, or RULE_BASED). Harness-native only (org_id+project_id). Supports list, get, create, update, and delete. list/get/update/delete require segment_type (one kind per call). Create requires name, trafficType, and segmentType. Update can change description, tags, and owners.",
+        "FME segment (STANDARD, LARGE, or RULE_BASED). Harness-native only (org_id+project_id). Supports list, get, create, update, and delete. list/get/update/delete require segment_type (one kind per call). Create requires name, trafficType, and segmentType. Update changes description, tags, and owners. Delete enforces 400 hasDependents server-side; FME v4 has no reverse-dependency query endpoint for membership edits.",
       toolset: "feature-flags",
       scope: "project",
       scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
       identifierFields: ["segment_name"],
+      compactItem: compactFmeSegment,
       listFilterFields: [
         { name: "segment_type", description: "Required. One kind per list call: STANDARD | LARGE | RULE_BASED.", enum: [...FME_SEGMENT_KINDS], required: true },
         { name: "status", description: "Optional list filter: ACTIVE | ARCHIVED. Omit for the default.", enum: [...FME_SEGMENT_STATUSES] },
         { name: "offset", description: "Pagination offset", type: "number" },
-        { name: "limit", description: "Page size (max 100, default 100)", type: "number" },
+        { name: "limit", description: "Page size (max 100, default 100; overrides harness_list size)", type: "number" },
       ],
       operations: {
         list: {
@@ -1985,9 +2051,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
             return { path: "/fme/api/v4/segments" };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { segment_type: "segment_type", status: "status", offset: "offset", limit: "limit" },
-          responseExtractor: passthrough,
-          description: "List segments of one kind. Requires filters.segment_type (STANDARD | LARGE | RULE_BASED). Optional filters.status (ACTIVE | ARCHIVED), offset, and limit.",
+          queryParams: { segment_type: "segment_type", status: "status", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
+          description: "List segments of one kind. Requires filters.segment_type (STANDARD | LARGE | RULE_BASED). Optional filters.status (ACTIVE | ARCHIVED), offset, and limit (harness_list size maps to limit).",
         },
         get: {
           method: "GET",
@@ -2091,16 +2157,17 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_segment_definition",
       displayName: "FME Segment Definition",
       description:
-        "Environment-specific segment definition. Harness-native only (org_id+project_id). list, get, create, update (description), delete, and execute list_keys/add_keys/remove_keys. Delete fails with hasDependents while keys remain.",
+        "Environment-specific segment definition. Harness-native only (org_id+project_id). list, get, create, update (description), delete, and execute list_keys/add_keys/remove_keys (STANDARD keys only; RULE_BASED matcher bodies are not exposed on v4). Delete fails with hasDependents while keys remain.",
       toolset: "feature-flags",
       scope: "project",
       scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
       identifierFields: ["segment_name", "environment_id"],
+      compactItem: compactFmeSegmentDefinition,
       listFilterFields: [
         { name: "environment_id", description: "FME environment ID (get from fme_environment)", required: true },
         { name: "status", description: "Optional list filter: ACTIVE | ARCHIVED.", enum: [...FME_SEGMENT_STATUSES] },
         { name: "offset", description: "Pagination offset", type: "number" },
-        { name: "limit", description: "Page size (max 100, default 100)", type: "number" },
+        { name: "limit", description: "Page size (max 100, default 100; overrides harness_list size)", type: "number" },
       ],
       operations: {
         list: {
@@ -2112,9 +2179,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
             return { path: "/fme/api/v4/segment-definitions" };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { environment_id: "environment_id", status: "status", offset: "offset", limit: "limit" },
-          responseExtractor: passthrough,
-          description: "List segment definitions in an environment, with pagination (offset/limit, max 100) and an optional status filter.",
+          queryParams: { environment_id: "environment_id", status: "status", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
+          description: "List segment definitions in an environment, with pagination (offset/limit, max 100; harness_list size maps to limit) and an optional status filter.",
         },
         get: {
           method: "GET",
@@ -2719,10 +2786,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
           // compact whitelist, so skip compaction rather than gutting the row to {metricId, category}.
           skipCompact: true,
           description:
-            "List evaluated metric results for an experiment's latest calculation run. One MetricResult per (metric, " +
-            "comparison treatment) pair. If the experiment has never been calculated, or a filtered metric id doesn't " +
-            "exist on the experiment, returns 200 with a partial/empty result. No environment_id filter — the " +
-            "experiment has exactly one environment (see fme_experiment.environment).",
+            "List latest metric results ({items, total, calculatedAt}), one row per (metric, comparison treatment). " +
+            "metricResultState holds the multiple-comparison-adjusted decision (SUCCESS, FAILURE, INSUFFICIENT_SAMPLE, WAITING_NORMALITY, NO_DATA_*, FAILED_METRIC; do not recompute p-values). " +
+            "Match non-null calculatedAt with summary before interpreting direction. Never-calculated or unknown filtered metric IDs return 200 partial/empty. No environment_id filter (see fme_experiment.environment).",
         },
       },
       executeActions: {
@@ -2739,7 +2805,8 @@ export const featureFlagsToolset: ToolsetDefinition = {
           responseExtractor: fmeExperimentSummaryExtract,
           actionDescription:
             "Get the experiment's overall summary: {sampleCounts: [{treatment, count, srmState}], calculatedAt}. Needs " +
-            "Experiment VIEW only, not metric VIEW. Requires org_id, project_id, experiment_id. srmState is null for the baseline. If the experiment has never been " +
+            "Experiment VIEW only, not metric VIEW. Requires org_id, project_id, experiment_id. srmState is null for the baseline, BALANCED when valid, " +
+            "IMBALANCED on sample ratio mismatch (invalidates directional comparisons), or INSUFFICIENT_DATA. If never " +
             "calculated, returns 200 with zero counts, srmState INSUFFICIENT_DATA per comparison treatment, and calculatedAt null.",
         },
       },
