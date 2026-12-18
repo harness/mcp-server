@@ -402,6 +402,60 @@ describe("Registry & Skills contract manifest exporter", () => {
     });
     expect(executionLogByExecutionId).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
 
+    const discoveredServiceChildRemap = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "discovered_service",
+        action: "list_dependencies",
+        org_id: "o1",
+        project_id: "p1",
+        resource_id: "svc-1",
+        params: { agent_identity: "agent-1", environment_id: "env-1" },
+      },
+    });
+    expect(discoveredServiceChildRemap).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
+    const prUrlGet = evaluateManifestCallContract(manifest, {
+      tool: "harness_get",
+      args: { url: "https://app.harness.io/ng/account/acct/module/code/orgs/o1/projects/p1/repos/r1/pulls/42" },
+    });
+    expect(prUrlGet).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
+    const prUrlMissingCommentId = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "pr_comment",
+        action: "resolve",
+        url: "https://app.harness.io/ng/account/acct/module/code/orgs/o1/projects/p1/repos/r1/pulls/42",
+      },
+    });
+    expect(prUrlMissingCommentId.valid).toBe(false);
+    expect(prUrlMissingCommentId.errors).toContain("pr_comment: missing required param 'comment_id'");
+
+    const prUrlWithExplicitCommentId = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "pr_comment",
+        action: "resolve",
+        url: "https://app.harness.io/ng/account/acct/module/code/orgs/o1/projects/p1/repos/r1/pulls/42",
+        resource_id: "99",
+      },
+    });
+    expect(prUrlWithExplicitCommentId).toEqual({ valid: true, errors: [], effectiveRisk: "low_write" });
+
+    const hqlBatchTooMany = evaluateManifestCallContract(manifest, {
+      tool: "harness_execute",
+      args: {
+        resource_type: "hql_query",
+        action: "validate",
+        queries: Array.from({ length: 21 }, (_, idx) => ({
+          query_string: `find view "ci:pipeline_execution_summary_ci" | limit ${idx + 1}`,
+        })),
+      },
+    });
+    expect(hqlBatchTooMany.valid).toBe(false);
+    expect(hqlBatchTooMany.errors).toContain("hql_query: 'queries' supports at most 20 entries");
+
     const hqlBatchValidate = evaluateManifestCallContract(manifest, {
       tool: "harness_execute",
       args: {

@@ -31,6 +31,10 @@ import { nodeSkillFiles } from "@modelcontextprotocol/server/ext/skills/node";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
+const urlParserModPath = join(ROOT, "build", "utils", "url-parser.js");
+const { applyUrlDefaults, parseHarnessUrl } = existsSync(urlParserModPath)
+  ? await import(urlParserModPath)
+  : { applyUrlDefaults: (a) => ({ ...a }), parseHarnessUrl: () => undefined };
 
 const RISK_RANK = Object.freeze({
   read: 0,
@@ -52,6 +56,7 @@ function endpointContracts(specs) {
     return [name, {
       policy: spec.operationPolicy,
       ...(spec.scope && { scope: spec.scope }),
+      pathParams: Object.keys(spec.pathParams ?? {}),
       requiredParams: (spec.paramsSchema?.fields ?? []).filter((f) => f.required).map((f) => f.name).sort(),
       bodyFields: (spec.bodySchema?.fields ?? []).map(({ name, type, required }) => ({ name, type, required })),
     }];
@@ -405,15 +410,38 @@ export function evaluateManifestCallContract(manifest, call) {
   }
 
   const args = call?.args && typeof call.args === "object" ? call.args : {};
-  const rt = call?.resourceType ?? args.resource_type;
-  if (!rt) {
-    return { valid: true, errors: [], effectiveRisk: "read" };
+  const explicitParams = args.params && typeof args.params === "object" ? args.params : undefined;
+  const explicitFilters = args.filters && typeof args.filters === "object" ? args.filters : undefined;
+  const rawFlatParams = {
+    ...args,
+    ...(explicitParams ?? {}),
+    ...(explicitFilters ?? {}),
+  };
+  const hasUrl = typeof args.url === "string" && args.url.trim() !== "";
+  let parsedUrl;
+  if (hasUrl) {
+    try {
+      parsedUrl = parseHarnessUrl(args.url);
+    } catch {
+      parsedUrl = undefined;
+    }
   }
+  const flatParams = hasUrl
+    ? applyUrlDefaults(rawFlatParams, args.url, { includeResourceScope: true })
+    : rawFlatParams;
+  if (explicitParams) Object.assign(flatParams, explicitParams);
+  if (explicitFilters) Object.assign(flatParams, explicitFilters);
 
   const aliases = manifest?.deprecatedResourceAliases ?? {};
-  if (rt in aliases) {
-    errors.push(`deprecated resource_type alias '${rt}' (use '${aliases[rt]}')`);
+  const explicitRt = call?.resourceType ?? args.resource_type;
+  if (explicitRt && explicitRt in aliases) {
+    errors.push(`deprecated resource_type alias '${explicitRt}' (use '${aliases[explicitRt]}')`);
     return { valid: false, errors, effectiveRisk: undefined };
+  }
+  const rawRt = explicitRt ?? flatParams.resource_type;
+  const rt = rawRt && rawRt in aliases ? aliases[rawRt] : rawRt;
+  if (!rt) {
+    return { valid: true, errors: [], effectiveRisk: "read" };
   }
 
   const res = manifest?.resources?.[rt];
@@ -421,12 +449,18 @@ export function evaluateManifestCallContract(manifest, call) {
     errors.push(`unknown canonical resource_type '${rt}'`);
     return { valid: false, errors, effectiveRisk: undefined };
   }
-
-  const flatParams = {
-    ...args,
-    ...(args.params && typeof args.params === "object" ? args.params : {}),
-    ...(args.filters && typeof args.filters === "object" ? args.filters : {}),
-  };
+  const parsedUrlRt =
+    parsedUrl?.resource_type && parsedUrl.resource_type in aliases
+      ? aliases[parsedUrl.resource_type]
+      : parsedUrl?.resource_type;
+  if (
+    rawFlatParams.resource_id === undefined &&
+    parsedUrlRt &&
+    parsedUrlRt !== rt &&
+    (res.identifierFields ?? []).slice(0, -1).some((pf) => parsedUrl?.[pf] !== undefined && parsedUrl[pf] === flatParams.resource_id)
+  ) {
+    delete flatParams.resource_id;
+  }
   let coercedBody = args.body;
   if (typeof coercedBody === "string" && coercedBody.trim().startsWith("{")) {
     try {
@@ -456,21 +490,39 @@ export function evaluateManifestCallContract(manifest, call) {
     }
     contract = res.actionContracts?.[action];
     const idFields = res.identifierFields ?? [];
-    if (!flatParams.url && flatParams.resource_id !== undefined && flatParams.resource_id !== "" && idFields.length > 0) {
-      if (idFields.length === 1) {
-        flatParams[idFields[0]] ??= flatParams.resource_id;
-      } else {
-        const primaryField = idFields[0];
-        const primaryIsFmeLegacyScope =
-          res.toolset === "feature-flags" && primaryField === "workspace_id" && flatParams.workspace_id === undefined;
-        const primaryAlreadySet =
-          flatParams[primaryField] !== undefined &&
-          flatParams[primaryField] !== "" &&
-          flatParams[primaryField] !== flatParams.resource_id;
-        if (primaryIsFmeLegacyScope || primaryAlreadySet) {
-          flatParams[idFields[idFields.length - 1]] ??= flatParams.resource_id;
+    const resourceId =
+      typeof flatParams.resource_id === "string" && flatParams.resource_id !== "" ? flatParams.resource_id : undefined;
+    const primaryField = idFields[0];
+    if (primaryField && resourceId) {
+      const actionPathFields = new Set(contract?.pathParams ?? []);
+      const primaryIsFmeLegacyScope =
+        res.toolset === "feature-flags" && primaryField === "workspace_id" && flatParams.workspace_id === undefined;
+      const primaryUsedByAction = !primaryIsFmeLegacyScope && actionPathFields.has(primaryField);
+      const actionTargetField = primaryUsedByAction
+        ? undefined
+        : [...idFields].reverse().find((field) => actionPathFields.has(field));
+      if (actionTargetField) {
+        flatParams[actionTargetField] = resourceId;
+      } else if (primaryField === "agent_identity") {
+        const childFields = (contract?.pathParams ?? []).filter((field) => field !== primaryField);
+        if (childFields.length === 1) {
+          const childField = childFields[0];
+          const empty = (val) => val === undefined || val === "";
+          if (empty(flatParams[childField])) {
+            flatParams[childField] = resourceId;
+          } else if (empty(flatParams[primaryField])) {
+            flatParams[primaryField] = resourceId;
+          }
         } else {
-          flatParams[primaryField] ??= flatParams.resource_id;
+          flatParams[primaryField] = resourceId;
+        }
+      } else {
+        const existing = flatParams[primaryField];
+        const primaryAlreadySet = existing !== undefined && existing !== "" && existing !== resourceId;
+        if (primaryAlreadySet && idFields.length > 1) {
+          flatParams[idFields[idFields.length - 1]] = resourceId;
+        } else {
+          flatParams[primaryField] = resourceId;
         }
       }
     }
@@ -488,11 +540,7 @@ export function evaluateManifestCallContract(manifest, call) {
             errors.push(`${rt}.list: missing required filter '${reqFilter}'`);
           }
         }
-      } else if (
-        (op === "get" || op === "update" || op === "delete") &&
-        (res.identifierFields?.length ?? 0) > 0 &&
-        !flatParams.url
-      ) {
+      } else if ((op === "get" || op === "update" || op === "delete") && (res.identifierFields?.length ?? 0) > 0) {
         const idFields = res.identifierFields;
         const primaryField = idFields[idFields.length - 1];
         const hasResourceId = flatParams.resource_id !== undefined && flatParams.resource_id !== "";
@@ -534,12 +582,10 @@ export function evaluateManifestCallContract(manifest, call) {
     }
   }
 
-  if (!flatParams.url) {
-    for (const reqParam of contract?.requiredParams ?? []) {
-      if (res.toolset === "aicr" && reqParam === "repo_id" && flatParams.repo_path) continue;
-      if ((flatParams[reqParam] === undefined || flatParams[reqParam] === "") && body?.[reqParam] === undefined) {
-        errors.push(`${rt}: missing required param '${reqParam}'`);
-      }
+  for (const reqParam of contract?.requiredParams ?? []) {
+    if (res.toolset === "aicr" && reqParam === "repo_id" && flatParams.repo_path) continue;
+    if ((flatParams[reqParam] === undefined || flatParams[reqParam] === "") && body?.[reqParam] === undefined) {
+      errors.push(`${rt}: missing required param '${reqParam}'`);
     }
   }
 
@@ -548,6 +594,8 @@ export function evaluateManifestCallContract(manifest, call) {
       errors.push("queries batch parameter is only supported for harness_execute on resource_type='hql_query'");
     } else if (!Array.isArray(args.queries) || args.queries.length === 0) {
       errors.push("hql_query: 'queries' must be a non-empty array");
+    } else if (args.queries.length > 20) {
+      errors.push("hql_query: 'queries' supports at most 20 entries");
     } else if (
       !args.queries.every(
         (q) => q && typeof q === "object" && typeof q.query_string === "string" && q.query_string.trim() !== "",
@@ -563,6 +611,7 @@ export function evaluateManifestCallContract(manifest, call) {
     ["validate", "run"].includes(call?.action ?? args.action) &&
     Array.isArray(args.queries) &&
     args.queries.length > 0 &&
+    args.queries.length <= 20 &&
     args.queries.every(
       (q) => q && typeof q === "object" && typeof q.query_string === "string" && q.query_string.trim() !== "",
     );
