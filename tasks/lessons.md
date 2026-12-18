@@ -272,3 +272,8 @@
 - **Rule**: For schemas used by only a few examples, favor fast compilation over generated-code optimization. Check both valid and invalid examples on the oldest supported Node version before changing a timeout.
 
 - When an optional selector narrows a pipeline run, reject it on unsupported actions before approval. Verify the selected-run JSON body by exact equality so generic scope injection cannot add undocumented fields.
+
+## Describe Backend Behavior Only After Seeing It Live
+- **Issue**: Investigation and incident action descriptions promised a `created` flag on start, `truncated=true` on long Slack replies, and template-only action-item restrictions. Unit tests passed because the mocked responses were written from the same descriptions, but the live backend sent no `created`, never set `truncated`, and no product flow creates template action items.
+- **Fix**: Exercised every new action against a dev backend, fixed the backend for `created` and `truncated`, and removed the template action-item language.
+- **Rule**: Before describing a response field or restriction, see it in a live response or trace it to the backend handler. Write test fixtures from real responses rather than from the description. Leave out rules for states the product can't reach.
