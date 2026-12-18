@@ -369,6 +369,39 @@ describe("Registry & Skills contract manifest exporter", () => {
       "pull_request.get: missing resource identifier ('resource_id' or 'pr_number')",
     );
 
+    const validMultiIdGetViaResourceId = evaluateManifestCallContract(manifest, {
+      tool: "harness_get",
+      args: { resource_type: "pull_request", org_id: "o1", project_id: "p1", resource_id: "42", params: { repo_id: "r1" } },
+    });
+    expect(validMultiIdGetViaResourceId).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
+    const fmeNativeGet = evaluateManifestCallContract(manifest, {
+      tool: "harness_get",
+      args: { resource_type: "fme_feature_flag", org_id: "o1", project_id: "p1", resource_id: "checkout_v2" },
+    });
+    expect(fmeNativeGet).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
+    const fmeDefinitionMissingEnv = evaluateManifestCallContract(manifest, {
+      tool: "harness_get",
+      args: { resource_type: "fme_feature_flag_definition", org_id: "o1", project_id: "p1", resource_id: "checkout_v2" },
+    });
+    expect(fmeDefinitionMissingEnv.valid).toBe(false);
+    expect(fmeDefinitionMissingEnv.errors).toContain(
+      "fme_feature_flag_definition.get: missing parent identifier 'environment_id'",
+    );
+
+    const fileContentRepoRoot = evaluateManifestCallContract(manifest, {
+      tool: "harness_get",
+      args: { resource_type: "file_content", params: { repo_id: "my-repo" } },
+    });
+    expect(fileContentRepoRoot).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
+    const executionLogByExecutionId = evaluateManifestCallContract(manifest, {
+      tool: "harness_get",
+      args: { resource_type: "execution_log", org_id: "o1", project_id: "p1", params: { execution_id: "exec-1" } },
+    });
+    expect(executionLogByExecutionId).toEqual({ valid: true, errors: [], effectiveRisk: "read" });
+
     const hqlBatchValidate = evaluateManifestCallContract(manifest, {
       tool: "harness_execute",
       args: {

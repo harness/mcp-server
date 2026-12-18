@@ -455,6 +455,25 @@ export function evaluateManifestCallContract(manifest, call) {
       return { valid: false, errors, effectiveRisk: undefined };
     }
     contract = res.actionContracts?.[action];
+    const idFields = res.identifierFields ?? [];
+    if (!flatParams.url && flatParams.resource_id !== undefined && flatParams.resource_id !== "" && idFields.length > 0) {
+      if (idFields.length === 1) {
+        flatParams[idFields[0]] ??= flatParams.resource_id;
+      } else {
+        const primaryField = idFields[0];
+        const primaryIsFmeLegacyScope =
+          res.toolset === "feature-flags" && primaryField === "workspace_id" && flatParams.workspace_id === undefined;
+        const primaryAlreadySet =
+          flatParams[primaryField] !== undefined &&
+          flatParams[primaryField] !== "" &&
+          flatParams[primaryField] !== flatParams.resource_id;
+        if (primaryIsFmeLegacyScope || primaryAlreadySet) {
+          flatParams[idFields[idFields.length - 1]] ??= flatParams.resource_id;
+        } else {
+          flatParams[primaryField] ??= flatParams.resource_id;
+        }
+      }
+    }
   } else if (tool.startsWith("harness_")) {
     const op = tool.slice("harness_".length);
     if (["list", "get", "create", "update", "delete"].includes(op)) {
@@ -477,11 +496,26 @@ export function evaluateManifestCallContract(manifest, call) {
         const idFields = res.identifierFields;
         const primaryField = idFields[idFields.length - 1];
         const hasResourceId = flatParams.resource_id !== undefined && flatParams.resource_id !== "";
+        if (hasResourceId) {
+          if (op === "get" && rt === "execution_log") {
+            flatParams.execution_id ??= flatParams.resource_id;
+          } else if (flatParams[primaryField] === undefined) {
+            flatParams[primaryField] = flatParams.resource_id;
+          }
+        }
         const hasPrimaryField = flatParams[primaryField] !== undefined && flatParams[primaryField] !== "";
-        if (!hasResourceId && !hasPrimaryField) {
+        const primaryOptional =
+          op === "get" &&
+          (rt === "file_content" ||
+            (rt === "cost_commitment" && flatParams.aspect !== "estimated_savings") ||
+            (rt === "execution_log" && flatParams.execution_id !== undefined && flatParams.execution_id !== ""));
+        if (!primaryOptional && !hasResourceId && !hasPrimaryField) {
           errors.push(`${rt}.${op}: missing resource identifier ('resource_id' or '${primaryField}')`);
         }
         for (const parentField of idFields.slice(0, -1)) {
+          if (res.toolset === "feature-flags" && parentField === "workspace_id") continue;
+          if (op === "get" && rt === "cost_commitment" && parentField === "aspect") continue;
+          if (res.toolset === "aicr" && parentField === "repo_id" && flatParams.repo_path) continue;
           if (flatParams[parentField] === undefined || flatParams[parentField] === "") {
             errors.push(`${rt}.${op}: missing parent identifier '${parentField}'`);
           }
@@ -500,9 +534,12 @@ export function evaluateManifestCallContract(manifest, call) {
     }
   }
 
-  for (const reqParam of contract?.requiredParams ?? []) {
-    if (flatParams[reqParam] === undefined || flatParams[reqParam] === "") {
-      errors.push(`${rt}: missing required param '${reqParam}'`);
+  if (!flatParams.url) {
+    for (const reqParam of contract?.requiredParams ?? []) {
+      if (res.toolset === "aicr" && reqParam === "repo_id" && flatParams.repo_path) continue;
+      if ((flatParams[reqParam] === undefined || flatParams[reqParam] === "") && body?.[reqParam] === undefined) {
+        errors.push(`${rt}: missing required param '${reqParam}'`);
+      }
     }
   }
 
