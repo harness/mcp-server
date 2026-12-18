@@ -4568,7 +4568,8 @@ describe("harness_search", () => {
     expect(mockRequest).toHaveBeenCalledTimes(data.searched_types);
     const paths = mockRequest.mock.calls.map((call) => (call[0] as { path: string }).path);
     expect(paths).toContain("/ng/api/connectors/listV2");
-    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(false);
+    // pipeline now supports account scope (PIPE_ACCOUNT_ORG_LEVEL_PIPELINES), so it's included.
+    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(true);
   });
 
   it("uses account resource_scope from account-level URLs during search", async () => {
@@ -4616,7 +4617,8 @@ describe("harness_search", () => {
     expect(mockRequest).toHaveBeenCalledTimes(data.searched_types);
     const paths = mockRequest.mock.calls.map((call) => (call[0] as { path: string }).path);
     expect(paths).toContain("/ng/api/connectors/listV2");
-    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(false);
+    // pipeline now supports account scope (PIPE_ACCOUNT_ORG_LEVEL_PIPELINES), so it's included.
+    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(true);
   });
 
   it("gracefully handles search failures for individual types", async () => {
@@ -5481,5 +5483,110 @@ describe("harness_execute fme_experiment_result summary", () => {
     const result = await server.call("harness_execute", input);
     expect(result.isError).toBe(true);
     expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("backend may not return summary") });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pipeline_v1 account/org scope through the public handlers (PIPE_ACCOUNT_ORG_LEVEL_PIPELINES)
+// ---------------------------------------------------------------------------
+describe("pipeline_v1 scope via public handlers", () => {
+  const V1_YAML = "version: 1\nstages: []\n";
+  const body = { identifier: "p1", name: "p1", pipeline_yaml: V1_YAML };
+
+  async function setup(configOverrides: Record<string, unknown> = {}) {
+    const config = makeConfig({ HARNESS_TOOLSETS: "pipelines", ...configOverrides });
+    const registry = new Registry(config);
+    const request = vi.fn().mockResolvedValue({ identifier: "p1" });
+    const client = makeClient(request);
+    const server = makeMcpServer("accept");
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    const { registerDeleteTool } = await import("../../src/tools/harness-delete.js");
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerGetTool(server, registry, client);
+    registerCreateTool(server, registry, client, config);
+    registerUpdateTool(server, registry, client, config);
+    registerDeleteTool(server, registry, client, config);
+    registerExecuteTool(server, registry, client, config);
+    const last = () => request.mock.calls.at(-1)![0] as { method: string; path: string };
+    return { server, request, last };
+  }
+
+  it.each([
+    ["account", {}, "/v1/pipelines"],
+    ["org", { org_id: "myorg" }, "/v1/orgs/myorg/pipelines"],
+    ["project", { org_id: "myorg", project_id: "myproj" }, "/v1/orgs/myorg/projects/myproj/pipelines"],
+  ])("create at %s scope posts to %s", async (scope, ids, expected) => {
+    const { server, last } = await setup();
+    const result = await server.call("harness_create", { resource_type: "pipeline_v1", resource_scope: scope, body, ...ids });
+    expect(result.isError).toBeUndefined();
+    expect(last().method).toBe("POST");
+    expect(last().path).toBe(expected);
+  });
+
+  it.each([
+    ["account", {}, "/v1/pipelines/p1"],
+    ["org", { org_id: "myorg" }, "/v1/orgs/myorg/pipelines/p1"],
+  ])("get, update and delete at %s scope use %s", async (scope, ids, expected) => {
+    const { server, last } = await setup();
+    const common = { resource_type: "pipeline_v1", resource_id: "p1", resource_scope: scope, ...ids };
+
+    await server.call("harness_get", common);
+    expect(last()).toMatchObject({ method: "GET", path: expected });
+
+    await server.call("harness_update", { ...common, body });
+    expect(last()).toMatchObject({ method: "PUT", path: expected });
+
+    await server.call("harness_delete", common);
+    expect(last()).toMatchObject({ method: "DELETE", path: expected });
+  });
+
+  it("omitted scope with configured defaults writes at project scope", async () => {
+    const { server, last } = await setup();
+    await server.call("harness_create", { resource_type: "pipeline_v1", body });
+    expect(last().path).toBe("/v1/orgs/default/projects/test-project/pipelines");
+
+    await server.call("harness_update", { resource_type: "pipeline_v1", resource_id: "p1", body });
+    expect(last()).toMatchObject({ method: "PUT", path: "/v1/orgs/default/projects/test-project/pipelines/p1" });
+
+    await server.call("harness_delete", { resource_type: "pipeline_v1", resource_id: "p1" });
+    expect(last()).toMatchObject({ method: "DELETE", path: "/v1/orgs/default/projects/test-project/pipelines/p1" });
+  });
+
+  it("omitted scope without org/project defaults fails writes instead of widening scope", async () => {
+    const { server, request } = await setup({ HARNESS_ORG: undefined, HARNESS_PROJECT: undefined });
+    for (const [tool, args] of [
+      ["harness_create", { resource_type: "pipeline_v1", body }],
+      ["harness_update", { resource_type: "pipeline_v1", resource_id: "p1", body }],
+      ["harness_delete", { resource_type: "pipeline_v1", resource_id: "p1" }],
+    ] as const) {
+      const result = await server.call(tool, args);
+      expect(result.isError).toBe(true);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(["account", "org"])("harness_execute run is project-only: rejects resource_scope=%s", async (scope) => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", {
+      resource_type: "pipeline_v1",
+      action: "run",
+      resource_id: "p1",
+      resource_scope: scope,
+      org_id: "myorg",
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("project-scope only");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("v0 pipeline writes reject account scope through the public handlers", async () => {
+    const { server, request } = await setup();
+    const create = await server.call("harness_create", { resource_type: "pipeline", resource_scope: "account", body: { yaml: "pipeline:\n  identifier: p\n" } });
+    const del = await server.call("harness_delete", { resource_type: "pipeline", resource_scope: "account", resource_id: "p1" });
+    expect(create.isError).toBe(true);
+    expect(del.isError).toBe(true);
+    expect(request).not.toHaveBeenCalled();
   });
 });
