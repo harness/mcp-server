@@ -22,7 +22,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from pydantic import AnyUrl, BaseModel
@@ -119,6 +119,23 @@ async def run_case(client, session, model, tools, system_prompt, task, version, 
             "tool_calls": calls, "final": final}, usage
 
 
+def build_anthropic_client(model: str) -> tuple[AsyncAnthropic, str]:
+    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    base_url = (os.environ.get("ANTHROPIC_BASE_URL") or "").strip() or None
+    if base_url and key.startswith(("pat.", "sat.")):
+        async def _rewrite(req):
+            req.headers.pop("authorization", None)
+            req.headers["anthropic-version"] = os.environ.get("ANTHROPIC_API_VERSION", "vertex-2023-10-16")
+            req.headers["x-api-key"] = key
+            req.headers.setdefault("x-source", "harness-evals")
+            req.headers.setdefault("x-source-class", "LocalDev")
+
+        wire_model = model if "/" in model else f"online/anthropic/{model}"
+        http_client = DefaultAsyncHttpxClient(event_hooks={"request": [_rewrite]}, timeout=180.0)
+        return AsyncAnthropic(api_key="unused", base_url=base_url, http_client=http_client), wire_model
+    return AsyncAnthropic(), model
+
+
 async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", choices=["v0", "v1"], default="v0")
@@ -147,7 +164,7 @@ async def main() -> None:
            "HARNESS_SCHEMA_MODE": args.mode, "HARNESS_MCP_SKILLS": "auto" if args.skills == "on" else "off",
            "LOG_LEVEL": "error"}
     params = StdioServerParameters(command="node", args=[str(args.build)], env=env)
-    client = AsyncAnthropic()
+    client, wire_model = build_anthropic_client(args.model)
 
     async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
         await session.initialize()
@@ -169,7 +186,7 @@ async def main() -> None:
 
         async def one(t):
             async with sem:
-                return await run_case(client, session, args.model, tools, system_prompt, t, args.version, args.build)
+                return await run_case(client, session, wire_model, tools, system_prompt, t, args.version, args.build)
 
         started = time.time()
         results = await asyncio.gather(*(one(t) for t in tasks))

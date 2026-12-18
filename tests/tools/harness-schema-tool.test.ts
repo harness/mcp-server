@@ -1,3 +1,4 @@
+import { Ajv } from "@modelcontextprotocol/server/validators/ajv";
 import { toolHandlerContext } from "../helpers/request-context.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
@@ -816,5 +817,106 @@ describe("extractLiveSchema", () => {
   it("extracts stringified schema", () => {
     const schema = { definitions: { foo: { type: "object" } } };
     expect(extractLiveSchema({ data: JSON.stringify(schema) })).toEqual(schema);
+  });
+});
+
+describe("pipeline_v1 schema, discovery, authoring_notes, and evaluator parity", () => {
+  it("keeps ServiceV1.items and EnvironmentV1.items aligned across bundled schema, harness_schema, and YAML validation", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const {
+      PINNED_PIPELINE_SCHEMA_PROVENANCE,
+      computeBundledSchemaDigest,
+      validatePipelineV1SchemaInvariants,
+    } = await import("../../scripts/sync-schemas-lib.js");
+    const pipelineV1 = (await import("../../src/data/schemas/v1/pipeline.js")).default;
+
+    const server = makeMcpServer();
+    registerSchemaTool(server, undefined, undefined, undefined);
+
+    const summary = parseResult(
+      await server.call("harness_schema", { resource_type: "pipeline_v1" }),
+    ) as { authoring_notes?: string[] };
+    expect(summary.authoring_notes).toBeDefined();
+    expect(validatePipelineV1SchemaInvariants(pipelineV1, summary.authoring_notes)).toEqual({
+      valid: true,
+      errors: [],
+    });
+
+    const serviceLookup = parseResult(
+      await server.call("harness_schema", { resource_type: "pipeline_v1", path: "ServiceV1" }),
+    ) as { path: string; schema: { required?: string[]; properties?: Record<string, unknown> } };
+    expect(serviceLookup.path).toBe("stages.unified.ServiceV1");
+    expect(serviceLookup.schema.required).toContain("items");
+    expect(serviceLookup.schema.properties).toHaveProperty("items");
+    expect(serviceLookup.schema.properties).not.toHaveProperty("id");
+
+    const envLookup = parseResult(
+      await server.call("harness_schema", { resource_type: "pipeline_v1", path: "EnvironmentV1" }),
+    ) as { path: string; schema: { oneOf?: Array<{ required?: string[] }> } };
+    expect(envLookup.path).toBe("stages.unified.EnvironmentV1");
+    expect(envLookup.schema.oneOf?.map((b) => b.required?.[0])).toEqual(["items", "group", "filters"]);
+
+    const stripNestedSchemaKeys = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(stripNestedSchemaKeys);
+      if (node && typeof node === "object") {
+        return Object.fromEntries(
+          Object.entries(node as Record<string, unknown>)
+            .filter(([k]) => k !== "$schema")
+            .map(([k, v]) => [k, stripNestedSchemaKeys(v)]),
+        );
+      }
+      return node;
+    };
+    const ajv = new Ajv({ strict: false, allErrors: false, validateFormats: false, code: { optimize: false } });
+    const validate = ajv.compile(stripNestedSchemaKeys(pipelineV1) as Record<string, unknown>);
+
+    const validCdDoc = {
+      pipeline: {
+        id: "deploy_svc",
+        name: "Deploy Service",
+        stages: [
+          {
+            id: "deploy_prod",
+            service: { items: ["payments_api"] },
+            environment: { items: [{ id: "prod", "deploy-to": "prod_k8s" }] },
+            steps: [{ id: "rollout", run: { script: "echo deploy" } }],
+          },
+        ],
+      },
+    };
+    expect(validate(validCdDoc)).toBe(true);
+
+    for (const invalidStage of [
+      {
+        id: "bad_svc_str",
+        service: "payments_api",
+        environment: { items: [{ id: "prod", "deploy-to": "prod_k8s" }] },
+        steps: [{ id: "rollout", run: { script: "echo deploy" } }],
+      },
+      {
+        id: "bad_svc_id",
+        service: { id: "payments_api" },
+        environment: { items: [{ id: "prod", "deploy-to": "prod_k8s" }] },
+        steps: [{ id: "rollout", run: { script: "echo deploy" } }],
+      },
+      {
+        id: "bad_env_id",
+        service: { items: ["payments_api"] },
+        environment: { id: "prod", "deploy-to": "prod_k8s" },
+        steps: [{ id: "rollout", run: { script: "echo deploy" } }],
+      },
+    ]) {
+      expect(
+        validate({ pipeline: { id: "deploy_svc", name: "Deploy Service", stages: [invalidStage] } }),
+      ).toBe(false);
+    }
+
+    const evalValidatorPath = join(import.meta.dirname, "../../evals/pipeline-authoring/validate.py");
+    const evalValidatorSource = readFileSync(evalValidatorPath, "utf8");
+    expect(evalValidatorSource).toContain('JSON.stringify((await import(process.argv[1])).default)');
+    expect(computeBundledSchemaDigest(pipelineV1)).toBe(
+      PINNED_PIPELINE_SCHEMA_PROVENANCE.scoringDigests.v1,
+    );
   });
 });

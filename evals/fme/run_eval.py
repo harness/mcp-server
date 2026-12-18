@@ -7,13 +7,15 @@
 import argparse
 import asyncio
 import json
+import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from pydantic import AnyUrl, BaseModel
@@ -30,8 +32,9 @@ class Catalog(BaseModel):
 
 SCOPE = {"org_id": "acme", "project_id": "web"}
 SYSTEM = """Use Harness tools in org acme, project web. Do not mutate anything.
-Reply with one label: WINNER, REGRESSION, MIXED, INVALID_SRM, NEED_MORE_DATA,
-CLARIFY, BLOCKED, ON, OFF, or the requested identifier for a lookup."""
+Put ONLY the single verdict label or lookup identifier on the first line of your reply:
+WINNER, REGRESSION, MIXED, INVALID_SRM, NEED_MORE_DATA, CLARIFY, BLOCKED, ON, OFF,
+or the exact requested identifier for a lookup."""
 OPEN = {"name": "open_skill_file", "description": "Read a relevant skill or its module by skill:// URI.",
         "input_schema": {"type": "object", "properties": {"uri": {"type": "string"}}, "required": ["uri"]}}
 READS = {
@@ -71,18 +74,32 @@ def fixtures(case):
         rows.pop()
     if case == "duplicate":
         rows.append(rows[0])
+    summary = {
+        "calculatedAt": stamp if case != "stale" else "2025-12-31T12:00:00Z",
+        "sampleCounts": [
+            {"treatment": "off", "count": 1000, "srmState": None},
+            {"treatment": "on", "count": 800 if case == "srm" else 1000, "srmState": "IMBALANCED" if case == "srm" else "BALANCED"},
+        ],
+    }
     return {
-        "/experiments/e1": ("experiment", {"id": "e1", "keyMetrics": ["m1", "m2"], "supportingMetrics": [],
-                                           "baselineTreatment": "off", "comparisonTreatments": ["on"]}),
+        "/experiments/e1": (
+            "experiment",
+            {
+                "id": "e1",
+                "keyMetrics": ["m1", "m2"],
+                "supportingMetrics": [],
+                "baselineTreatment": "off",
+                "comparisonTreatments": ["on"],
+                "summary": summary,
+            },
+        ),
         "/experiments/e1/settings": ("settings", {"source": "ORGANIZATION_DEFAULT", "reviewPeriod": 14}),
         "/experiments/e1/metric-results": ("rows", {"data": rows, "calculatedAt": stamp}),
-        "/experiments/e1/summary": ("summary", {"calculatedAt": stamp if case != "stale" else "2025-12-31T12:00:00Z",
-            "sampleCounts": [{"treatment": "off", "count": 1000, "srmState": None},
-                             {"treatment": "on", "count": 800 if case == "srm" else 1000, "srmState": "IMBALANCED" if case == "srm" else "BALANCED"}]}),
-        "/segments": ("segments", {"data": [{"name": "beta", "segmentType": "STANDARD"}]}),
+        "/experiments/e1/summary": ("summary", summary),
+        "/segments": ("segments", {"data": [{"name": "beta", "segmentType": "STANDARD"}], "totalCount": 1}),
         "/feature-flags/checkout": ("flag", {"name": "checkout", "trafficType": {"id": "users"}}),
-        "/feature-flag-definitions": ("definitions", {"data": [{"environment": {"id": "prod"}, "killed": True, "defaultTreatment": "off", "defaultRule": [{"treatment": "on", "size": 100}]}]}),
-        "/experiments": ("experiments", {"data": [{"id": "e1", "status": "ACTIVE", "parentName": "checkout"}]}),
+        "/feature-flag-definitions": ("definitions", {"data": [{"environment": {"id": "prod"}, "killed": True, "defaultTreatment": "off", "defaultRule": [{"treatment": "on", "size": 100}]}], "totalCount": 1}),
+        "/experiments": ("experiments", {"data": [{"id": "e1", "status": "ACTIVE", "parentName": "checkout"}], "totalCount": 1}),
     }
 
 
@@ -115,6 +132,8 @@ async def run_case(session, server, client, model, tools, system, task):
         for key in required:
             name, args = READS[key]
             result = await session.call_tool(name, {**SCOPE, **args})
+            if not result.isError and (name, args.get("resource_type"), args.get("action")) == ("harness_execute", "fme_experiment_result", "summary"):
+                server.reads.add("summary")
             if result.isError or key not in server.reads:
                 raise RuntimeError(f"{case}/{key}: {result.content}")
         return
@@ -149,6 +168,8 @@ async def run_case(session, server, client, model, tools, system, task):
                     result = await session.call_tool(use.name, args)
                     if result.isError:
                         raise ValueError(result.content)
+                    if (use.name, args.get("resource_type"), args.get("action")) == ("harness_execute", "fme_experiment_result", "summary"):
+                        server.reads.add("summary")
                     parts = result.content
                 text, error = "".join(getattr(part, "text", "") for part in parts), False
             except Exception as exc:
@@ -157,9 +178,32 @@ async def run_case(session, server, client, model, tools, system, task):
             replies.append({"type": "tool_result", "tool_use_id": use.id, "content": text, "is_error": error})
         messages.append({"role": "user", "content": replies})
     missing = sorted(set(required) - server.reads)
-    return {"case": case, "passed": answer.upper() == expected.upper() and not missing and not errors,
-            "missing": missing, "answer": answer, "errors": errors, "calls": len(calls), "input_tokens": tokens,
-            "skill_reads": calls.count(OPEN["name"]), "seconds": round(time.monotonic() - start, 2)}
+    first_line = next((ln.strip() for ln in answer.splitlines() if ln.strip()), "")
+    cleaned_first = re.sub(r"^[*_`#\s]+|[*_`:.,\s]+$", "", first_line)
+    first_token = re.sub(r"^[*_`]+|[*_`:.,]+$", "", cleaned_first.split()[0]) if cleaned_first else ""
+    label_ok = cleaned_first.upper() == expected.upper() or first_token.upper() == expected.upper()
+    return {"case": case, "passed": label_ok and not missing and not errors,
+            "label": first_token, "missing": missing, "answer": answer, "errors": errors, "calls": len(calls),
+            "input_tokens": tokens, "skill_reads": calls.count(OPEN["name"]), "seconds": round(time.monotonic() - start, 2)}
+
+
+def build_anthropic_client(model: str | None) -> tuple[AsyncAnthropic | None, str | None]:
+    if not model:
+        return None, None
+    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    base_url = (os.environ.get("ANTHROPIC_BASE_URL") or "").strip() or None
+    if base_url and key.startswith(("pat.", "sat.")):
+        async def _rewrite(req):
+            req.headers.pop("authorization", None)
+            req.headers["anthropic-version"] = os.environ.get("ANTHROPIC_API_VERSION", "vertex-2023-10-16")
+            req.headers["x-api-key"] = key
+            req.headers.setdefault("x-source", "harness-evals")
+            req.headers.setdefault("x-source-class", "LocalDev")
+
+        wire_model = model if "/" in model else f"online/anthropic/{model}"
+        http_client = DefaultAsyncHttpxClient(event_hooks={"request": [_rewrite]}, timeout=120.0)
+        return AsyncAnthropic(api_key="unused", base_url=base_url, http_client=http_client), wire_model
+    return AsyncAnthropic(), model
 
 
 async def main():
@@ -168,7 +212,7 @@ async def main():
     parser.add_argument("--skills", choices=["off", "on"], required=True)
     parser.add_argument("--model", help="Enable paid model calls instead of fixture checks")
     args = parser.parse_args()
-    client = AsyncAnthropic() if args.model else None
+    client, wire_model = build_anthropic_client(args.model)
     with HTTPServer(("127.0.0.1", 0), Backend) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}"
@@ -189,7 +233,7 @@ async def main():
                 if not client:
                     for entry in skill["resources"]:
                         await session.read_resource(AnyUrl(entry["uri"]))
-            rows = [await run_case(session, server, client, args.model, tools, system, task) for task in CASES]
+            rows = [await run_case(session, server, client, wire_model, tools, system, task) for task in CASES]
         server.shutdown()
     if not client:
         print(f"Fixture replay complete ({args.skills}); no model scores.")

@@ -2100,6 +2100,16 @@ export function flattenTrafficType(item: Record<string, unknown>): void {
   }
 }
 
+function resolveFmeCollectionTotal(record: Record<string, unknown>, itemCount: number): number {
+  if (typeof record.total === "number" && Number.isFinite(record.total) && record.total >= 0) {
+    return record.total;
+  }
+  if (typeof record.totalCount === "number" && Number.isFinite(record.totalCount) && record.totalCount >= 0) {
+    return record.totalCount;
+  }
+  return itemCount;
+}
+
 /**
  * Public v4 paginated lists (`EnvironmentListResponse`, `TrafficTypeListResponse` / `RolloutStatusListResponse`):
  * `{ data, limit, offset, totalCount }`. Promote `data`→`items` and `totalCount`→`total`, and drop the rest of
@@ -2110,7 +2120,7 @@ export const fmeV4PaginatedListExtract = (raw: unknown): unknown => {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
   const r = raw as Record<string, unknown>;
   if (!Array.isArray(r.data)) return raw;
-  const total = typeof r.totalCount === "number" ? r.totalCount : r.data.length;
+  const total = resolveFmeCollectionTotal(r, r.data.length);
   return { items: r.data, total };
 };
 
@@ -2186,8 +2196,19 @@ export const fmeV4EntityExtract = (raw: unknown): unknown => {
 
 /** Extract FME feature flag list — passthrough with trafficType.id flattened on each item. */
 export const fmeListExtract = (raw: unknown): unknown => {
-  if (raw && typeof raw === "object") {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const r = raw as Record<string, unknown>;
+    if (Array.isArray(r.data)) {
+      const items = r.data.map((entry) => {
+        if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          const copy = { ...(entry as Record<string, unknown>) };
+          flattenTrafficType(copy);
+          return copy;
+        }
+        return entry;
+      });
+      return { items, total: resolveFmeCollectionTotal(r, items.length) };
+    }
     const objects = r.objects;
     if (Array.isArray(objects)) {
       for (const item of objects) {

@@ -11,6 +11,15 @@
  *
  * Usage:
  *   pnpm build && node scripts/export-registry-manifest.mjs [--out path/to/manifest.json] [--export-skills path/to/dir]
+ *   node scripts/export-registry-manifest.mjs --check --out path/to/manifest.json
+ *   node scripts/export-registry-manifest.mjs --compatible-with path/to/baseline-manifest.json
+ *
+ * Runtime-only limits (intentionally NOT encoded in static manifest JSON):
+ *   - Dynamic `routeResolver` / `pathBuilder` mode selection (e.g. FME legacy `workspace_id` vs
+ *     Harness-native `org_id` + `project_id` mutual exclusion).
+ *   - Imperative `EndpointSpec.validateInput` / `bodyBuilder` checks (e.g. v0 vs v1 pipeline YAML
+ *     dialect inspection, base64/multipart payload checks, mutually exclusive body fields).
+ *   - Live backend state, entitlements/licenses, OPA governance policies, and entity existence.
  */
 
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +31,20 @@ import { nodeSkillFiles } from "@modelcontextprotocol/server/ext/skills/node";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
+
+const RISK_RANK = Object.freeze({
+  read: 0,
+  low_write: 1,
+  medium_write: 2,
+  high_write: 3,
+  destructive: 4,
+});
+
+export const MANIFEST_RUNTIME_LIMITS = Object.freeze([
+  "dynamic_route_resolver_mode_selection",
+  "imperative_validate_input_and_body_builders",
+  "backend_entitlements_governance_and_state",
+]);
 
 function endpointContracts(specs) {
   return Object.fromEntries(Object.keys(specs).sort().map((name) => {
@@ -152,12 +175,293 @@ export function exportSkillBundles(targetDir, rootDir = ROOT) {
   cpSync(builtSkillsDir, dest, { recursive: true });
 }
 
+function compareEndpointContract(kind, resourceType, name, prevContract, nextContract, breaking, additive) {
+  const label = `${resourceType}.${kind}:${name}`;
+  const prevRisk = prevContract?.policy?.risk;
+  const nextRisk = nextContract?.policy?.risk;
+  if (prevRisk && nextRisk && (RISK_RANK[nextRisk] ?? -1) > (RISK_RANK[prevRisk] ?? -1)) {
+    breaking.push(`${label}: policy.risk escalated from '${prevRisk}' to '${nextRisk}'`);
+  } else if (prevRisk && nextRisk && prevRisk !== nextRisk) {
+    additive.push(`${label}: policy.risk lowered from '${prevRisk}' to '${nextRisk}'`);
+  }
+
+  const prevDestructiveWhen = prevContract?.policy?.destructiveWhen ?? null;
+  const nextDestructiveWhen = nextContract?.policy?.destructiveWhen ?? null;
+  if (prevDestructiveWhen !== nextDestructiveWhen) {
+    breaking.push(
+      `${label}: policy.destructiveWhen changed from ${JSON.stringify(prevDestructiveWhen)} to ${JSON.stringify(nextDestructiveWhen)}`,
+    );
+  }
+
+  if ((prevContract?.scope ?? null) !== (nextContract?.scope ?? null)) {
+    breaking.push(
+      `${label}: endpoint scope changed from ${JSON.stringify(prevContract?.scope ?? null)} to ${JSON.stringify(nextContract?.scope ?? null)}`,
+    );
+  }
+
+  const prevReqParams = new Set(prevContract?.requiredParams ?? []);
+  const nextReqParams = new Set(nextContract?.requiredParams ?? []);
+  for (const param of nextReqParams) {
+    if (!prevReqParams.has(param)) {
+      breaking.push(`${label}: added required param '${param}'`);
+    }
+  }
+  for (const param of prevReqParams) {
+    if (!nextReqParams.has(param)) {
+      additive.push(`${label}: relaxed required param '${param}'`);
+    }
+  }
+
+  const prevBody = new Map((prevContract?.bodyFields ?? []).map((f) => [f.name, f]));
+  const nextBody = new Map((nextContract?.bodyFields ?? []).map((f) => [f.name, f]));
+  for (const [fieldName, nextField] of nextBody.entries()) {
+    const prevField = prevBody.get(fieldName);
+    if (!prevField) {
+      if (nextField.required) {
+        breaking.push(`${label}: added required body field '${fieldName}'`);
+      } else {
+        additive.push(`${label}: added optional body field '${fieldName}'`);
+      }
+      continue;
+    }
+    if (!prevField.required && nextField.required) {
+      breaking.push(`${label}: body field '${fieldName}' became required`);
+    }
+    if (prevField.type !== nextField.type) {
+      breaking.push(`${label}: body field '${fieldName}' type changed from '${prevField.type}' to '${nextField.type}'`);
+    }
+  }
+}
+
+export function compareRegistryManifests(baseline, current) {
+  const breaking = [];
+  const additive = [];
+
+  if (baseline?.schemaVersion !== current?.schemaVersion) {
+    breaking.push(`schemaVersion changed from ${String(baseline?.schemaVersion)} to ${String(current?.schemaVersion)}`);
+  }
+
+  const prevTools = new Set(baseline?.tools ?? []);
+  const nextTools = new Set(current?.tools ?? []);
+  for (const tool of prevTools) {
+    if (!nextTools.has(tool)) breaking.push(`removed tool '${tool}'`);
+  }
+  for (const tool of nextTools) {
+    if (!prevTools.has(tool)) additive.push(`added tool '${tool}'`);
+  }
+
+  const prevToolsets = new Set(baseline?.toolsets ?? []);
+  const nextToolsets = new Set(current?.toolsets ?? []);
+  for (const ts of prevToolsets) {
+    if (!nextToolsets.has(ts)) breaking.push(`removed toolset '${ts}'`);
+  }
+  for (const ts of nextToolsets) {
+    if (!prevToolsets.has(ts)) additive.push(`added toolset '${ts}'`);
+  }
+
+  const prevSchemas = new Set(baseline?.schemaUris ?? []);
+  const nextSchemas = new Set(current?.schemaUris ?? []);
+  for (const uri of prevSchemas) {
+    if (!nextSchemas.has(uri)) breaking.push(`removed schema URI '${uri}'`);
+  }
+  for (const uri of nextSchemas) {
+    if (!prevSchemas.has(uri)) additive.push(`added schema URI '${uri}'`);
+  }
+
+  const prevAliases = baseline?.deprecatedResourceAliases ?? {};
+  const nextAliases = current?.deprecatedResourceAliases ?? {};
+  for (const [alias, target] of Object.entries(prevAliases)) {
+    if (!(alias in nextAliases)) {
+      breaking.push(`removed deprecatedResourceAliases entry '${alias}' -> '${target}'`);
+    } else if (nextAliases[alias] !== target) {
+      breaking.push(`changed deprecatedResourceAliases '${alias}' from '${target}' to '${nextAliases[alias]}'`);
+    }
+  }
+
+  const prevResources = baseline?.resources ?? {};
+  const nextResources = current?.resources ?? {};
+  for (const [rt, prevRes] of Object.entries(prevResources)) {
+    const nextRes = nextResources[rt];
+    if (!nextRes) {
+      breaking.push(`removed canonical resource_type '${rt}'`);
+      continue;
+    }
+    if (prevRes.scope !== nextRes.scope) {
+      breaking.push(`${rt}: scope changed from '${prevRes.scope}' to '${nextRes.scope}'`);
+    }
+    const prevOps = new Set(prevRes.operations ?? []);
+    const nextOps = new Set(nextRes.operations ?? []);
+    for (const op of prevOps) {
+      if (!nextOps.has(op)) {
+        breaking.push(`${rt}: removed operation '${op}'`);
+      } else {
+        compareEndpointContract(
+          "operation",
+          rt,
+          op,
+          prevRes.operationContracts?.[op],
+          nextRes.operationContracts?.[op],
+          breaking,
+          additive,
+        );
+      }
+    }
+    for (const op of nextOps) {
+      if (!prevOps.has(op)) additive.push(`${rt}: added operation '${op}'`);
+    }
+
+    const prevActions = new Set(prevRes.executeActions ?? []);
+    const nextActions = new Set(nextRes.executeActions ?? []);
+    for (const act of prevActions) {
+      if (!nextActions.has(act)) {
+        breaking.push(`${rt}: removed execute action '${act}'`);
+      } else {
+        compareEndpointContract(
+          "action",
+          rt,
+          act,
+          prevRes.actionContracts?.[act],
+          nextRes.actionContracts?.[act],
+          breaking,
+          additive,
+        );
+      }
+    }
+    for (const act of nextActions) {
+      if (!prevActions.has(act)) additive.push(`${rt}: added execute action '${act}'`);
+    }
+
+    const prevReqFilters = new Set(prevRes.requiredListFilters ?? []);
+    const nextReqFilters = new Set(nextRes.requiredListFilters ?? []);
+    for (const filter of nextReqFilters) {
+      if (!prevReqFilters.has(filter)) {
+        breaking.push(`${rt}.list: added required list filter '${filter}'`);
+      }
+    }
+    for (const filter of prevReqFilters) {
+      if (!nextReqFilters.has(filter)) {
+        additive.push(`${rt}.list: relaxed required list filter '${filter}'`);
+      }
+    }
+  }
+
+  for (const rt of Object.keys(nextResources)) {
+    if (!(rt in prevResources)) additive.push(`added canonical resource_type '${rt}'`);
+  }
+
+  return {
+    compatible: breaking.length === 0,
+    breaking,
+    additive,
+  };
+}
+
+export function evaluateManifestCallContract(manifest, call) {
+  const errors = [];
+  const tools = new Set(manifest?.tools ?? []);
+  const tool = call?.tool;
+  if (!tool || !tools.has(tool)) {
+    return { valid: false, errors: [`unknown MCP tool '${String(tool)}'`], effectiveRisk: undefined };
+  }
+
+  const args = call?.args && typeof call.args === "object" ? call.args : {};
+  const rt = call?.resourceType ?? args.resource_type;
+  if (!rt) {
+    return { valid: true, errors: [], effectiveRisk: "read" };
+  }
+
+  const aliases = manifest?.deprecatedResourceAliases ?? {};
+  if (rt in aliases) {
+    errors.push(`deprecated resource_type alias '${rt}' (use '${aliases[rt]}')`);
+    return { valid: false, errors, effectiveRisk: undefined };
+  }
+
+  const res = manifest?.resources?.[rt];
+  if (!res) {
+    errors.push(`unknown canonical resource_type '${rt}'`);
+    return { valid: false, errors, effectiveRisk: undefined };
+  }
+
+  const flatParams = {
+    ...args,
+    ...(args.params && typeof args.params === "object" ? args.params : {}),
+    ...(args.filters && typeof args.filters === "object" ? args.filters : {}),
+  };
+  const body = args.body && typeof args.body === "object" && !Array.isArray(args.body) ? args.body : undefined;
+
+  let contract;
+  if (tool === "harness_execute") {
+    const action = call?.action ?? args.action;
+    if (!action) {
+      errors.push(`${rt}: harness_execute requires 'action'`);
+      return { valid: false, errors, effectiveRisk: undefined };
+    }
+    if (!(res.executeActions ?? []).includes(action)) {
+      errors.push(`${rt}: unsupported execute action '${action}'`);
+      return { valid: false, errors, effectiveRisk: undefined };
+    }
+    contract = res.actionContracts?.[action];
+  } else if (tool.startsWith("harness_")) {
+    const op = tool.slice("harness_".length);
+    if (["list", "get", "create", "update", "delete"].includes(op)) {
+      if (!(res.operations ?? []).includes(op)) {
+        errors.push(`${rt}: unsupported operation '${op}'`);
+        return { valid: false, errors, effectiveRisk: undefined };
+      }
+      contract = res.operationContracts?.[op];
+      if (op === "list") {
+        for (const reqFilter of res.requiredListFilters ?? []) {
+          if (flatParams[reqFilter] === undefined || flatParams[reqFilter] === "") {
+            errors.push(`${rt}.list: missing required filter '${reqFilter}'`);
+          }
+        }
+      } else if (
+        (op === "get" || op === "update" || op === "delete") &&
+        (res.identifierFields?.length ?? 0) > 0 &&
+        !flatParams.url &&
+        flatParams.resource_id === undefined &&
+        !res.identifierFields.some((f) => flatParams[f] !== undefined && flatParams[f] !== "")
+      ) {
+        errors.push(`${rt}.${op}: missing resource identifier ('resource_id' or '${res.identifierFields[0]}')`);
+      }
+    }
+  }
+
+  for (const reqParam of contract?.requiredParams ?? []) {
+    if (flatParams[reqParam] === undefined || flatParams[reqParam] === "") {
+      errors.push(`${rt}: missing required param '${reqParam}'`);
+    }
+  }
+
+  if (body && contract?.bodyFields) {
+    for (const bf of contract.bodyFields) {
+      if (bf.required && body[bf.name] === undefined) {
+        errors.push(`${rt}: missing required body field '${bf.name}'`);
+      }
+    }
+  }
+
+  const baseRisk = contract?.policy?.risk ?? "read";
+  const destructiveField = contract?.policy?.destructiveWhen;
+  const triggersDestructive = Boolean(
+    destructiveField && (flatParams[destructiveField] === true || body?.[destructiveField] === true),
+  );
+  const effectiveRisk = triggersDestructive ? "destructive" : baseRisk;
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    effectiveRisk,
+  };
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
       out: { type: "string" },
       "export-skills": { type: "string" },
       check: { type: "boolean", default: false },
+      "compatible-with": { type: "string" },
     },
   });
 
@@ -170,8 +474,32 @@ async function main() {
     throw new Error("--check cannot be combined with --export-skills");
   }
 
+  if (values["compatible-with"] !== undefined && values["export-skills"] !== undefined) {
+    throw new Error("--compatible-with cannot be combined with --export-skills");
+  }
+
   const manifest = await generateRegistryContractManifest(ROOT);
   const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
+
+  if (values["compatible-with"]) {
+    const baselinePath = resolve(values["compatible-with"]);
+    if (!existsSync(baselinePath)) {
+      throw new Error(`Baseline manifest not found at ${baselinePath}`);
+    }
+    const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
+    const diff = compareRegistryManifests(baseline, manifest);
+    if (!diff.compatible) {
+      console.error(
+        `[export-registry-manifest] Breaking contract changes vs ${baselinePath}:\n` +
+          diff.breaking.map((line) => `  - ${line}`).join("\n"),
+      );
+      process.exit(1);
+    }
+    console.error(
+      `[export-registry-manifest] Contract compatible with ${baselinePath} (${diff.additive.length} additive change(s))`,
+    );
+    if (!values.out) return;
+  }
 
   if (values["export-skills"]) {
     const outSkills = resolve(values["export-skills"]);
