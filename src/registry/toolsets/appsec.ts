@@ -15,6 +15,13 @@ import {
   appsecTrendListExtract,
   appsecDatatypesListExtract,
   appsecDatatypeGetExtract,
+  appsecAuthHooksListExtract,
+  appsecAuthHookGetExtract,
+  appsecPluginsListExtract,
+  appsecPluginGetExtract,
+  appsecRedAgentCreateExtract,
+  appsecRedAgentUpdateExtract,
+  appsecRedAgentDeleteExtract,
   compactAppSecItem,
 } from "../extractors.js";
 import {
@@ -31,6 +38,13 @@ import {
   buildApiSpansListBody,
   buildApiSpecGetBody,
   buildAstScanGetBody,
+  buildAuthHookGetBody,
+  buildAuthHooksListBody,
+  buildPluginGetBody,
+  buildPluginsListBody,
+  buildRedAgentCreateBody,
+  buildRedAgentDeleteBody,
+  buildRedAgentUpdateBody,
   buildAstScanListBody,
   buildDatatypesBody,
   buildEntityGetBody,
@@ -47,6 +61,73 @@ import {
 } from "../appsec/builders.js";
 
 export { resolveAppSecTimeWindow };
+
+const RED_AGENT_BODY_SCHEMA = {
+  description:
+    "Red agent definition. Give authHookIds or skipAuthHook=true. GraphQL field names; snake_case aliases " +
+    "(auth_hook_ids, skip_auth_hook, cron_expression) are accepted.",
+  fields: [
+    { name: "name", type: "string" as const, required: true, description: "Red agent name" },
+    {
+      name: "environmentId",
+      type: "string" as const,
+      required: true,
+      description: "Environment the red agent tests (the Traceable environment name, e.g. 'prod'). Fixed after create",
+    },
+    {
+      name: "goal",
+      type: "string" as const,
+      required: true,
+      description: "What the red agent should test, in natural language (e.g. 'Find BOLA issues in the orders APIs')",
+    },
+    {
+      name: "authHookIds",
+      type: "array" as const,
+      required: false,
+      itemType: "string",
+      description:
+        "Auth hook IDs the agent authenticates with. Resolve hook names to IDs with harness_list(resource_type='appsec_ast_auth_hook', filters={names: '...'})",
+    },
+    {
+      name: "skipAuthHook",
+      type: "boolean" as const,
+      required: false,
+      description: "Run without any auth hook (unauthenticated testing). Cannot be combined with authHookIds",
+    },
+    {
+      name: "cronExpression",
+      type: "string" as const,
+      required: false,
+      description: "Quartz-style 6-7 field schedule (e.g. '0 0 2 * * ?' = daily 02:00). Omit for no schedule",
+    },
+  ],
+};
+
+/**
+ * Update takes the create fields except environmentId (fixed after create), all optional: only the ones sent are
+ * changed.
+ */
+const RED_AGENT_UPDATE_DESCRIPTIONS: Record<string, string> = {
+  authHookIds: "Replacement auth hook IDs (non-empty); also turns skipAuthHook off",
+  skipAuthHook: "true clears the auth hooks (unauthenticated testing); false alone changes nothing",
+  cronExpression:
+    "New Quartz-style 6-7 field schedule (e.g. '0 0 2 * * ?' = daily 02:00). An update cannot remove a schedule",
+};
+
+const RED_AGENT_UPDATE_BODY_SCHEMA = {
+  ...RED_AGENT_BODY_SCHEMA,
+  description:
+    "Fields to change on the red agent. Send only what should change; anything omitted keeps its current value. " +
+    "The environment cannot be changed. snake_case aliases (auth_hook_ids, skip_auth_hook, cron_expression) are " +
+    "accepted.",
+  fields: RED_AGENT_BODY_SCHEMA.fields
+    .filter((field) => field.name !== "environmentId")
+    .map((field) => ({
+      ...field,
+      required: false,
+      ...(RED_AGENT_UPDATE_DESCRIPTIONS[field.name] ? { description: RED_AGENT_UPDATE_DESCRIPTIONS[field.name] } : {}),
+    })),
+};
 
 const TIME_WINDOW_FILTER_FIELDS: FilterFieldSpec[] = [
   {
@@ -71,7 +152,8 @@ export const appsecToolset: ToolsetDefinition = {
   displayName: "Application & API Security",
   description:
     "Traceable Application & API Security — discover API endpoints, OpenAPI specs, sample spans, " +
-    "sensitive data types (PII), runtime threat activities, security events, AST scans, and inventory trends.",
+    "sensitive data types (PII), runtime threat activities, security events, AST scans, AST auth hooks and " +
+    "test plugins, and inventory trends; create, update, and delete AST red agents.",
   optIn: true,
   resources: [
     // 1. appsec_api
@@ -600,6 +682,141 @@ export const appsecToolset: ToolsetDefinition = {
           responseExtractor: appsecDatatypeGetExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           description: "Get details for a single sensitive data type by datatype_id",
+        },
+      },
+    },
+
+    // 11. appsec_ast_auth_hook
+    {
+      resourceType: "appsec_ast_auth_hook",
+      displayName: "AppSec AST Auth Hook",
+      description:
+        "AST authentication hooks (`allAstHooksV2`) that scans and red agents use to log in. Hook names are unique per " +
+        "tenant: list with filters.names to map the full or partial names a user gives to hook IDs before creating an " +
+        "appsec_ast_red_agent. If a name comes back in ambiguous_names, ask the user which candidate they meant. " +
+        "Returns metadata only (auth mechanism, mode, role, environments, last test status), never the hook script or " +
+        "credentials.",
+      toolset: "appsec",
+      scope: "account",
+      product: "appsec",
+      headerBasedScoping: true,
+      identifierFields: ["hook_id"],
+      compactItem: compactAppSecItem,
+      listFilterFields: [
+        {
+          name: "names",
+          description:
+            "Comma-separated hook names, full or partial (case-insensitive). An exact name wins; otherwise any hook " +
+            "whose name contains the term matches. Terms hitting several hooks are listed in ambiguous_names with their " +
+            "candidates; terms with no match are listed in unmatched_names",
+        },
+        { name: "ids", description: "Comma-separated hook IDs" },
+        { name: "environment_ids", description: "Comma-separated environment IDs the hook is scoped to" },
+      ],
+      operations: {
+        list: {
+          method: "POST",
+          path: GRAPHQL_PATH,
+          bodyBuilder: buildAuthHooksListBody,
+          responseExtractor: appsecAuthHooksListExtract,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          description: "List AST auth hooks, or resolve hook names to IDs (default 50 per page)",
+        },
+        get: {
+          method: "POST",
+          path: GRAPHQL_PATH,
+          bodyBuilder: buildAuthHookGetBody,
+          responseExtractor: appsecAuthHookGetExtract,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          description: "Get one AST auth hook's metadata by hook_id",
+        },
+      },
+    },
+
+    // 12. appsec_ast_plugin
+    {
+      resourceType: "appsec_ast_plugin",
+      displayName: "AppSec AST Test Plugin",
+      description:
+        "AST test plugins (`pluginOptions`): the system and custom security tests a scan or red agent can run, with " +
+        "category, detection type (ACTIVE/PASSIVE), readiness, and the vulnerability types each can raise. Use it to show " +
+        "users sample supported tests; red agents pick plugins themselves, so plugin names are not needed to create one.",
+      toolset: "appsec",
+      scope: "account",
+      product: "appsec",
+      headerBasedScoping: true,
+      identifierFields: ["plugin_name"],
+      compactItem: compactAppSecItem,
+      listFilterFields: [
+        { name: "names", description: "Comma-separated exact plugin names" },
+        { name: "environment_ids", description: "Comma-separated environment IDs (custom plugins scoped to them)" },
+        { name: "source_type", description: "Built-in or customer-defined plugins", enum: ["SYSTEM", "CUSTOM"] },
+        { name: "category", description: "Category name substring (e.g. 'injection', 'authorization')" },
+      ],
+      operations: {
+        list: {
+          method: "POST",
+          path: GRAPHQL_PATH,
+          bodyBuilder: buildPluginsListBody,
+          responseExtractor: appsecPluginsListExtract,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          description: "List AST test plugins (default 20 per page; pluginDetails omitted)",
+        },
+        get: {
+          method: "POST",
+          path: GRAPHQL_PATH,
+          bodyBuilder: buildPluginGetBody,
+          responseExtractor: appsecPluginGetExtract,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          description: "Get one AST test plugin by plugin_name, including pluginDetails",
+        },
+      },
+    },
+
+    // 13. appsec_ast_red_agent
+    {
+      resourceType: "appsec_ast_red_agent",
+      displayName: "AppSec AST Red Agent",
+      description:
+        "AI red agent that runs goal-driven AST security testing in one environment, optionally on a cron schedule. " +
+        "Create needs body.environmentId (ask the user if unstated). For named auth hooks, first " +
+        "harness_list(resource_type='appsec_ast_auth_hook', filters={names: '<a>,<b>'}) and pass the IDs as " +
+        "body.authHookIds, asking about any ambiguous_names (or set skipAuthHook=true). No list or get yet: keep the " +
+        "id returned by create for update or delete.",
+      toolset: "appsec",
+      scope: "account",
+      product: "appsec",
+      headerBasedScoping: true,
+      identifierFields: ["red_agent_id"],
+      operations: {
+        create: {
+          method: "POST",
+          path: GRAPHQL_PATH,
+          bodyBuilder: buildRedAgentCreateBody,
+          responseExtractor: appsecRedAgentCreateExtract,
+          bodySchema: RED_AGENT_BODY_SCHEMA,
+          validateInputBody: true,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          description: "Create a red agent; returns its id and name",
+        },
+        update: {
+          method: "POST",
+          path: GRAPHQL_PATH,
+          bodyBuilder: buildRedAgentUpdateBody,
+          responseExtractor: appsecRedAgentUpdateExtract,
+          bodySchema: RED_AGENT_UPDATE_BODY_SCHEMA,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          description:
+            "Change only the given fields of a red agent by red_agent_id (e.g. just cronExpression to reschedule, or " +
+            "just goal); omitted fields are left unchanged",
+        },
+        delete: {
+          method: "POST",
+          path: GRAPHQL_PATH,
+          bodyBuilder: buildRedAgentDeleteBody,
+          responseExtractor: appsecRedAgentDeleteExtract,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          description: "Delete a red agent by red_agent_id",
         },
       },
     },
