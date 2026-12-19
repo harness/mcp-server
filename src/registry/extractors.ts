@@ -1666,6 +1666,155 @@ export const chaosProbeListExtract = (raw: unknown): { items: unknown[]; total: 
   };
 };
 
+const APM_QUERY_KEEP = ["id", "name", "kind", "unit", "applicationName", "resultField", "expression"] as const;
+const DEFAULT_APM_QUERY_LIST_LIMIT = 50;
+const MAX_APM_QUERY_LIST_LIMIT = 200;
+
+function compactApmQuery(query: unknown): Record<string, unknown> {
+  if (!isRecord(query)) return {};
+  const out: Record<string, unknown> = {};
+  for (const key of APM_QUERY_KEEP) {
+    const value = query[key];
+    if (value != null && value !== "") out[key] = value;
+  }
+  return out;
+}
+
+function compactApmConnector(connector: unknown): unknown {
+  if (!isRecord(connector)) return connector;
+  const out: Record<string, unknown> = {};
+  for (const key of ["ref", "name", "type", "probeType", "url"] as const) {
+    if (connector[key] != null && connector[key] !== "") out[key] = connector[key];
+  }
+  return out;
+}
+
+function apmQueryListLimit(input?: Record<string, unknown>): number {
+  const raw = input?.limit ?? (isRecord(input?.body) ? input.body.limit : undefined);
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_APM_QUERY_LIST_LIMIT;
+  return Math.min(Math.floor(n), MAX_APM_QUERY_LIST_LIMIT);
+}
+
+function apmQueryListOffset(input?: Record<string, unknown>): number {
+  const raw = input?.offset ?? (isRecord(input?.body) ? input.body.offset : undefined);
+  if (raw == null || raw === "") return 0;
+  if (typeof raw !== "number" && typeof raw !== "string") {
+    throw new Error("offset must be a non-negative integer.");
+  }
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error("offset must be a non-negative integer.");
+  }
+  return n;
+}
+
+/**
+ * Slim APM probe recommendations: keep the fields the agent shows and sends
+ * back on create_apm. Drops nested apmProbe fragments and label catalogues.
+ */
+export function chaosApmRecommendationsExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const results = Array.isArray(raw.results)
+    ? raw.results.map((item) => {
+        if (!isRecord(item)) return item;
+        const recs = Array.isArray(item.recommendations)
+          ? item.recommendations.map((rec) => {
+              if (!isRecord(rec)) return rec;
+              const query = compactApmQuery(rec.query);
+              return {
+                rank: rec.rank,
+                expression: rec.expression,
+                ...(rec.aggregation ? { aggregation: rec.aggregation } : {}),
+                ...(rec.resultField ? { resultField: rec.resultField } : {}),
+                ...(rec.direction ? { direction: rec.direction } : {}),
+                ...(rec.score != null ? { score: rec.score } : {}),
+                ...(rec.reason ? { reason: rec.reason } : {}),
+                ...(rec.source ? { source: rec.source } : {}),
+                ...(Object.keys(query).length > 0 ? { query } : {}),
+              };
+            })
+          : [];
+        return {
+          index: item.index,
+          ...(item.connectorRef ? { connectorRef: item.connectorRef } : {}),
+          ...(item.gcp != null ? { gcp: item.gcp } : {}),
+          status: item.status,
+          ...(item.error ? { error: item.error } : {}),
+          ...(item.connector != null ? { connector: compactApmConnector(item.connector) } : {}),
+          ...(item.probeType ? { probeType: item.probeType } : {}),
+          ...(item.totalQueries != null ? { totalQueries: item.totalQueries } : {}),
+          ...(item.rankedQueries != null ? { rankedQueries: item.rankedQueries } : {}),
+          recommendations: recs,
+        };
+      })
+    : [];
+  return {
+    prompt: raw.prompt,
+    succeeded: raw.succeeded,
+    failed: raw.failed,
+    results,
+  };
+}
+
+/**
+ * Slim APM catalogue listing. Caps queries per connector (default 50, max 200);
+ * offset and nextOffset keep the full catalogue reachable in deterministic pages.
+ */
+export function chaosApmQueriesExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  if (!isRecord(raw)) return raw;
+  const limit = apmQueryListLimit(input);
+  const offset = apmQueryListOffset(input);
+  const results = Array.isArray(raw.results)
+    ? raw.results.map((item) => {
+        if (!isRecord(item)) return item;
+        const all = Array.isArray(item.queries) ? item.queries.map(compactApmQuery) : [];
+        const totalQueries = typeof item.totalQueries === "number" ? item.totalQueries : all.length;
+        const queries = all.slice(offset, offset + limit);
+        const truncated = offset + queries.length < all.length;
+        return {
+          index: item.index,
+          ...(item.connectorRef ? { connectorRef: item.connectorRef } : {}),
+          status: item.status,
+          ...(item.error ? { error: item.error } : {}),
+          ...(item.connector != null ? { connector: compactApmConnector(item.connector) } : {}),
+          ...(item.probeType ? { probeType: item.probeType } : {}),
+          totalQueries,
+          offset,
+          shown: queries.length,
+          truncated,
+          ...(truncated ? { nextOffset: offset + queries.length } : {}),
+          queries,
+        };
+      })
+    : [];
+  return {
+    succeeded: raw.succeeded,
+    failed: raw.failed,
+    results,
+  };
+}
+
+/** Keep only creation outcomes and identifiers needed for follow-up calls. */
+export function chaosApmCreateExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const results = Array.isArray(raw.results)
+    ? raw.results.map((item) => {
+        if (!isRecord(item)) return item;
+        const out: Record<string, unknown> = {};
+        for (const key of ["index", "status", "id", "identifier", "identity", "name", "probeId", "connectorRef", "error"] as const) {
+          if (item[key] != null && item[key] !== "") out[key] = item[key];
+        }
+        return out;
+      })
+    : [];
+  return {
+    created: raw.created,
+    failed: raw.failed,
+    results,
+  };
+}
+
 /**
  * Extract chaos infrastructure list response: { totalNoOfInfras, infras: [...] }
  */
