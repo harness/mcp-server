@@ -6,7 +6,6 @@ import { createLogger } from "./logger.js";
 
 const log = createLogger("session-headers");
 
-export const PIPELINE_VERSION_HEADER = "x-harness-pipeline-version";
 export const AUTO_APPROVE_RISK_HEADER = "x-harness-auto-approve-risk";
 export const API_KEY_HEADER = "x-harness-api-key";
 export const APPSEC_API_KEY_HEADER = "x-harness-appsec-api-key";
@@ -20,12 +19,6 @@ function getHeader(headers: IncomingHttpHeaders, name: string): string | undefin
   const raw = headers[name];
   const value = Array.isArray(raw) ? raw[0] : raw;
   return typeof value === "string" ? value : undefined;
-}
-
-export function parsePipelineVersionHeader(headers: IncomingHttpHeaders): "0" | "1" | undefined {
-  const value = getHeader(headers, PIPELINE_VERSION_HEADER);
-  if (value === "0" || value === "1") return value;
-  return undefined;
 }
 
 export function parseAutoApproveRiskHeader(
@@ -84,7 +77,6 @@ export function mergeConfigWithSessionHeaders(
   baseConfig: Config,
   headers: IncomingHttpHeaders,
 ): Config {
-  const pipelineVersion = parsePipelineVersionHeader(headers);
   const autoApproveRisk = parseAutoApproveRiskHeader(headers);
 
   const isMultiUser = baseConfig.HARNESS_MCP_MODE === "multi-user";
@@ -115,8 +107,7 @@ export function mergeConfigWithSessionHeaders(
     }
   }
 
-  const hasOverrides = pipelineVersion !== undefined
-    || autoApproveRisk !== undefined
+  const hasOverrides = autoApproveRisk !== undefined
     || sessionApiKey !== undefined
     || sessionAppSecApiKey !== undefined
     || sessionAccountId !== undefined
@@ -130,7 +121,6 @@ export function mergeConfigWithSessionHeaders(
     : capAutoApproveRisk(autoApproveRisk, baseConfig.HARNESS_AUTO_APPROVE_RISK ?? "none");
   return {
     ...baseConfig,
-    ...(pipelineVersion !== undefined ? { HARNESS_PIPELINE_VERSION: pipelineVersion } : {}),
     ...(cappedAutoApproveRisk !== undefined ? { HARNESS_AUTO_APPROVE_RISK: cappedAutoApproveRisk } : {}),
     ...(sessionApiKey !== undefined ? { HARNESS_API_KEY: sessionApiKey } : {}),
     ...(sessionAppSecApiKey !== undefined ? { HARNESS_APPSEC_SESSION_API_KEY: sessionAppSecApiKey } : {}),
