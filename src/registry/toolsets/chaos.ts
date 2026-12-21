@@ -32,6 +32,9 @@ import {
   chaosDRTestListExtract,
   sdPageExtract,
   sdV2PageExtract,
+  sdTrafficListExtract,
+  sdServiceConnectionsExtract,
+  sdServiceDependenciesExtract,
   chaosRunTimeInputsExtract,
   chaosActionExtract,
   chaosComponentVarExtract,
@@ -101,6 +104,8 @@ import {
   descAppMapSearch, descAppMapEnvironmentId, descAppMapInfraId,
   descAppMapAll, descAppMapMinimal,
   descListDiscoveredNetworkMaps, descSDNetworkMapSearch,
+  descListDiscoveredServiceConnections, descListDiscoveredServiceDependencies,
+  descListDiscoveredServiceTraffic, descGetTrafficEdgeFaultParams, descListTrafficBuckets,
   descListGuardConditions, descGetGuardCondition, descDeleteGuardCondition,
   descListGuardRules, descGetGuardRule, descDeleteGuardRule,
   descListRecommendations, descGetRecommendation,
@@ -221,7 +226,7 @@ import {
   descRiskScanType, descRiskScanSource,
   descScannedRiskSeverity, descScannedRiskRuleId, descScannedRiskValidationType,
   descScannedRiskServiceIdentity, descScannedRiskScanType,
-  descRiskEnvironmentIdentity, descRiskAgentIdentity, descRiskPipelineIdentity, descRiskScanStatus,
+  descRiskEnvironmentIdentity, descRiskAgentIdentity, descRiskPipelineIdentity, descRiskRepoURL, descRiskScanStatus,
   descRiskSearch, descRiskSortField, descRiskSortAscending, descRiskTags, descRiskIncludeAllScope,
   descRiskStartTime, descRiskEndTime,
   descRiskRuleDataSource, descRiskRuleIsSystem, descHeatmapSearch,
@@ -266,6 +271,23 @@ const CUSTOM_DISCOVERY_AGENT = "custom-discovery-agent";
 
 /** Chaos scope override — Chaos REST API uses organizationIdentifier (not orgIdentifier). */
 const CHAOS_SCOPE = { org: "organizationIdentifier" } as const;
+
+/** Reject a discovered_service execute call before it leaves without an environment. */
+function requireDiscoveredServiceEnvironment(input: Record<string, unknown>): void {
+  const value = input.environment_id;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(
+      "Missing required param(s) for discovered_service: environment_id. " +
+        'Pass it via params (e.g. params: { environment_id: "..." }).',
+    );
+  }
+}
+
+const sdEnvironmentParam = {
+  name: "environment_id",
+  required: true,
+  description: descSDEnvironmentId,
+};
 
 /** template_id and hub_identity are required on every experiment-template call except list and list_revisions. */
 const experimentTemplateParams = {
@@ -930,6 +952,18 @@ const imageRegistryInfraParams: ParamsSchema = {
 
 function isBlank(value: unknown): boolean {
   return value == null || value === "";
+}
+
+function optionalNonBlankString(value: unknown, field: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") {
+    throw new Error(`${field} must be a non-empty string, got ${typeof value}`);
+  }
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return trimmed;
 }
 
 function toTagList(raw: unknown): string[] | undefined {
@@ -6422,6 +6456,125 @@ export const chaosToolset: ToolsetDefinition = {
           description: descListDiscoveredServices,
         },
       },
+      executeActions: {
+        list_connections: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/discoveredserviceconnections`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+            limit: "limit",
+            cursor: "cursor",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "limit", required: false, description: "Traffic edges in this page. Default and maximum 5000; the complete legacy fallback ignores it." },
+              { name: "cursor", required: false, description: "nextCursor from the previous response. Omit for the newest edges." },
+            ],
+          },
+          responseExtractor: sdServiceConnectionsExtract,
+          actionDescription: descListDiscoveredServiceConnections,
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        list_dependencies: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/discoveredservices/{dsvcId}/dependencies`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity", service_id: "dsvcId" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+            limit: "limit",
+            direction: "direction",
+            upstream_cursor: "upstreamCursor",
+            downstream_cursor: "downstreamCursor",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "service_id", required: true, description: "Discovered service id, not its name. resource_id fills this when omitted and does not replace agent_identity." },
+              { name: "limit", required: false, description: "Edges per direction in this page. Default 1000, maximum 5000." },
+              { name: "direction", required: false, description: "Query only upstream or downstream. Required when only one cursor is supplied and must match that cursor." },
+              { name: "upstream_cursor", required: false, description: "nextUpstreamCursor from the previous response. With no downstream_cursor, also set direction to upstream." },
+              { name: "downstream_cursor", required: false, description: "nextDownstreamCursor from the previous response. With no upstream_cursor, also set direction to downstream." },
+            ],
+          },
+          responseExtractor: sdServiceDependenciesExtract,
+          actionDescription: descListDiscoveredServiceDependencies,
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        list_traffic: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/traffic`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+            limit: "limit",
+            cursor: "cursor",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "limit", required: false, description: "Edges in this page. Default 1000, maximum 5000." },
+              { name: "cursor", required: false, description: "nextCursor from the previous response. Omit for the newest edges." },
+            ],
+          },
+          responseExtractor: sdTrafficListExtract,
+          actionDescription: descListDiscoveredServiceTraffic,
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        get_fault_params: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/traffic/edges/{edgeID}/faultparams`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity", edge_id: "edgeID" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "edge_id", required: true, description: "Traffic edge id from list_traffic. resource_id fills this when omitted and does not replace agent_identity." },
+            ],
+          },
+          responseExtractor: passthrough,
+          actionDescription: descGetTrafficEdgeFaultParams,
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        list_buckets: {
+          method: "GET",
+          path: `${SD_V2}/agents/{agentIdentity}/traffic/edges/{edgeID}/buckets`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { agent_identity: "agentIdentity", edge_id: "edgeID" },
+          queryParams: {
+            environment_id: "environmentIdentifier",
+            from: "from",
+            to: "to",
+          },
+          inputNormalizer: requireDiscoveredServiceEnvironment,
+          responseExtractor: sdV2PageExtract,
+          actionDescription: descListTrafficBuckets,
+          paramsSchema: {
+            fields: [
+              sdEnvironmentParam,
+              { name: "edge_id", required: true, description: "Traffic edge id from list_traffic. resource_id fills this when omitted and does not replace agent_identity." },
+              { name: "from", required: false, description: "Window start, RFC3339. Defaults to 24 hours before to." },
+              {
+                name: "to",
+                required: false,
+                description: "Window end, RFC3339. Defaults to now. The window cannot exceed 30 days.",
+              },
+            ],
+          },
+          bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+      },
     },
 
     // ── Service Discovery: Network Maps ────────────────────────────────
@@ -6720,17 +6873,18 @@ export const chaosToolset: ToolsetDefinition = {
       scope: "project",
       scopeParams: CHAOS_SCOPE,
       identifierFields: ["identity"],
-      searchAliases: ["risk scan", "resilience risk scan", "manifest scan", "code scan", "code repository risk scan"],
+      searchAliases: ["risk scan", "resilience risk scan", "manifest scan", "code scan", "code repository risk scan", "ci risk scan", "build scan"],
       listFilterFields: [
         { name: "search", description: descRiskSearch },
         { name: "sort_field", description: descRiskSortField },
         { name: "sort_ascending", description: descRiskSortAscending, type: "boolean" },
         { name: "tags", description: descRiskTags },
-        { name: "scan_type", description: descScannedRiskScanType, enum: ["PipelineExecution", "DiscoveryAgent", "CodeRepository"] },
-        { name: "status", description: descRiskScanStatus, enum: ["PENDING", "COLLECTING", "ANALYSING", "REPORTING", "COMPLETED", "ERRORED", "ABORTED"] },
+        { name: "scan_type", description: descScannedRiskScanType, enum: ["PipelineExecution", "DiscoveryAgent", "CodeRepository", "CIRiskScan"] },
+        { name: "status", description: descRiskScanStatus, enum: ["QUEUED", "PENDING", "COLLECTING", "ANALYSING", "REPORTING", "COMPLETED", "ERRORED", "ABORTED"] },
         { name: "pipeline_identity", description: descRiskPipelineIdentity },
         { name: "agent_identity", description: descRiskAgentIdentity },
         { name: "environment_identity", description: descRiskEnvironmentIdentity },
+        { name: "repo_url", description: descRiskRepoURL },
         { name: "start_time", description: descRiskStartTime, type: "number" },
         { name: "end_time", description: descRiskEndTime, type: "number" },
       ],
@@ -6756,6 +6910,7 @@ export const chaosToolset: ToolsetDefinition = {
             pipeline_identity: "pipelineIdentity",
             agent_identity: "agentIdentity",
             environment_identity: "environmentIdentity",
+            repo_url: "repoURL",
             start_time: "startTime",
             end_time: "endTime",
           },
@@ -6784,8 +6939,9 @@ export const chaosToolset: ToolsetDefinition = {
               scanType: descRiskScanType,
               source: descRiskScanSource,
             });
+            const externalScan = b.scanType === "CodeRepository" || b.scanType === "CIRiskScan";
             const detectionMethod = b.detectionMethod ?? b.detection_method
-              ?? (b.scanType === "CodeRepository" ? "External" : undefined);
+              ?? (externalScan ? "External" : undefined);
             return {
               identity: b.identity,
               name: b.name,
@@ -6822,6 +6978,9 @@ export const chaosToolset: ToolsetDefinition = {
               ...(b.name !== undefined ? { name: b.name } : {}),
               ...(b.description !== undefined ? { description: b.description } : {}),
               ...(b.tags !== undefined ? { tags: b.tags } : {}),
+              ...(b.source !== undefined ? { source: b.source } : {}),
+              ...(b.status !== undefined ? { status: b.status } : {}),
+              ...(b.errorMessage !== undefined ? { errorMessage: b.errorMessage } : {}),
             };
           },
           responseExtractor: passthrough,
@@ -6832,6 +6991,9 @@ export const chaosToolset: ToolsetDefinition = {
               { name: "name", type: "string", required: false, description: descRiskScanName },
               { name: "description", type: "string", required: false, description: descRiskScanDescription },
               { name: "tags", type: "array", required: false, itemType: "string", description: descRiskScanTags },
+              { name: "source", type: "object", required: false, description: descRiskScanSource },
+              { name: "status", type: "string", required: false, description: "New status. QUEUED moves to ANALYSING once the commit is known, or to ERRORED with errorMessage." },
+              { name: "errorMessage", type: "string", required: false, description: "Reason stored when status is ERRORED." },
             ],
           },
         },
@@ -6879,7 +7041,11 @@ export const chaosToolset: ToolsetDefinition = {
             if (findings.length > MAX_RISK_SCAN_FINDINGS) {
               throw new Error(`Too many findings: ${findings.length}. At most ${MAX_RISK_SCAN_FINDINGS} findings can be submitted per scan; aggregate call sites into one finding per rule and module.`);
             }
-            return { findings };
+            const commitSHA = optionalNonBlankString(b.commitSHA, "commitSHA");
+            return {
+              findings,
+              ...(commitSHA !== undefined ? { commitSHA } : {}),
+            };
           },
           responseExtractor: passthrough,
           actionDescription: descSubmitRiskScanFindings,
@@ -6887,6 +7053,7 @@ export const chaosToolset: ToolsetDefinition = {
             description: descBodySubmitRiskScanFindings,
             fields: [
               { name: "findings", type: "array", required: true, itemType: "object", description: descRiskScanFindings },
+              { name: "commitSHA", type: "string", required: false, description: "HEAD SHA. Required when the scan was created without commitSHA." },
             ],
           },
         },

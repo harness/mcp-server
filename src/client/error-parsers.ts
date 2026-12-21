@@ -45,43 +45,68 @@ function nonEmptyString(value: unknown): string | undefined {
 }
 
 /**
- * FME API 400 and 422 responses are RFC 7807 `application/problem+json`:
- * `{ title, detail, errors: [{ title, detail }] }` with no `message` field.
- * For governance failures, `errors[]` holds the policy name and deny message. For 400s
- * (e.g. request body validation) it holds per-field detail such as an invalid or
- * unknown reference.
- * `body.message` is intentionally not read: the client already vets it (HTML/JS junk
- * check) and only uses this parser's message when it has no usable one.
+ * FME problem+json uses detail and errors[] instead of message. Governance errors
+ * name a policy, while definition validation can identify a field separately.
  */
+function parseFmeProblem(body: Record<string, unknown>, includeField = false): ParsedApiError | undefined {
+  const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
+  const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+
+  const lines: string[] = [];
+  for (const entry of Array.isArray(body.errors) ? body.errors : []) {
+    if (typeof entry === "string") {
+      const text = nonEmptyString(entry);
+      if (text) lines.push(text);
+    } else if (isRecord(entry)) {
+      const title = nonEmptyString(entry.title);
+      const text = nonEmptyString(entry.detail) ?? nonEmptyString(entry.message);
+      let line = title && text && title !== text ? `${title}: ${text}` : title ?? text;
+      const field = includeField ? nonEmptyString(entry.field) : undefined;
+      if (field && !line?.startsWith(field) && !line?.includes(`'${field}'`)) {
+        line = line ? `${field}: ${line}` : field;
+      }
+      if (line) lines.push(line);
+    }
+  }
+
+  const detail = truncate(lines.join("; "), MAX_FME_ERRORS_CHARS);
+
+  if (!message && !detail) return undefined;
+  return { message: message || undefined, detail: detail || undefined };
+}
+
 export const fmeUnprocessableEntityParser: ErrorParser = {
   name: "fme-422",
-  match: ({ path, status }) => path.startsWith("/fme/") && (status === 400 || status === 422),
-  parse(body) {
-    const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
-    const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+  match: ({ path, status }) => path.startsWith("/fme/") && status === 422,
+  parse: (body) => parseFmeProblem(body),
+};
 
-    const lines: string[] = [];
-    for (const entry of Array.isArray(body.errors) ? body.errors : []) {
-      if (typeof entry === "string") {
-        const text = nonEmptyString(entry);
-        if (text) lines.push(text);
-      } else if (isRecord(entry)) {
-        const title = nonEmptyString(entry.title);
-        const text = nonEmptyString(entry.detail) ?? nonEmptyString(entry.message);
-        const desc = title && text && title !== text ? `${title}: ${text}` : title ?? text;
-        const field = nonEmptyString(entry.field);
-        const line =
-          field && desc && !desc.toLowerCase().startsWith(field.toLowerCase())
-            ? `${field}: ${desc}`
-            : desc ?? field;
-        if (line) lines.push(line);
-      }
-    }
+const fmeFlagDefinitionErrorParser: ErrorParser = {
+  name: "fme-flag-definition-400",
+  match: ({ path, status }) => status === 400 && /^\/fme\/api\/v4\/feature-flag-definitions\/[^/]+$/.test(path),
+  parse: (body) => parseFmeProblem(body, true),
+};
 
-    const detail = truncate(lines.join("; "), MAX_FME_ERRORS_CHARS);
+const FME_CHANGE_REQUEST_ERROR_STATUSES = new Set([400, 402, 403, 404, 409]);
 
-    if (!message && !detail) return undefined;
-    return { message: message || undefined, detail: detail || undefined };
+/**
+ * FME change request 400/402/403/404/409 responses are problem+json with `detail` and `errorType`
+ * but no `message`. Without this parser a 403 gets the generic RBAC hint, and the API's reason
+ * (not a listed approver, own change request, wrong status) is lost.
+ */
+export const fmeChangeRequestErrorParser: ErrorParser = {
+  name: "fme-change-request",
+  match: ({ path, status }) =>
+    path.startsWith("/fme/api/v4/change-requests") && FME_CHANGE_REQUEST_ERROR_STATUSES.has(status),
+  parse(body, ctx) {
+    const parsed = parseFmeProblem(body);
+    const errorType = nonEmptyString(body.errorType);
+    // pendingChangeConflict names the open change request that blocks a submit; the agent can get or withdraw it.
+    const blocking = nonEmptyString(body.blockingChangeRequestId);
+    if (!parsed?.message && !errorType && !blocking) return parsed;
+    const base = parsed?.message ? `: ${parsed.message}` : "";
+    const suffix = blocking ? ` (blocking change request: ${blocking})` : "";
+    return { ...parsed, message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}${base}${suffix}` };
   },
 };
 
@@ -133,7 +158,12 @@ export const unifiedSearchErrorParser: ErrorParser = {
 };
 
 /** Registered parsers, checked in order. Add new API-specific parsers here. */
-export const ERROR_PARSERS: readonly ErrorParser[] = [fmeUnprocessableEntityParser, unifiedSearchErrorParser];
+export const ERROR_PARSERS: readonly ErrorParser[] = [
+  fmeUnprocessableEntityParser,
+  fmeFlagDefinitionErrorParser,
+  fmeChangeRequestErrorParser,
+  unifiedSearchErrorParser,
+];
 
 /** Run the first matching parser that produces a result; undefined means "use generic parsing". */
 export function runErrorParsers(

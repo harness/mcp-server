@@ -2,7 +2,7 @@
 
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fharness%2Fmcp-server.svg)](https://mcptoplist.com/server/glama%2Fharness%2Fmcp-server)
 
-An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 283 resource types.
+An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 290 resource types.
 
 ## Why Use This MCP Server
 
@@ -10,7 +10,7 @@ Most MCP servers map one tool per API endpoint. For a platform as broad as Harne
 
 This server is built differently:
 
-- **11 tools, 283 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
+- **11 tools, 290 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
 - **Full platform coverage.** 45 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
 - **36 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
@@ -1077,6 +1077,23 @@ The get response is projected to:
 
 `execution_inputs` is get-only and read-risk. If `resolve_expressions` is omitted, the server omits the API query parameters and Harness uses its default `UNKNOWN` resolution mode.
 
+### Run Selected Pipeline Stages
+
+Pass stage identifiers in `params.stage_identifiers` when calling `harness_execute` with `pipeline.run`.
+
+```json
+{
+  "resource_type": "pipeline",
+  "action": "run",
+  "resource_id": "build_and_deploy",
+  "params": { "stage_identifiers": ["Build"] },
+  "input_set_ids": ["build_config"],
+  "wait": true
+}
+```
+
+The server checks the identifiers against the pipeline definition before starting the run. Saved input sets and inline `inputs` can be combined, with inline values taking precedence. The response includes `execution_id` and `stage_identifiers`. Omit `params.stage_identifiers` to run the whole pipeline.
+
 ### Pipeline Execute Wait Mode
 
 For `pipeline.run`, `pipeline.retry`, and `pipeline_v1.run`, pass `wait: true` to let the server poll until the execution reaches a terminal status. This keeps a pipeline launch and status check in one tool call instead of asking the client or LLM to run a polling loop.
@@ -1319,7 +1336,7 @@ Harness pipelines can be stored in three ways:
 
 ## Resource Types
 
-283 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
+290 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
 
 ### Platform
 
@@ -1756,10 +1773,13 @@ Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id=
 | `fme_segment_definition`            | x    | x   | x      | x      | x      | `list_keys`, `add_keys`, `remove_keys`    |
 | `fme_metric`                        | x    | x   | x      | x      | x      |                                           |
 | `fme_event_type`                    | x    | x   |        |        |        |                                           |
+| `fme_impression`                    | x    |     |        |        |        |                                           |
+| `fme_event`                         | x    |     |        |        |        |                                           |
 | `fme_experiment`                    | x    | x   | x      | x      | x      |                                           |
 | `fme_experiment_settings`           |      | x   |        | x      | x      |                                           |
 | `fme_experiment_alerting`           |      | x   |        | x      |        |                                           |
 | `fme_experiment_result`             | x    |     |        |        |        | `summary`                                 |
+| `fme_change_request`                | x    | x   | x      |        |        | `approve`, `reject`, `withdraw`           |
 
 
 **FME (Split.io) resources** — `fme_`* resources support **dual-mode scoping**: legacy calls pass `workspace_id` and hit the Split.io API (`api.split.io`); newer calls pass `org_id`+`project_id` together and hit Harness-native endpoints (standard `HARNESS_API_KEY`/`HARNESS_BASE_URL`, same auth as every other `harness_*` resource) instead. Passing both `workspace_id` and `org_id`/`project_id` on the same call, or mixing `org_id` with `project_id` alone, is an error — pick one mode per call. Every operation below is available in legacy mode, unchanged, unless the resource is marked Harness-native only. Harness-native mode coverage is currently narrower:
@@ -1780,10 +1800,13 @@ Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id=
 - **`fme_segment_definition`** — Native only. CRUD plus execute `list_keys`/`add_keys`/`remove_keys`. Update is description only. Delete fails with `hasDependents` while keys remain.
 - **`fme_metric`** — Harness-native only (no legacy `workspace_id` support). `list`/`get`/`create`/`update`/`delete` are wired to `/fme/api/v4/metrics` (`list`'s `harness_list` `size` maps to `limit`). `create` requires `spread` even though the backend `CreateMetricRequest` keeps it optional (default `PER`) — an MCP-side-only stricter contract, since omitting it silently changes a `RATE` metric's semantics. `update` is JSON Merge Patch; `name`/`trafficType` are immutable and not accepted. `delete` is a permanent hard delete (no archive/restore) — classified `destructive`.
 - **`fme_event_type`** — Harness-native only (no legacy `workspace_id` support). Read-only: `list`/`get` are wired to `/fme/api/v4/event-types`; `id` is the event name. Only event types with events in the last 30 days are visible; `get` returns a 404 for an event type outside the requesting workspace's traffic-type scope, or idle longer than 30 days. List filters: `name` (substring), `traffic_type` (by ID or name), `offset`/`limit` (`harness_list` `size` maps to `limit`). Use this to discover real event type IDs before referencing one in `fme_metric`'s `baseEventTypes`/`filterEventType` or `event_type_ids` filter, instead of guessing an ID.
+- **`fme_impression`** — Harness-native only. Read-only, `list` only, wired to `/fme/api/v4/impressions`. Required filters: `feature_flag_name`, `environment_id`. Optional: `start_time`/`end_time` (ISO-8601; default last hour, max 24h, ending within the last 7 days), `treatment` (array, up to 20), `key`, `limit` (1-500; `harness_list` `size` maps to `limit`, an explicit `limit` wins). Newest first, no pagination: the result is `{items, total, hasMore, limit, startAt, endAt}`; when `hasMore` is true, narrow the window or filters. Rate limit: 60 requests/minute per account, shared with `fme_event`.
+- **`fme_event`** — Harness-native only. Read-only, `list` only, wired to `/fme/api/v4/events`. Required filters: `event_type_id`, `environment_id`. Optional: `start_time`/`end_time` (same window rules as `fme_impression`), `traffic_type`, `key`, `limit` (1-500). Same result shape and shared rate limit as `fme_impression`.
 - **`fme_experiment`** — Harness-native only (no legacy `workspace_id` support). CRUD wired to `/fme/api/v4/experiments`. `list` requires `parent_type` (`FEATURE_FLAG`, `AI_CONFIG`; `CONFIG` returns 404) and defaults to `ACTIVE` experiments unless `status` is passed. `create` requires `environment_id` (query param) plus `parent`/`name`/`startAt`/`endAt`/`baselineTreatment`/`comparisonTreatments` in the body; the parent must exist in that environment. `update` is JSON Merge Patch; `parent` and `environment` cannot be changed. `delete` is a permanent hard delete — classified `destructive`. Optional `owners` on create/update: each entry is `{type: "USER", id or email}` or `{type: "GROUP", identifier}`. Optional `rule` (targeting-rule label results are scoped to; create defaults to `"default"` when omitted, update `null` clears it) and `tags` (`[{name}]`; update replaces the list, `null`/`[]` clears) on create/update. `list` accepts a `tags` array filter (experiments with any of the tag names); items include `tags` and `rule`.
 - **`fme_experiment_settings`** — Statistical & monitoring settings for a single experiment (test type, significance threshold, multiple comparison correction, minimum sample size, review period, variance reduction). `get`/`update`/`delete` only — 1:1 with the experiment, no `list`. `get` always returns applied settings (own override or organization defaults) and never 404s except when the experiment itself doesn't exist. `update` is JSON Merge Patch and implicitly creates the experiment-level override. `delete` reverts to organization defaults (idempotent) — classified `destructive` even though it's non-permanent.
 - **`fme_experiment_alerting`** — Whether a single experiment is subscribed to significance-regression alerting. `get`/`update` only. `get` returns `{id, isEnabled}` and reports `isEnabled: false` when no alert policy exists; it only 404s when the experiment itself doesn't exist. `update` is JSON Merge Patch with a required `isEnabled` boolean.
 - **`fme_experiment_result`** — Evaluated per-metric results for an experiment's latest calculation run. `list` only (no `get` — results have no identifier of their own). One row per (metric, comparison treatment) pair across all metric categories. Optional filters: `metric_ids`, `comparisons`. Reflects only the latest run — no historical access. Execute `summary` (`experiment_id`) returns the overall summary: `sampleCounts` (per-treatment `count` and `srmState`; `srmState` is `null` for the baseline) and `calculatedAt`; a never-calculated experiment returns zero counts with `INSUFFICIENT_DATA`. Use it to check sample-ratio mismatch.
+- **`fme_change_request`** - Harness-native only. `list` and `create` (submit) wired to `/fme/api/v4/change-requests`. Project-scoped by default (`org_id`+`project_id`, or `HARNESS_ORG`/`HARNESS_PROJECT`); pass `resource_scope="account"` to list across the account. Defaults to pending (`REQUESTED`) change requests unless `status` is passed. Filters: `status` (repeatable), `filter` (`ALL` default, `APPROVALS` = the caller is an approver, `SUBMISSIONS` = submitted by the caller), `environment_id` (repeatable), `entity_type` (`FEATURE_FLAG`, `SEGMENT`; sent as the `resource_type` query param), `segment_type` (required iff `entity_type=SEGMENT`), `include_diff` (adds `diff` to each item; off by default because it can be as large as a flag definition), `offset`/`limit` (max 100; `harness_list` `size` maps to `limit`). `create` submits a feature flag change (`org_id`+`project_id`+`environment_id`; body `operationType` `CREATE`/`UPDATE`/`DELETE`/`KILL`/`RESTORE`, `resourceName`, `change` for `CREATE`/`UPDATE` only, optional `approvers`/`title`/`comment`) and returns `REQUESTED` or, when no gate applies, `PUBLISHED`. `get` and the `approve`/`reject`/`withdraw` execute actions take `change_request_id` and are project-scoped only (`org_id`+`project_id`, or `HARNESS_ORG`/`HARNESS_PROJECT`); each action takes an optional body `comment` (max 480 chars) and returns the change request. The API enforces who may act: approve/reject need a listed approver who is not the submitter, withdraw needs the submitter or the environment's withdraw-allowed group (`403` otherwise); a change request in the wrong status returns `409` `invalidState` (approve/reject need `REQUESTED`; withdraw accepts `REQUESTED` or `SCHEDULED`). After `approve` returns `SCHEDULED` or `PROCESSING`, poll `get` for the final status.
 
 In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARNESS_FME_API_KEY`, falling back to a non-placeholder `HARNESS_API_KEY`. `HARNESS_FME_API_KEY` may be a legacy Split admin key or an FME-entitled Harness PAT/SAT, but it is rejected in `multi-user` mode so shared deployments cannot override each session user's credential. Hosted OAuth/service-routing credentials for Harness platform APIs do not authenticate direct Split.io requests. `fme_feature_flag` supports full lifecycle management in legacy mode: create (requires `traffic_type_id`), list, get, update metadata, delete, and kill/restore/reallocate/archive/unarchive execute actions. Use `fme_traffic_type` to discover traffic type IDs, `fme_identity` to create/update identity attributes, and `fme_standard_segment` / `fme_segment_keys` to inspect standard segments and add member keys. `fme_rule_based_segment` provides CRUD for targeting segments, while `fme_rule_based_segment_definition` manages environment-specific segment rules with enable/disable and change request approval flows.
 
@@ -1843,7 +1866,7 @@ In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARN
 | `chaos_application_map`          | x    | x   |        |        | x      |                                                                              |
 | `discovered_agent`               | x    |     |        |        |        |                                                                              |
 | `discovered_namespace`           | x    |     |        |        |        |                                                                              |
-| `discovered_service`             | x    |     |        |        |        |                                                                              |
+| `discovered_service`             | x    |     |        |        |        | `list_connections`, `list_dependencies`, `list_traffic`, `get_fault_params`, `list_buckets` |
 | `discovered_network_map`         | x    |     |        |        |        |                                                                              |
 | `chaos_guard_condition`          | x    | x   | x      | x      | x      |                                                                              |
 | `chaos_guard_rule`               | x    | x   | x      | x      | x      | `enable`                                                                     |
@@ -1886,8 +1909,13 @@ In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARN
 | `cost_governance_enforcement_recommendation` | x | x |   | x      |        | `accept`, `dismiss`                                                            |
 | `cost_governance_evaluation` |      | x   |        |        |        | `resources`, `logs`, `actioned_resources`, `rule_yaml`, `refresh_cost`         |
 | `cost_governance_alert`      | x    | x   | x      | x      | x      | `enable`, `disable`, `clone`                                                   |
+| `autostopping_rule`          |      | x   | x      | x      | x      | `enable`, `disable`, `enable_dry_run`, `disable_dry_run`, `health`, `diagnostics`, `resources`, `stats`, `logs`, `recent_requests`, `validate_custom_domain`, `import_validate`, `import`, plus discovery pickers (`resource_search`, `scaling_groups`, `container_clusters`, `container_services`, `container_service`, `regions`, `zones`, `subnets`, `virtual_networks`, `network_security_groups`, `machine_types`, `tags`) |
+| `autostopping_load_balancer` |      | x   |        | x      | x      | `rules`, `map_dns`, `supported_resources`, `certificates`, `hosted_zones`, `resource_groups`, `lb`, `lb_listeners`, `lb_rules`, `target_group` |
+| `autostopping_schedule`      |      | x   | x      |        | x      | `update`, `for_rule`                                                           |
 
 **Cloud asset governance (`cost_governance_*`).** Cloud Custodian rules, rule sets, scheduled enforcements, evaluations (get by id), and alerts for AWS/Azure/GCP (not the OPA `governance` toolset). `rule.dry_run` only evaluates (medium write); `rule.run` is a **live** run that changes cloud resources (high write), as are enforcement create/update/enable and accepting an enforcement recommendation. Both actions return evaluation ids at once and work asynchronously, so poll `cost_governance_evaluation` until `executionStatus` is `SUCCESS`, `PARTIAL_SUCCESS` or `FAILED`. The server always sends an explicit dry-run flag, ignoring any caller value. Note that `HARNESS_AUTO_APPROVE_RISK=high_write` or `all` skips confirmation for live runs; leave it lower if agents should not run policies unattended. `HARNESS_READ_ONLY=true` blocks every write above. Counts, realised savings, run history and recommendation health are intentionally not resources here: they are queryable through the `knowledge-graph` toolset (`ccm:governance_rule_execution`, `ccm:asset_governance`, `ccm:governance_*`), so enable that toolset alongside `ccm`.
+
+**AutoStopping (`autostopping_*`).** Configuration and lifecycle for AutoStopping rules, load balancers and schedules, served by lightwing. There is no `list`: listing, search, status and savings are queryable through the `knowledge-graph` toolset (`ccm:autostop_rule`, `ccm:autostop_proxy`, `ccm:autostop_schedule`, `ccm:autostop_savings_record`), so enable that toolset alongside `ccm`. A rule is created in dry run (`opts.dry_run=true`) unless `opts.dry_run=false` is sent explicitly; `disable_dry_run`, enable, and rule or schedule create/update are high write because they make AutoStopping start and stop real resources. A schedule is edited with the `update` action rather than `harness_update`. Only endpoints that lightwing protects with an RBAC permission are exposed; warmup, cooldown, sessions, bulk requests, recommendations and proxy onboarding are not.
 
 
 ### Software Engineering Insights (SEI)
@@ -1976,9 +2004,13 @@ Security exemption execute workflow:
 
 | Resource Type       | List | Get | Create | Update | Delete | Execute Actions |
 | ------------------- | ---- | --- | ------ | ------ | ------ | --------------- |
-| `policy`            | x    | x   | x      | x      | x      |                 |
+| `policy`            | x    | x   | x      | x      | x      | `dry_run`       |
 | `policy_set`        | x    | x   | x      | x      | x      |                 |
 | `policy_evaluation` | x    | x   |        |        |        |                 |
+
+**Rego v1.** `policy` create/update accept an optional `rego_version` (`v0` or `v1`), and `get` returns it. Write v1 syntax with `import rego.v1` and send `rego_version: "v1"`. If the API says v1 is not enabled for the account, resend the same body with `rego_version` omitted: the v0 parser accepts `import rego.v1`, so the policy evaluates the same. Omitting is not the same as sending `v0`: an explicit `v0` together with `import rego.v1` is rejected. Omitted on create stores v0; omitted on update keeps the stored version, but the API does not validate the new source against it. Scoped `harness_update` patches therefore carry `rego_version: "v1"` when the stored policy is v1 (so v0-style edits are rejected), and omit it when the stored policy is v0.
+
+**Policy dry run.** `harness_execute(resource_type="policy", action="dry_run", body={rego, type, ...})` evaluates Rego against recent real evaluation inputs for an entity type without saving anything, and returns `{summary: {total, passed, failed, errors}, results: [...]}`. Body fields: `rego` and `type` (required), `identifier` (an existing policy being edited; `resource_id` or a policy edit `url` also sets it), `entityOrgIdentifier`, `entityProjectIdentifier`, `action` (e.g. `onrun`, `onsave`), `rego_version`. It is a read-risk action: no confirmation prompt, and it is allowed when `HARNESS_READ_ONLY=true`.
 
 
 ### Deployment Freeze
@@ -2091,12 +2123,14 @@ Security exemption execute workflow:
 
 ## Toolset Filtering
 
-By default, 45 of 52 toolsets are enabled. Seven toolsets are opt-in and excluded from the defaults:
+By default, 45 of 54 toolsets are enabled. Nine toolsets are opt-in and excluded from the defaults:
 
+- **`investigations`** — AI-SRE investigations (findings, hypotheses, next actions, summary, Slack thread replies). Opt-in while the investigations feature is off for most accounts.
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
 - **`ansible`** — Harness Ansible (inventories, playbooks, hosts, activity). Opt-in because it is project-scoped and adds concepts many users do not need.
 - **`appsec`** — Traceable Application & API Security (API inventory, OpenAPI specs, sample spans, sensitive data types, runtime threat activities, security events, AST scans, and inventory trends). Opt-in because it requires a dedicated `HARNESS_APPSEC_API_KEY` and targets `api.traceable.ai`.
 - **`autonomous_work`** — Development Harness (autonomous work). Opt-in; see toolset description for scope.
+- **`ti`** — Test Intelligence (test results reported by CI test steps, via `test_case`). Opt-in until the gateway route to the TI service public API is confirmed on every production environment.
 - **`observability-evaluations`** — Scheduled production-telemetry evaluation rules. Opt-in because it depends on the deployed scoring control plane.
 - **`unified-search`** — Semantic search across every source search-service serves. Opt-in because the backend is not deployed on every cluster and is feature-flagged per account (see [Unified Search](#unified-search)).
 - **`registries-v3`** — Artifact Registry packages, versions and files, with their metadata. Opt-in for now so agents don't have to choose between the `registries` toolset's `artifact` / `artifact_version` and the `package` / `package_version` resources here, which describe the same data. The toolset name follows the API it calls; the resource types carry no version.
@@ -2160,10 +2194,10 @@ Available toolset names:
 | `dashboards`            | dashboard, dashboard_data                                                                                                                                                                                                                                                                       |
 | `idp`                   | idp_entity, scorecard, scorecard_check, scorecard_stats, scorecard_check_stats, idp_score, idp_score_summary, idp_workflow, idp_tech_doc                                                                                                                                                        |
 | `pull-requests`         | pull_request, pr_reviewer, pr_comment, pr_check, pr_activity                                                                                                                                                                                                                                    |
-| `feature-flags`         | fme_workspace, fme_environment, fme_feature_flag, fme_feature_flag_definition, fme_rollout_status, fme_rule_based_segment, fme_rule_based_segment_definition, fme_traffic_type, fme_identity, fme_standard_segment, fme_segment_keys, fme_segment, fme_segment_definition, fme_metric, fme_event_type, fme_experiment, fme_experiment_settings, fme_experiment_alerting, fme_experiment_result                       |
+| `feature-flags`         | fme_workspace, fme_environment, fme_feature_flag, fme_feature_flag_definition, fme_rollout_status, fme_rule_based_segment, fme_rule_based_segment_definition, fme_traffic_type, fme_identity, fme_standard_segment, fme_segment_keys, fme_segment, fme_segment_definition, fme_metric, fme_event_type, fme_impression, fme_event, fme_experiment, fme_experiment_settings, fme_experiment_alerting, fme_experiment_result, fme_change_request                       |
 | `gitops`                | gitops_agent, gitops_agent_metrics, gitops_argo_project, gitops_app_project_mapping, gitops_autocreate_log, gitops_application, gitops_cluster, gitops_repository, gitops_applicationset, gitops_repo_credential, gitops_app_event, gitops_pod_log, gitops_managed_resource, gitops_resource_action, gitops_dashboard, gitops_app_resource_tree, gitops_cluster_link |
 | `chaos`                 | chaos_experiment, chaos_experiment_run, chaos_experiment_variable, chaos_component_variable, chaos_input_set, chaos_experiment_template, chaos_probe, chaos_probe_in_run, chaos_probe_template, chaos_infrastructure, chaos_k8s_infrastructure, chaos_enabled_infrastructure, chaos_environment, chaos_hub, chaos_hub_fault, chaos_fault, chaos_fault_template, chaos_fault_experiment_run, chaos_action, chaos_action_template, chaos_loadtest, chaos_loadtest_run, chaos_service, custom_service, chaos_application_map, discovered_agent, discovered_namespace, discovered_service, discovered_network_map, chaos_guard_condition, chaos_guard_rule, chaos_recommendation, chaos_onboarding, chaos_pipeline_onboarding, chaos_risk, chaos_dr_test, scanned_risk, chaos_risk_rule, chaos_risk_scan, chaos_dashboard, chaos_image_registry |
-| `ccm`                   | cost_perspective, cost_perspective_folder, cost_breakdown, cost_timeseries, cost_summary, cost_recommendation, cost_anomaly, cost_anomaly_drilldown, cost_anomaly_summary, cost_budget, cost_budget_variance, cost_budget_group, cost_category, cost_account_overview, cost_filter_value, cost_recommendation_filter, cost_recommendation_count, cost_recommendation_stats, cost_recommendation_detail, cost_commitment, unit_metric, ai_budget, ai_budget_overview, ai_budget_consumption, ai_budget_override_request, cost_governance_rule, cost_governance_rule_set, cost_governance_enforcement, cost_governance_enforcement_recommendation, cost_governance_evaluation, cost_governance_alert |
+| `ccm`                   | cost_perspective, cost_perspective_folder, cost_breakdown, cost_timeseries, cost_summary, cost_recommendation, cost_anomaly, cost_anomaly_drilldown, cost_anomaly_summary, cost_budget, cost_budget_variance, cost_budget_group, cost_category, cost_account_overview, cost_filter_value, cost_recommendation_filter, cost_recommendation_count, cost_recommendation_stats, cost_recommendation_detail, cost_commitment, unit_metric, ai_budget, ai_budget_overview, ai_budget_consumption, ai_budget_override_request, cost_governance_rule, cost_governance_rule_set, cost_governance_enforcement, cost_governance_enforcement_recommendation, cost_governance_evaluation, cost_governance_alert, autostopping_rule, autostopping_load_balancer, autostopping_schedule |
 | `sei`                   | sei_metric, sei_productivity_metric, sei_dora_metric, sei_team, sei_team_detail, sei_org_tree, sei_org_tree_detail, sei_business_alignment, sei_ai_usage, sei_ai_adoption, sei_ai_impact, sei_ai_raw_metric                                                                                     |
 | `scs`                   | scs_artifact_source, artifact_security, scs_artifact_component, scs_component_search, scs_component_dependencies, scs_artifact_remediation, scs_chain_of_custody, scs_compliance_result, scs_bom_violation, code_repo_security, scs_component_remediation, scs_remediation_pr, scs_auto_pr_config, scs_component_enrichment, scs_component_vulnerability, scs_oss_risk_summary, scs_project_security_overview, scs_sbom_drift, scs_component_drift, scs_sbom |
 | `evidence-vault`        | attestation                                                                                                                                                                                                                                                                                     |
@@ -2182,9 +2216,11 @@ Available toolset names:
 | `ai-evals`              | eval_dataset, eval_dataset_item, evaluation, eval_run, eval_run_item, eval_run_by_eval, eval_metric, eval_metric_set, eval_metric_set_entry, eval_suite, eval_suite_evaluation, eval_suite_run, eval_target, eval_annotation, eval_analytics, eval_git_settings, eval_git_registration, eval_prompt, online_eval |
 | `observability-evaluations` *(opt-in)* | observability_eval                                                                                                                                                                                                                                                               |
 | `iacm`                  | iacm_workspace, iacm_variable_set, iacm_resource, iacm_module, iacm_provider, iacm_workspace_costs, iacm_activity_resource_change                                                                                                                                                               |
+| `ti` *(opt-in)*         | test_case |
 | `ansible` *(opt-in)*    | ansible_inventory, ansible_playbook, ansible_host, ansible_host_activity, ansible_activity                                                                                                                                                                                                      |
 | `registries-v3` *(opt-in)* | package, package_version, package_file, registry_metadata, package_metadata, version_metadata, file_metadata, metadata_key, metadata_value, conan_revision                                                                                                                                      |
-| `incidents`             | incident, incident_transcript                                                                                                                                                                                                                                                                   |
+| `incidents`             | incident, incident_type, incident_transcript                                                                                                                                                                                                                                                    |
+| `investigations` *(opt-in)* | investigation                                                                                                                                                                                                                                                                             |
 | `alerts`                | alert                                                                                                                                                                                                                                                                                           |
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
@@ -2209,8 +2245,8 @@ Available toolset names:
                           |
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
-                | 52 Toolsets (45 default) |
-                |  283 Resource Types|
+                | 54 Toolsets (45 default) |
+                |  290 Resource Types|
                  +--------+---------+
                           |
                  +--------v---------+

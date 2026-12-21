@@ -889,94 +889,47 @@ describe("Integration: Registry → HarnessClient → fetch", () => {
       expect(init.body).toBe(JSON.stringify({ prerequisites: { featureFlags: [] } }));
     });
 
-    it("a 400 problem+json error surfaces the full detail and errors[] line, not a truncated raw body", async () => {
+    it.each([
+      {
+        detail: "One or more fields failed validation",
+        errors: [{
+          errorType: "requiredField",
+          title: "Required field missing",
+          detail: "Field 'flagName' is required",
+          field: "flagName",
+        }],
+        flagName: "",
+        expected: "One or more fields failed validation — Required field missing: Field 'flagName' is required",
+      },
+      {
+        detail: "Prerequisite feature flag 'parent_a' does not exist in environment: production",
+        errors: undefined,
+        flagName: "parent_a",
+        expected: "Prerequisite feature flag 'parent_a' does not exist in environment: production",
+      },
+    ])("preserves v4 validation detail for prerequisite '$flagName'", async ({ detail, errors, flagName, expected }) => {
       const problem = {
         type: "https://developer.harness.io/docs/api-reference/errors#validation-error",
         status: 400,
-        title: "Bad Request",
+        title: "Validation Error",
         errorType: "validationError",
-        detail: "Prerequisite validation failed: parent flag 'parent_a' does not exist in this project — this message is intentionally longer than sixty characters to prove it is not truncated",
-        errors: [
-          {
-            errorType: "FIELD",
-            title: "prerequisites.featureFlags[0].flagName",
-            detail: "Unknown feature flag 'parent_a'",
-            field: "prerequisites.featureFlags[0].flagName",
-          },
-        ],
+        detail,
+        errors,
       };
-      expect(problem.detail.length).toBeGreaterThan(60);
-
-      fetchSpy.mockResolvedValueOnce(
-        new Response(JSON.stringify(problem), {
-          status: 400,
-          headers: { "Content-Type": "application/problem+json" },
-        }),
-      );
-
-      const config = makeConfig();
-      const client = new HarnessClient(config);
-      const registry = new Registry(config);
-
-      try {
-        await registry.dispatch(client, "fme_feature_flag_definition", "create", {
-          org_id: "o1",
-          project_id: "p1",
-          feature_flag_name: "child",
-          environment_id: "e1",
-          body: {
-            treatments: [{ name: "on" }, { name: "off" }],
-            defaultTreatment: "off",
-            defaultRule: [{ treatment: "off", size: 100 }],
-            prerequisites: { featureFlags: [{ flagName: "parent_a", acceptedTreatments: ["on"] }] },
-          },
-        });
-        expect.unreachable();
-      } catch (err) {
-        expect(err).toBeInstanceOf(HarnessApiError);
-        const apiErr = err as HarnessApiError;
-        expect(apiErr.statusCode).toBe(400);
-        expect(apiErr.message).toContain(problem.detail);
-        expect(apiErr.message).toContain("prerequisites.featureFlags[0].flagName: Unknown feature flag 'parent_a'");
-      }
-    });
-
-    it("a 400 without errors[] also surfaces its full detail", async () => {
-      const problem = {
-        type: "https://developer.harness.io/docs/api-reference/errors#validation-error",
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify(problem), {
         status: 400,
-        title: "Bad Request",
-        errorType: "validationError",
-        detail: "Prerequisites are not enabled for this account; contact support to enable them before sending prerequisites",
-      };
-      expect(problem.detail.length).toBeGreaterThan(60);
-
-      fetchSpy.mockResolvedValueOnce(
-        new Response(JSON.stringify(problem), {
-          status: 400,
-          headers: { "Content-Type": "application/problem+json" },
-        }),
-      );
+        headers: { "Content-Type": "application/problem+json" },
+      }));
 
       const config = makeConfig();
-      const client = new HarnessClient(config);
       const registry = new Registry(config);
-
-      try {
-        await registry.dispatch(client, "fme_feature_flag_definition", "update", {
-          org_id: "o1",
-          project_id: "p1",
-          feature_flag_name: "child",
-          environment_id: "e1",
-          body: { prerequisites: { featureFlags: [] } },
-        });
-        expect.unreachable();
-      } catch (err) {
-        expect(err).toBeInstanceOf(HarnessApiError);
-        const apiErr = err as HarnessApiError;
-        expect(apiErr.statusCode).toBe(400);
-        expect(apiErr.message).toContain(problem.detail);
-      }
+      await expect(registry.dispatch(new HarnessClient(config), "fme_feature_flag_definition", "update", {
+        org_id: "o1",
+        project_id: "p1",
+        feature_flag_name: "child",
+        environment_id: "production",
+        body: { prerequisites: { featureFlags: [{ flagName, acceptedTreatments: ["on"] }] } },
+      })).rejects.toMatchObject({ statusCode: 400, message: expected });
     });
   });
 });

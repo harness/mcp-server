@@ -61,6 +61,7 @@ import { aicrToolset } from "./toolsets/aicr.js";
 import { semanticLayerToolset } from "./toolsets/semantic-layer.js";
 import { ansibleToolset } from "./toolsets/ansible.js";
 import { incidentsToolset } from "./toolsets/incidents.js";
+import { investigationsToolset } from "./toolsets/investigations.js";
 import { alertsToolset } from "./toolsets/alerts.js";
 import { deploysToolset } from "./toolsets/deploys.js";
 import { timelinesToolset } from "./toolsets/timelines.js";
@@ -68,6 +69,7 @@ import { runbooksToolset } from "./toolsets/runbooks.js";
 import { releaseManagementToolset } from "./toolsets/release-management.js";
 import { vibeToolset } from "./toolsets/vibe.js";
 import { appsecToolset } from "./toolsets/appsec.js";
+import { tiToolset } from "./toolsets/ti.js";
 
 const log = createLogger("registry");
 
@@ -115,7 +117,7 @@ export const TOOLSET_ALIASES: Readonly<Record<string, string>> = {
 export const TOOLSET_GROUP_ALIASES: Readonly<Record<string, readonly string[]>> = {
   artifacts: ["registries", "registries-v3", "registries-firewall", "registries-lifecycle"],
   evals: ["ai-evals", "observability-evaluations"],
-  sre: ["incidents", "alerts", "deploys", "runbooks", "timelines"],
+  sre: ["incidents", "investigations", "alerts", "deploys", "runbooks", "timelines"],
   "worker-agents": ["autonomous_work", "agents"],
   kg: ["knowledge-graph", "semantic-layer"],
   access: ["access_control", "audit"],
@@ -231,6 +233,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   aicrToolset,
   ansibleToolset,
   incidentsToolset,
+  investigationsToolset,
   alertsToolset,
   deploysToolset,
   timelinesToolset,
@@ -238,6 +241,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   releaseManagementToolset,
   vibeToolset,
   appsecToolset,
+  tiToolset,
 ];
 
 /** All available toolset names — used by docs generation to discover opt-in toolsets. */
@@ -311,7 +315,10 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_experiment_settings: "flag_experiment_settings",
   fme_experiment_alerting: "flag_experiment_alerting",
   fme_experiment_result: "flag_experiment_result",
+  fme_change_request: "flag_change_request",
   fme_event_type: "event_type",
+  fme_impression: "flag_impression",
+  fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
@@ -1352,7 +1359,7 @@ export class Registry {
     }
 
     // Attach deep link if available
-    if (def.deepLinkTemplate && typeof result === "object" && result !== null) {
+    if (def.deepLinkTemplate && !spec.skipDeepLink && typeof result === "object" && result !== null) {
       const resultRecord = result as Record<string, unknown>;
       const baseLinkParams: Record<string, string> = {
         orgIdentifier: (params.orgIdentifier as string) ?? (params.organizationIdentifier as string) ?? "",

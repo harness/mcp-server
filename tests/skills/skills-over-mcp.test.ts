@@ -214,30 +214,64 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     ["pipelines", "harness-pipelines", "v1.md"],
     ["feature-flags", "harness-fme", "flags.md"],
   ])("serves %s modules only in eligible sessions", async (toolset, name, file) => {
+    const skillUri = `skill://${name}/SKILL.md`;
     const uri = `skill://${name}/modules/${file}`;
     for (const readOnly of [false, true]) {
       const mcp = buildHandler({ HARNESS_TOOLSETS: toolset, HARNESS_READ_ONLY: readOnly });
       const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
-      const skills = (listed.body.result as { skills: Array<{ uri: string }> }).skills;
-      const read = await post(mcp, rpc(2, "resources/read", { uri }), protocolHeaders("resources/read", uri));
+      const listResult = listed.body.result as { cacheScope?: string; skills: Array<{ uri: string }> };
+      expect(listResult.cacheScope).toBe("private");
+      const skills = listResult.skills;
+      const got = await post(mcp, rpc(2, "skills/get", { uri: skillUri }), protocolHeaders("skills/get"));
+      const dir = await post(mcp, rpc(3, "resources/directory/read", { uri: `skill://${name}` }), protocolHeaders("resources/directory/read", `skill://${name}`));
+      const read = await post(mcp, rpc(4, "resources/read", { uri }), protocolHeaders("resources/read", uri));
       if (readOnly) {
         expect(skills).toEqual([]);
+        expect((got.body.error as { code?: number } | undefined)?.code).toBe(-32602);
+        expect((dir.body.error as { code?: number } | undefined)?.code).toBe(-32602);
         expect(read.body.error).toBeDefined();
       } else {
-        expect(skills.map((s) => s.uri)).toContain(`skill://${name}/SKILL.md`);
+        expect(skills.map((s) => s.uri)).toContain(skillUri);
+        expect(got.body.result).toMatchObject({ resultType: "complete" });
+        expect(dir.body.result).toMatchObject({ resources: expect.any(Array) });
         expect(read.body.result).toMatchObject({ contents: [{ uri, text: expect.any(String) }] });
       }
     }
   });
 
+  it("exposes authoritative FME read-interpretation semantics via harness_describe in HARNESS_READ_ONLY=true sessions", async () => {
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "feature-flags", HARNESS_READ_ONLY: true });
+    const describeType = async (id: number, resourceType: string) => {
+      const res = await post(
+        mcp,
+        rpc(id, "tools/call", { name: "harness_describe", arguments: { resource_type: resourceType } }),
+        protocolHeaders("tools/call", "harness_describe"),
+      );
+      expect(res.status).toBe(200);
+      return JSON.stringify(res.body.result);
+    };
+
+    const flagDef = await describeType(1, "fme_feature_flag_definition");
+    expect(flagDef).toContain("defaultTreatment");
+    expect(flagDef).toContain("control");
+
+    const expResult = await describeType(2, "fme_experiment_result");
+    expect(expResult).toContain("metricResultState");
+    expect(expResult).toContain("IMBALANCED");
+    expect(expResult).toContain("calculatedAt");
+
+    const flag = await describeType(3, "fme_feature_flag");
+    expect(flag).toContain("ACTIVE fme_experiment");
+  });
+
   it.each(["auto", "off"] as const)("retrieves complete FME experiment evidence with skills=%s", async (mode) => {
     const calculatedAt = "2026-01-01T12:00:00Z";
     const metric = { metricId: { id: "m1" }, category: "KEY", comparison: "on", metricResultState: "SUCCESS", pvalue: 0.01 };
+    const summary = { calculatedAt, sampleCounts: [{ treatment: "on", srmState: "BALANCED", count: 900 }] };
     const fixtures = {
-      "/experiments/e1": { keyMetrics: ["m1"], comparisonTreatments: ["on"] },
+      "/experiments/e1": { keyMetrics: ["m1"], comparisonTreatments: ["on"], summary },
       "/experiments/e1/settings": { source: "ORGANIZATION_DEFAULT", reviewPeriod: 14 },
       "/experiments/e1/metric-results": { data: [metric], calculatedAt },
-      "/experiments/e1/summary": { calculatedAt, sampleCounts: [{ treatment: "on", srmState: "BALANCED", count: 900 }] },
     };
     const backend = vi.fn(async (url: string, init: RequestInit) => {
       const { pathname, searchParams } = new URL(url);
@@ -264,7 +298,7 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     expect(await call(3, "harness_list", { resource_type: "fme_experiment_result", filters: { experiment_id: "e1" } }))
       .toMatchObject({ calculatedAt, items: [metric], total: 1 });
     expect(await call(4, "harness_execute", { resource_type: "fme_experiment_result", action: "summary", params: { experiment_id: "e1" } }))
-      .toMatchObject(fixtures["/experiments/e1/summary"]);
+      .toEqual(summary);
     expect(backend).toHaveBeenCalledTimes(4);
   });
 
@@ -361,5 +395,148 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     );
     const contents = (readRes.body.result as { contents?: Array<{ text?: string }> }).contents;
     expect(contents?.[0]?.text).toBe("# Guide\nPercent-encoded segment content.\n");
+  });
+
+  it.each(["auto", "off"] as const)(
+    "enforces partial-page totals, missing-field negative controls, and pipeline dialect guardrails over public MCP with skills=%s",
+    async (mode) => {
+      const flags = [
+        { id: "f-0", name: "flag_0", trafficType: { id: "tt-user", name: "user" } },
+        { id: "f-1", name: "flag_1", trafficType: { id: "tt-user", name: "user" } },
+        { id: "f-2", name: "flag_2", trafficType: { id: "tt-user", name: "user" } },
+      ];
+      const backend = vi.fn(async (url: string, init: RequestInit) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith("/fme/api/v4/feature-flags")) {
+          const offset = Number(u.searchParams.get("offset") ?? "0");
+          const limit = Number(u.searchParams.get("limit") ?? "20");
+          return Response.json({
+            data: flags.slice(offset, offset + limit),
+            totalCount: flags.length,
+            offset,
+            limit,
+          });
+        }
+        if (u.pathname.endsWith("/fme/api/v4/feature-flag-definitions")) {
+          expect(u.searchParams.get("feature_flag_name")).toBe("flag_2");
+          return Response.json({
+            data: [{ id: "def-2", environment: { id: "env-qa", name: "QA" }, isKilled: false, defaultTreatment: "off" }],
+            totalCount: 1,
+            offset: 0,
+            limit: 100,
+          });
+        }
+        if (u.pathname.startsWith("/v1/orgs/org/projects/project/pipelines") && init.method === "POST") {
+          return Response.json({ id: "ci_smoke" });
+        }
+        throw new Error(`Unexpected backend call: ${init.method ?? "GET"} ${u.pathname}`);
+      });
+      vi.stubGlobal("fetch", backend);
+
+      const mcp = buildHandler({
+        HARNESS_TOOLSETS: "pipelines,feature-flags",
+        HARNESS_MCP_SKILLS: mode,
+      });
+
+      const callTool = async (id: number, name: string, args: Record<string, unknown>, extraParams: Record<string, unknown> = {}) => {
+        const res = await post(
+          mcp,
+          rpc(id, "tools/call", {
+            name,
+            arguments: { org_id: "org", project_id: "project", ...args },
+            ...extraParams,
+          }),
+          protocolHeaders("tools/call", name),
+        );
+        expect(res.status).toBe(200);
+        return res.body.result as {
+          resultType?: string;
+          isError?: boolean;
+          content?: Array<{ text: string }>;
+          structuredContent?: Record<string, unknown>;
+          requestState?: unknown;
+        };
+      };
+
+      const missingSegType = await callTool(1, "harness_list", { resource_type: "fme_segment" });
+      expect(missingSegType.isError).toBe(true);
+      expect(missingSegType.content?.[0]?.text).toContain("segment_type");
+
+      const missingParentType = await callTool(2, "harness_list", { resource_type: "fme_experiment" });
+      expect(missingParentType.isError).toBe(true);
+      expect(missingParentType.content?.[0]?.text).toContain("parent_type");
+
+      const page1 = await callTool(3, "harness_list", {
+        resource_type: "fme_feature_flag",
+        size: 2,
+        filters: { offset: 0 },
+      });
+      expect(page1.structuredContent).toMatchObject({ total: 3, items: [expect.objectContaining({ id: "f-0" }), expect.objectContaining({ id: "f-1" })] });
+
+      const partialPage2 = await callTool(4, "harness_list", {
+        resource_type: "fme_feature_flag",
+        size: 2,
+        filters: { offset: 2 },
+      });
+      expect(partialPage2.structuredContent).toMatchObject({ total: 3, items: [expect.objectContaining({ id: "f-2" })] });
+
+      const emptyPage3 = await callTool(5, "harness_list", {
+        resource_type: "fme_feature_flag",
+        size: 2,
+        filters: { offset: 3 },
+      });
+      expect(emptyPage3.structuredContent).toEqual({ total: 3, items: [] });
+
+      const defs = await callTool(6, "harness_list", {
+        resource_type: "fme_feature_flag_definition",
+        filters: { feature_flag_name: "flag_2" },
+        compact: false,
+      });
+      expect(defs.isError).toBeUndefined();
+
+      const wrongDialect = await callTool(7, "harness_create", {
+        resource_type: "pipeline",
+        body: "pipeline:\n  id: ci_smoke\n  name: CI Smoke\n  stages:\n    - id: test\n      steps:\n        - id: unit\n          run:\n            script: echo ok\n",
+      });
+      expect(wrongDialect.resultType).toBe("complete");
+      expect(wrongDialect.isError).toBe(true);
+      expect(wrongDialect.content?.[0]?.text).toContain("pipeline_v1");
+
+      const schemaHint = await callTool(8, "harness_schema", { resource_type: "pipeline_v1" });
+      expect(schemaHint.isError).toBeUndefined();
+      expect(schemaHint.content?.[0]?.text).toContain("service: { items:");
+
+      const created = await callTool(9, "harness_create", {
+        resource_type: "pipeline_v1",
+        body: {
+          identifier: "ci_smoke",
+          name: "CI Smoke",
+          pipeline_yaml:
+            "pipeline:\n  id: ci_smoke\n  name: CI Smoke\n  stages:\n    - id: test\n      steps:\n        - id: unit\n          run:\n            script: echo ok\n",
+        },
+      });
+      expect(created.isError).toBeUndefined();
+    },
+  );
+
+  it("keeps mechanical CI free of paid model calls and raw eval transcripts out of git", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const root = join(import.meta.dirname, "../..");
+
+    const ciYaml = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+    expect(ciYaml).toContain("pnpm standards:check");
+    expect(ciYaml).toContain("pnpm skills:baseline");
+    expect(ciYaml).toContain("name: skills-disabled");
+    expect(ciYaml).not.toContain("ANTHROPIC_API_KEY");
+    expect(ciYaml).not.toMatch(/run_eval\.py/);
+
+    const gitignore = readFileSync(join(root, ".gitignore"), "utf8");
+    expect(gitignore).toContain("evals/schema-profile/results/");
+    expect(gitignore).toContain("evals/pipeline-authoring/results/");
+
+    const authoringEval = readFileSync(join(root, "evals/pipeline-authoring/run_eval.py"), "utf8");
+    expect(authoringEval).toContain('"schema_sha256"');
+    expect(authoringEval).toContain('"model"');
   });
 });

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   ERROR_PARSERS,
+  fmeChangeRequestErrorParser,
   fmeUnprocessableEntityParser,
   MAX_FME_MESSAGE_CHARS,
   runErrorParsers,
@@ -13,10 +14,7 @@ describe("fmeUnprocessableEntityParser.match", () => {
   it("matches 422 on /fme/ paths", () => {
     expect(fmeUnprocessableEntityParser.match(fme422)).toBe(true);
   });
-  it("matches 400 on /fme/ paths", () => {
-    expect(fmeUnprocessableEntityParser.match({ path: "/fme/api/v4/feature-flag-definitions/child", status: 400 })).toBe(true);
-  });
-  it.each([401, 403, 404, 409, 429, 500, 503])("does not match status %i", (status) => {
+  it.each([400, 401, 403, 404, 409, 429, 500, 503])("does not match status %i", (status) => {
     expect(fmeUnprocessableEntityParser.match({ path: "/fme/api/v4/feature-flags", status })).toBe(false);
   });
   it.each(["/ng/api/connectors", "/pipeline/api/pipelines", "/gateway/fme", "fme/api"])(
@@ -96,45 +94,84 @@ describe("fmeUnprocessableEntityParser.parse", () => {
     expect(detail.length).toBe(2001);
     expect(detail.endsWith("…")).toBe(true);
   });
+});
 
-  it("parses a prerequisite-validation 400 problem+json body with full detail and field-level errors", () => {
-    const parse400 = (body: Record<string, unknown>) =>
-      fmeUnprocessableEntityParser.parse(body, { path: "/fme/api/v4/feature-flag-definitions/child", status: 400 });
+describe("fmeChangeRequestErrorParser", () => {
+  const path = "/fme/api/v4/change-requests/cr1/reject";
 
+  it.each([400, 402, 403, 404, 409])("matches %i on change request paths", (status) => {
+    expect(fmeChangeRequestErrorParser.match({ path, status })).toBe(true);
+  });
+  it.each([401, 422, 429, 500])("does not match status %i", (status) => {
+    expect(fmeChangeRequestErrorParser.match({ path, status })).toBe(false);
+  });
+  it("does not match other FME paths", () => {
+    expect(fmeChangeRequestErrorParser.match({ path: "/fme/api/v4/feature-flags", status: 403 })).toBe(false);
+  });
+
+  it("prefixes status and errorType to the detail", () => {
     expect(
-      parse400({
-        type: "about:blank",
-        status: 400,
-        title: "Bad Request",
-        errorType: "validationError",
-        detail: "Prerequisite cycle detected: child -> parent_a -> child",
-        errors: [
-          {
-            errorType: "FIELD",
-            title: "prerequisites.featureFlags[0].flagName",
-            detail: "Unknown feature flag 'missing'",
-            field: "prerequisites.featureFlags[0].flagName",
-          },
-        ],
-      }),
-    ).toEqual({
-      message: "Prerequisite cycle detected: child -> parent_a -> child",
-      detail: "prerequisites.featureFlags[0].flagName: Unknown feature flag 'missing'",
+      fmeChangeRequestErrorParser.parse(
+        { title: "Invalid State", errorType: "invalidState", detail: "not REQUESTED" },
+        { path, status: 409 },
+      ),
+    ).toEqual({ message: "HTTP 409 invalidState: not REQUESTED" });
+  });
+
+  it("appends blockingChangeRequestId so the agent can get or withdraw the blocker", () => {
+    expect(
+      fmeChangeRequestErrorParser.parse(
+        { errorType: "pendingChangeConflict", detail: "An open change request already exists", blockingChangeRequestId: "cr-abc123" },
+        { path: "/fme/api/v4/change-requests", status: 409 },
+      ),
+    ).toEqual({ message: "HTTP 409 pendingChangeConflict: An open change request already exists (blocking change request: cr-abc123)" });
+  });
+
+  it("keeps errorType and blockingChangeRequestId when the body has no detail or title", () => {
+    const submit = { path: "/fme/api/v4/change-requests", status: 409 };
+    expect(
+      fmeChangeRequestErrorParser.parse({ errorType: "pendingChangeConflict", blockingChangeRequestId: "cr-abc123" }, submit),
+    ).toEqual({ message: "HTTP 409 pendingChangeConflict (blocking change request: cr-abc123)" });
+    expect(fmeChangeRequestErrorParser.parse({ errorType: "invalidState" }, { path, status: 409 })).toEqual({
+      message: "HTTP 409 invalidState",
     });
   });
 
-  it("prefixes a generic title with errors[].field when the field isn't already in the text", () => {
-    expect(parse({ detail: "d", errors: [{ field: "defaultRule", title: "Required field missing" }] })?.detail)
-      .toBe("defaultRule: Required field missing");
+  it("keeps errorType and the errors[] detail when the body has only errors[]", () => {
+    expect(
+      fmeChangeRequestErrorParser.parse(
+        { errorType: "validationError", errors: [{ title: "title", detail: "too long" }] },
+        { path: "/fme/api/v4/change-requests", status: 400 },
+      ),
+    ).toEqual({ message: "HTTP 400 validationError", detail: "title: too long" });
   });
 
-  it("falls back to the bare field when there is no title, detail or message", () => {
-    expect(parse({ detail: "d", errors: [{ field: "defaultRule" }] })?.detail).toBe("defaultRule");
+  it("ignores a whitespace-only errorType", () => {
+    expect(fmeChangeRequestErrorParser.parse({ errorType: "  ", detail: "nope" }, { path, status: 403 })).toEqual({
+      message: "HTTP 403: nope",
+    });
   });
 
-  it("does not double-prefix when the field already starts the title/detail text", () => {
-    expect(parse({ detail: "d", errors: [{ field: "defaultRule", title: "defaultRule is required" }] })?.detail)
-      .toBe("defaultRule is required");
+  it("leaves 422 submit errors to the fme-422 parser", () => {
+    const submit422 = { path: "/fme/api/v4/change-requests", status: 422 };
+    expect(fmeChangeRequestErrorParser.match(submit422)).toBe(false);
+    expect(fmeUnprocessableEntityParser.match(submit422)).toBe(true);
+    expect(
+      runErrorParsers(
+        { errorType: "approversRequired", detail: "Environment 'Production' requires approval. Supply at least one approver." },
+        submit422,
+      )?.message,
+    ).toBe("Environment 'Production' requires approval. Supply at least one approver.");
+  });
+
+  it("omits errorType when absent and falls back to title", () => {
+    expect(fmeChangeRequestErrorParser.parse({ title: "Forbidden" }, { path, status: 403 })).toEqual({
+      message: "HTTP 403: Forbidden",
+    });
+  });
+
+  it("returns undefined when the body has no detail, title or errors", () => {
+    expect(fmeChangeRequestErrorParser.parse({}, { path, status: 404 })).toBeUndefined();
   });
 });
 
@@ -146,13 +183,35 @@ describe("runErrorParsers", () => {
     expect(runErrorParsers(body, fme422)).toEqual({ message: "d", detail: "P: D" });
   });
 
-  it("returns undefined when no parser matches", () => {
-    expect(runErrorParsers(body, { path: "/ng/api/x", status: 422 })).toBeUndefined();
-    expect(runErrorParsers(body, { path: "/fme/api/x", status: 409 })).toBeUndefined();
+  it("preserves the change request parser's status and type for 400s", () => {
+    expect(runErrorParsers(
+      { errorType: "validationError", detail: "Invalid approver" },
+      { path: "/fme/api/v4/change-requests", status: 400 },
+    )?.message).toBe("HTTP 400 validationError: Invalid approver");
   });
 
-  it("uses the FME parser for 400 on /fme/ paths", () => {
-    expect(runErrorParsers(body, { path: "/fme/api/x", status: 400 })).toEqual({ message: "d", detail: "P: D" });
+  it("includes field context for flag definition validation errors only", () => {
+    const path = "/fme/api/v4/feature-flag-definitions/child";
+    const problem = {
+      errorType: "validationError",
+      detail: "One or more fields failed validation",
+      errors: [
+        { field: "flagName", title: "Required field missing" },
+        { field: "defaultRule", title: "defaultRule is required" },
+        { field: "acceptedTreatments" },
+      ],
+    };
+    expect(runErrorParsers(problem, { path, status: 400 })).toEqual({
+      message: problem.detail,
+      detail: "flagName: Required field missing; defaultRule is required; acceptedTreatments",
+    });
+    expect(runErrorParsers(problem, { path, status: 422 })?.detail).toBe("Required field missing; defaultRule is required");
+    expect(runErrorParsers(problem, { path: path + "/kill", status: 400 })).toBeUndefined();
+  });
+
+  it("returns undefined when no parser matches", () => {
+    expect(runErrorParsers(body, { path: "/ng/api/x", status: 422 })).toBeUndefined();
+    expect(runErrorParsers(body, { path: "/fme/api/x", status: 400 })).toBeUndefined();
   });
 
   it("returns undefined when the matching parser yields nothing", () => {
