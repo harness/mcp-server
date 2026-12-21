@@ -56,6 +56,7 @@ const INCIDENT_UPDATE_NULLABLE_FIELDS = [
   "environments",
   "commanderHarnessUserId",
   "videoConferenceLink",
+  "slackChannelUrl",
   "startedAtTimestamp",
   "reportedAtTimestamp",
   "responderAssignedAtTimestamp",
@@ -95,13 +96,14 @@ const incidentCreateSchema: BodySchema = {
     { name: "environments", type: "array", required: false, description: "Affected environments", itemType: "string" },
     { name: "commanderHarnessUserId", type: "string", required: false, description: "Harness user ID of the incident commander" },
     { name: "videoConferenceLink", type: "string", required: false, description: "URL to the incident video conference" },
+    { name: "slackChannelUrl", type: "string", required: false, description: "The incident's Slack channel: a channel link (https://<workspace>.slack.com/archives/<channel id>, https://app.slack.com/client/<team id>/<channel id>, or the app_redirect link a read's commsLinks returns) or a channel id. The channel must be public and in the Slack workspace connected to the account; AI SRE's bot joins it." },
     { name: "reportedAtTimestamp", type: "number", required: false, description: "Epoch-millis time the incident was reported" },
     {
       name: "customFields",
       type: "object",
       required: false,
       description:
-        "Template fields without a typed property, keyed by field id. harness_get(resource_type='incident_type') lists each field's type, options, and whether it's required; every required custom field without a default must be set here, or the create fails listing the missing ones. A select takes an option id or label, a multi-select an array of them, and a person a Harness user id; other types take the value a read returns.",
+        "Template fields without a typed property, keyed by field id. harness_get(resource_type='incident_type') lists each field's type, options, and whether it's required; every required custom field without a default must be set here, or the create fails listing the missing ones. A select takes an option id or label, a multi-select an array of them, a person a Harness user id, a Slack channel a channel link or id, and an environment field a Harness environment identifier or name (an array of them for a multi-environment field); other types take the value a read returns.",
     },
     {
       name: "cosmosSessionId",
@@ -143,6 +145,7 @@ const incidentUpdateSchema: BodySchema = {
     { name: "environments", type: "array", required: false, description: "Affected environments", itemType: "string" },
     { name: "commanderHarnessUserId", type: "string", required: false, description: "Harness user ID of the incident commander" },
     { name: "videoConferenceLink", type: "string", required: false, description: "URL to the incident video conference" },
+    { name: "slackChannelUrl", type: "string", required: false, description: "The incident's Slack channel: a channel link (https://<workspace>.slack.com/archives/<channel id>, https://app.slack.com/client/<team id>/<channel id>, or the app_redirect link a read's commsLinks returns) or a channel id. The channel must be public and in the Slack workspace connected to the account; AI SRE's bot joins it. null clears it" },
     { name: "startedAtTimestamp", type: "number", required: false, description: "When the incident started, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
     { name: "reportedAtTimestamp", type: "number", required: false, description: "When the incident was reported, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
     { name: "responderAssignedAtTimestamp", type: "number", required: false, description: "When a responder was assigned, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },

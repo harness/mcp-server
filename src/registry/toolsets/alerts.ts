@@ -54,7 +54,7 @@ const alertUpdateSchema: BodySchema = {
       type: "object",
       required: false,
       description:
-        "Per-key merge-patch over the alert type's fields without a typed property, keyed by field id (schema: harness_get(resource_type='alert_type') with the alert's template.shortId). Omitted keys are unchanged; null clears a field, except a required one. A select takes an option id or label, a multi-select an array of them, and a person a Harness user id; other types take the value a read returns.",
+        "Per-key merge-patch over the alert type's fields without a typed property, keyed by field id (schema: harness_get(resource_type='alert_type') with the alert's template.shortId). Omitted keys are unchanged; null clears a field, except a required one. A select takes an option id or label, a multi-select an array of them, a person a Harness user id, a Slack channel a channel link or id, and an environment field a Harness environment identifier or name (an array of them for a multi-environment field); other types take the value a read returns.",
     },
   ],
 };

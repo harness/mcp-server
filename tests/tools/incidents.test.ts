@@ -574,9 +574,14 @@ describe("incident — harness_update", () => {
     expect(callArgs.body).toEqual({ summary: null, commanderHarnessUserId: null, title: "Renamed" });
   });
 
-  it("does not offer slackChannelUrl on create", () => {
-    const fields = registry.getResource("incident").operations.create?.bodySchema?.fields.map((f) => f.name);
-    expect(fields).not.toContain("slackChannelUrl");
+  it("sends a null slackChannelUrl so the merge patch clears the channel", async () => {
+    await server.call("harness_update", {
+      resource_type: "incident",
+      resource_id: "INC-42",
+      body: { slackChannelUrl: null },
+    });
+    const callArgs = mockRequest.mock.calls[0]![0] as { body: Record<string, unknown> };
+    expect(callArgs.body).toEqual({ slackChannelUrl: null });
   });
 
   it("sends cosmosSessionId so a Cosmos session can take an offered incident", async () => {
