@@ -266,6 +266,7 @@ describe("alert — harness_get", () => {
       title: "CPU spike",
       priority: { id: "p2_error", label: "P2 Error" },
       createdAtTimestamp: 1781776808000,
+      responderAssignedAtTimestamp: 1781776809000,
       keyEvents: [{ timestamp: 1, details: "looking", status: "ACTIVE" }],
       __internalMeta: { trace: "abc" },
       correlationId: "xyz",
@@ -297,6 +298,7 @@ describe("alert — harness_get", () => {
     expect(data.title).toBe("CPU spike");
     expect(data.priority).toEqual({ id: "p2_error", label: "P2 Error" });
     expect(data.createdAtTimestamp).toBe(1781776808000);
+    expect(data.responderAssignedAtTimestamp).toBe(1781776809000);
     expect(data.keyEvents).toEqual([{ timestamp: 1, details: "looking" }]);
     expect(data).not.toHaveProperty("__internalMeta");
     expect(data).not.toHaveProperty("correlationId");
@@ -417,5 +419,116 @@ describe("alert — harness_execute (lifecycle)", () => {
     const data = parseResult(result) as Record<string, unknown>;
     expect(data.prettyId).toBe("ALERT-42");
     expect(data.status).toBe(status);
+  });
+});
+
+describe("alert custom fields", () => {
+  const customFields = {
+    tier: { id: "t2", label: "Tier 2" },
+    customer: "acme",
+  };
+
+  it("keeps the template reference and custom field values in the detail view", async () => {
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({
+      prettyId: "ALERT-42",
+      template: { shortId: "default-alert", name: "Alert" },
+      customFields,
+    });
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, new Registry(makeConfig()), makeClient(mockRequest));
+
+    const data = parseResult(
+      await server.call("harness_get", { resource_type: "alert", resource_id: "ALERT-42" }),
+    ) as Record<string, unknown>;
+    expect(data.template).toEqual({ shortId: "default-alert", name: "Alert" });
+    expect(data.customFields).toEqual(customFields);
+  });
+
+  it("drops an empty customFields map from list items but keeps a populated one", async () => {
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({
+      entities: [
+        { prettyId: "ALERT-1", customFields: {} },
+        { prettyId: "ALERT-2", customFields },
+      ],
+      totalCount: 2,
+    });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, new Registry(makeConfig()), makeClient(mockRequest));
+
+    const data = parseResult(await server.call("harness_list", { resource_type: "alert" })) as {
+      items: Array<Record<string, unknown>>;
+    };
+    expect(data.items[0]).not.toHaveProperty("customFields");
+    expect(data.items[1]!.customFields).toEqual(customFields);
+  });
+
+  it("sends customFields in the update body, including nulls that clear a field", async () => {
+    const server = makeMcpServer("accept");
+    const mockRequest = vi.fn().mockResolvedValue({ prettyId: "ALERT-42" });
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    registerUpdateTool(server, new Registry(makeConfig()), makeClient(mockRequest), makeConfig());
+
+    const result = await server.call("harness_update", {
+      resource_type: "alert",
+      resource_id: "ALERT-42",
+      body: {
+        customFields: { tier: "Tier 1", customer: null },
+        assigneeHarnessUserId: null,
+        quietMode: null,
+        acknowledgedAtTimestamp: 1781776808000,
+        responderAssignedAtTimestamp: null,
+      },
+    });
+    expect(result.isError).toBeUndefined();
+    const callArgs = mockRequest.mock.calls[0]![0] as { body: Record<string, unknown> };
+    expect(callArgs.body).toEqual({
+      customFields: { tier: "Tier 1", customer: null },
+      assigneeHarnessUserId: null,
+      acknowledgedAtTimestamp: 1781776808000,
+      responderAssignedAtTimestamp: null,
+    });
+  });
+});
+
+describe("alert_type", () => {
+  it("lists the project's alert types on the alert-types path", async () => {
+    const server = makeMcpServer();
+    const mockRequest = vi.fn().mockResolvedValue({
+      entities: [{ shortId: "default-alert", title: "Alert" }],
+      totalCount: 1,
+    });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, new Registry(makeConfig()), makeClient(mockRequest));
+
+    const data = parseResult(
+      await server.call("harness_list", { resource_type: "alert_type", page: 1, size: 5 }),
+    ) as { items: Array<Record<string, unknown>>; total: number };
+    const callArgs = mockRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown> };
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/alert-types");
+    expect(callArgs.params).toMatchObject({ projectId: "test-project", page: 1, pageSize: 5 });
+    expect(data.items[0]).toMatchObject({ shortId: "default-alert" });
+  });
+
+  it("gets a type's field schema by shortId", async () => {
+    const server = makeMcpServer();
+    const typeSchema = {
+      shortId: "default-alert",
+      fields: [{ id: "tier", type: "SELECT", required: true, custom: true, options: [{ id: "t1", label: "Tier 1" }] }],
+    };
+    const mockRequest = vi.fn().mockResolvedValue(typeSchema);
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    registerGetTool(server, new Registry(makeConfig()), makeClient(mockRequest));
+
+    const result = await server.call("harness_get", { resource_type: "alert_type", resource_id: "default-alert" });
+    const callArgs = mockRequest.mock.calls[0]![0] as { path: string };
+    expect(callArgs.path).toBe("/gateway/ir/tp/api/v1/mc/alert-types/default-alert");
+    expect(parseResult(result)).toMatchObject(typeSchema);
+  });
+
+  it("is read-only", () => {
+    const def = new Registry(makeConfig()).getResource("alert_type");
+    expect(Object.keys(def.operations).sort()).toEqual(["get", "list"]);
   });
 });

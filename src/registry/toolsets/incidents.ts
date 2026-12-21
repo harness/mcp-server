@@ -44,12 +44,39 @@ function buildIncidentBody(input: Record<string, unknown>): unknown {
 }
 
 /**
+ * Merge-patch update: null clears a field, so send it. A null on a field that can't be cleared (title,
+ * status, a required one) gets a 400 naming it, rather than being dropped and reported as a success.
+ */
+const INCIDENT_UPDATE_NULLABLE_FIELDS = [
+  "title",
+  "summary",
+  "severity",
+  "status",
+  "impactedServices",
+  "environments",
+  "commanderHarnessUserId",
+  "videoConferenceLink",
+  "slackChannelUrl",
+  "startedAtTimestamp",
+  "reportedAtTimestamp",
+  "responderAssignedAtTimestamp",
+  "acknowledgedAtTimestamp",
+  "mitigatedAtTimestamp",
+  "resolvedAtTimestamp",
+  "customFields",
+] as const;
+
+function buildIncidentUpdateBody(input: Record<string, unknown>): unknown {
+  return buildBodyNormalized({ keepNullFields: INCIDENT_UPDATE_NULLABLE_FIELDS })(input) ?? {};
+}
+
+/**
  * Body field names are camelCase to match the Jackson-mapped Java DTOs
  * (CreateIncidentRequest / UpdateIncidentRequest) — no @JsonProperty overrides,
  * so the wire format is the field name verbatim.
  */
 const incidentCreateSchema: BodySchema = {
-  description: "New incident details (CreateIncidentRequest)",
+  description: "New incident details (CreateIncidentRequest). Omitted fields get the incident type's defaults.",
   fields: [
     {
       name: "templateShortId",
@@ -63,15 +90,21 @@ const incidentCreateSchema: BodySchema = {
       name: "severity",
       type: "string",
       required: false,
-      description: "Severity option id: 0 (SEV0: Critical), 1 (SEV1: Major), 2 (SEV2: Moderate), 3 (SEV3: Minor), 4 (SEV4: Cosmetic)",
+      description: "Severity option id or label: 0 (SEV0: Critical), 1 (SEV1: Major), 2 (SEV2: Moderate), 3 (SEV3: Minor), 4 (SEV4: Cosmetic)",
     },
     { name: "impactedServices", type: "array", required: false, description: "Identifiers of impacted services", itemType: "string" },
     { name: "environments", type: "array", required: false, description: "Affected environments", itemType: "string" },
     { name: "commanderHarnessUserId", type: "string", required: false, description: "Harness user ID of the incident commander" },
     { name: "videoConferenceLink", type: "string", required: false, description: "URL to the incident video conference" },
-    { name: "slackChannelUrl", type: "string", required: false, description: "URL to the incident Slack channel" },
+    { name: "slackChannelUrl", type: "string", required: false, description: "The incident's Slack channel: a channel link (https://<workspace>.slack.com/archives/<channel id>, https://app.slack.com/client/<team id>/<channel id>, or the app_redirect link a read's commsLinks returns) or a channel id. The channel must be public and in the Slack workspace connected to the account; AI SRE's bot joins it." },
     { name: "reportedAtTimestamp", type: "number", required: false, description: "Epoch-millis time the incident was reported" },
-    { name: "customFields", type: "object", required: false, description: "Custom field key-value map" },
+    {
+      name: "customFields",
+      type: "object",
+      required: false,
+      description:
+        "Template fields without a typed property, keyed by field id. harness_get(resource_type='incident_type') lists each field's type, options, and whether it's required; every required custom field without a default must be set here, or the create fails listing the missing ones. A select takes an option id or label, a multi-select an array of them, a person a Harness user id, a Slack channel a channel link or id, and an environment field a Harness environment identifier or name (an array of them for a multi-environment field); other types take the value a read returns.",
+    },
     {
       name: "cosmosSessionId",
       type: "string",
@@ -90,7 +123,9 @@ const incidentCreateSchema: BodySchema = {
 };
 
 const incidentUpdateSchema: BodySchema = {
-  description: "Incident fields to update (UpdateIncidentRequest — merge-patch, all optional)",
+  description:
+    "Incident fields to update (UpdateIncidentRequest — merge-patch, all optional). "
+    + "null or an empty value clears a field, except title, status and required fields.",
   fields: [
     { name: "title", type: "string", required: false, description: "Incident title" },
     { name: "summary", type: "string", required: false, description: "Free-text summary of the incident" },
@@ -98,14 +133,32 @@ const incidentUpdateSchema: BodySchema = {
       name: "severity",
       type: "string",
       required: false,
-      description: "Severity option id: 0 (SEV0: Critical), 1 (SEV1: Major), 2 (SEV2: Moderate), 3 (SEV3: Minor), 4 (SEV4: Cosmetic)",
+      description: "Severity option id or label: 0 (SEV0: Critical), 1 (SEV1: Major), 2 (SEV2: Moderate), 3 (SEV3: Minor), 4 (SEV4: Cosmetic)",
     },
-    { name: "status", type: "string", required: false, description: "Incident status (new, investigating, fixing, monitoring, closed)" },
+    {
+      name: "status",
+      type: "string",
+      required: false,
+      description: "Status option id or label, e.g. investigating, fixing, monitoring. To close, use harness_execute(action='close')",
+    },
     { name: "impactedServices", type: "array", required: false, description: "Identifiers of impacted services", itemType: "string" },
     { name: "environments", type: "array", required: false, description: "Affected environments", itemType: "string" },
     { name: "commanderHarnessUserId", type: "string", required: false, description: "Harness user ID of the incident commander" },
     { name: "videoConferenceLink", type: "string", required: false, description: "URL to the incident video conference" },
-    { name: "customFields", type: "object", required: false, description: "Custom field key-value map" },
+    { name: "slackChannelUrl", type: "string", required: false, description: "The incident's Slack channel: a channel link (https://<workspace>.slack.com/archives/<channel id>, https://app.slack.com/client/<team id>/<channel id>, or the app_redirect link a read's commsLinks returns) or a channel id. The channel must be public and in the Slack workspace connected to the account; AI SRE's bot joins it. null clears it" },
+    { name: "startedAtTimestamp", type: "number", required: false, description: "When the incident started, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "reportedAtTimestamp", type: "number", required: false, description: "When the incident was reported, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "responderAssignedAtTimestamp", type: "number", required: false, description: "When a responder was assigned, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "acknowledgedAtTimestamp", type: "number", required: false, description: "When the incident was acknowledged, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "mitigatedAtTimestamp", type: "number", required: false, description: "When the incident was mitigated, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "resolvedAtTimestamp", type: "number", required: false, description: "When the incident was resolved, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    {
+      name: "customFields",
+      type: "object",
+      required: false,
+      description:
+        "Per-key merge-patch over the incident type's fields without a typed property, keyed by field id (schema: harness_get(resource_type='incident_type')). Omitted keys are unchanged; null clears a field, except a required one. Values take the same shapes as create, including what a read returns.",
+    },
     {
       name: "cosmosSessionId",
       type: "string",
@@ -381,7 +434,7 @@ export const incidentsToolset: ToolsetDefinition = {
           path: "/gateway/ir/tp/api/v1/mc/incidents/{incidentId}",
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { incident_id: "incidentId" },
-          bodyBuilder: buildIncidentBody,
+          bodyBuilder: buildIncidentUpdateBody,
           responseExtractor: incidentGetExtract,
           description: "Update an incident (merge-patch; only provided fields change)",
           bodySchema: incidentUpdateSchema,
@@ -570,8 +623,9 @@ export const incidentsToolset: ToolsetDefinition = {
       resourceType: "incident_type",
       displayName: "Incident Type",
       description: "An AI-SRE incident template. Its shortId is the templateShortId an incident create takes. "
-        + "List the project's types to pick one; get a type for its field schema (severity options, custom fields) "
-        + "before filling a create.",
+        + "List the project's types to pick one; get a type for its field schema (severity options, custom fields "
+        + "with their types, options, and which are required) before filling a create. Fields with custom: true are "
+        + "the ones an incident's customFields holds.",
       toolset: "incidents",
       scope: "project",
       scopeParams: MC_SCOPE,
