@@ -634,6 +634,31 @@ function boundTraceResponse(value: unknown, depth = 0): unknown {
 /** AI Evals responses with credential-shaped fields redacted. */
 export const aiEvalsRedactedExtract = (raw: unknown): unknown => redactSensitiveFields(raw);
 
+export const aiEvalsRegistryListExtract = (raw: unknown): unknown => aiEvalsRedactedExtract(aiEvalsListExtract(raw));
+
+export const aiEvalsAiConfigListExtract = (raw: unknown): unknown => {
+  const { items, total } = aiEvalsDataArrayExtract(raw);
+  return aiEvalsRedactedExtract({ items, total, fme_reachable: (raw as { fme_reachable?: boolean }).fme_reachable });
+};
+
+export const aiEvalsDatasetJsonlExtract = (raw: unknown): { format: string; content: string } => {
+  if (!(raw instanceof ArrayBuffer)) throw new Error("Expected an AI Evals JSONL export.");
+  const content = new TextDecoder().decode(raw);
+  if (content.trim() && !content.trimStart().startsWith("{")) throw new Error("Expected an AI Evals JSONL export.");
+  return { format: "jsonl", content };
+};
+
+export const aiEvalsOnlineRunExtract = (raw: unknown): unknown => {
+  if (!isRecord(raw)) return raw;
+  const { message: _workerMessage, ...run } = raw;
+  return aiEvalsRedactedExtract(run);
+};
+
+export const aiEvalsOnlineRunListExtract = (raw: unknown): { items: unknown[]; total: number } => {
+  const { items, total } = aiEvalsListExtractWithId("run_id")(raw);
+  return { items: items.map(aiEvalsOnlineRunExtract), total };
+};
+
 /** AI Evals trace responses with credential-shaped fields redacted and large values bounded. */
 export const aiEvalsTraceExtract = (raw: unknown): unknown => boundTraceResponse(redactSensitiveFields(raw));
 

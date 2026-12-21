@@ -7,7 +7,10 @@
  * - diagnosticHint presence on key entities
  */
 import { describe, it, expect, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 import type { Config } from "../../src/config.js";
+import { createHarnessServer } from "../../src/index.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import { Registry } from "../../src/registry/index.js";
 import { aiEvalsToolset } from "../../src/registry/toolsets/ai-evals.js";
@@ -71,6 +74,126 @@ function findResource(type: string): ResourceDefinition {
 function fieldNames(fields: { name: string }[]): string[] {
   return fields.map((field) => field.name);
 }
+
+describe("AI Evals routing through MCP", () => {
+  it.each([
+    ...[
+      "qa.harness.io", "harness0.harness.io", "app.harness.io", "app3.harness.io", "accounts.harness.io",
+      ...Array.from({ length: 11 }, (_, n) => `prod${n}.harness.io`),
+    ].map(host => [`https://${host}`, `https://${host}/gateway`] as const),
+    ["https://qa.harness.io/prod1", "https://qa.harness.io/prod1"],
+    ["https://app.harness.io/gratis", "https://app.harness.io/gratis"],
+    ["https://harness0.harness.io/gateway/", "https://harness0.harness.io/gateway"],
+  ])("uses the configured base URL %s for both toolsets and preflight reads", async (baseUrl, apiBase) => {
+    const config = makeConfig({
+      HARNESS_BASE_URL: baseUrl,
+      HARNESS_TOOLSETS: "ai-evals,observability-evaluations",
+      HARNESS_AUTO_APPROVE_RISK: "destructive",
+      HARNESS_RATE_LIMIT_RPS: 100,
+    });
+    const setId = DATASET_ID;
+    const entryId = EVAL_ID;
+    const entry = { id: entryId, metric_set_id: setId, metric_id: METRIC_ID };
+    const root = `${apiBase}/ai-evals/api/v1/orgs/explicit-org/projects/explicit-project`;
+    const setUrl = `${root}/metric-sets/${setId}`;
+    const entryUrl = `${setUrl}/entries/${entryId}`;
+    const scope = { org_id: "explicit-org", project_id: "explicit-project" };
+    const aiConfig = { id: RUN_ID, name: "Production", stale: false };
+    const scoringRun = { run_id: "scoring-1", status: "MERGED" };
+    const runsPath = `${apiBase}/ai-evals/api/v1/accounts/test-account/orgs/explicit-org/projects/explicit-project/online-eval-runs`;
+    const configPath = `${root}/targets/${EVAL_ID}/ai-configs`;
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json([entry]))
+      .mockResolvedValueOnce(Response.json({ data: [], total_elements: 0 }))
+      .mockResolvedValueOnce(Response.json({ fme_reachable: false, data: [aiConfig] }))
+      .mockResolvedValueOnce(Response.json(aiConfig))
+      .mockResolvedValueOnce(Response.json({ data: [scoringRun], total_elements: 1 }))
+      .mockResolvedValueOnce(Response.json(scoringRun))
+      .mockResolvedValueOnce(Response.json({ entries: [entry] }))
+      .mockResolvedValueOnce(Response.json({ type: "heuristic" }))
+      .mockResolvedValueOnce(Response.json({ ...entry, threshold: 0.5 }))
+      .mockResolvedValueOnce(Response.json({ message: "Metric removed from set successfully" }))
+      .mockResolvedValueOnce(Response.json(aiConfig));
+    vi.stubGlobal("fetch", fetchMock);
+    const { server } = createHarnessServer(config);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "ai-evals-routes-test", version: "1.0.0" });
+
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const list = await client.callTool({ name: "harness_list", arguments: {
+        ...scope, resource_type: "eval_metric_set_entry", filters: { set_id: setId },
+      } });
+      expect(list.isError).not.toBe(true);
+      expect(list.structuredContent).toMatchObject({ items: [entry] });
+      const listedEntry = (list.structuredContent as { items: typeof entry[] }).items[0]!;
+      const observability = await client.callTool({ name: "harness_list", arguments: {
+        ...scope, resource_type: "observability_eval",
+      } });
+      expect(observability.isError).not.toBe(true);
+      const callsBeforeActive = fetchMock.mock.calls.length;
+      const active = await client.callTool({ name: "harness_get", arguments: {
+        ...scope, resource_type: "observability_eval", resource_id: "active",
+      } });
+      expect(active.isError).toBe(true);
+      expect(active.content).toContainEqual(expect.objectContaining({ text: expect.stringContaining("eval_id must be the id or uuid") }));
+      expect(fetchMock).toHaveBeenCalledTimes(callsBeforeActive);
+      const configs = await client.callTool({ name: "harness_list", arguments: {
+        ...scope, resource_type: "eval_target_ai_config", filters: { target_id: EVAL_ID },
+      } });
+      expect(configs.structuredContent).toMatchObject({ fme_reachable: false, items: [aiConfig] });
+      const configId = (configs.structuredContent as { items: typeof aiConfig[] }).items[0]!.id;
+      const configResult = await client.callTool({ name: "harness_get", arguments: {
+        ...scope, resource_type: "eval_target_ai_config", resource_id: configId, params: { target_id: EVAL_ID },
+      } });
+      expect(configResult.structuredContent).toMatchObject(aiConfig);
+      const runs = await client.callTool({ name: "harness_list", arguments: { ...scope, resource_type: "observability_eval_run" } });
+      expect(runs.structuredContent).toMatchObject({ items: [{ ...scoringRun, id: scoringRun.run_id }] });
+      const runId = (runs.structuredContent as { items: { id: string }[] }).items[0]!.id;
+      const runResult = await client.callTool({ name: "harness_get", arguments: {
+        ...scope, resource_type: "observability_eval_run", resource_id: runId,
+      } });
+      expect(runResult.structuredContent).toMatchObject(scoringRun);
+
+      const args = { ...scope, resource_type: "eval_metric_set_entry", resource_id: listedEntry.id, params: { set_id: setId } };
+      const update = await client.callTool({ name: "harness_update", arguments: { ...args, body: { threshold: 0.5 } } });
+      expect(update.isError).not.toBe(true);
+      const deletion = await client.callTool({ name: "harness_delete", arguments: args });
+      expect(deletion.isError).not.toBe(true);
+      const variation = await client.callTool({ name: "harness_execute", arguments: {
+        ...scope, resource_type: "eval_target_ai_config", resource_id: configId, action: "set_default_variation",
+        params: { target_id: EVAL_ID }, body: { variation_name: "control" },
+      } });
+      expect(variation.structuredContent).toMatchObject(aiConfig);
+
+      expect(fetchMock.mock.calls.map(([url, init]) => {
+        const { origin, pathname } = new URL(url);
+        return [init.method, origin + pathname];
+      })).toEqual([
+        ["GET", `${setUrl}/metrics`],
+        ["GET", `${root}/online-eval-configs`],
+        ["GET", configPath],
+        ["GET", `${configPath}/${RUN_ID}`],
+        ["GET", runsPath],
+        ["GET", `${runsPath}/${scoringRun.run_id}`],
+        ["GET", setUrl],
+        ["GET", `${root}/metrics/${METRIC_ID}`],
+        ["PATCH", entryUrl],
+        ["DELETE", entryUrl],
+        ["PUT", `${configPath}/${RUN_ID}/default-variation`],
+      ]);
+      for (const [url, init] of fetchMock.mock.calls) {
+        expect(new Headers(init.headers).get("Harness-Account")).toBe("test-account");
+        expect(new URL(url).searchParams.has("accountIdentifier")).toBe(false);
+      }
+    } finally {
+      await client.close();
+      await server.close();
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 // ─── Pagination mapping ─────────────────────────────────────────────────────
 
@@ -507,8 +630,9 @@ describe("AI Evals UUID path identifiers", () => {
     ["eval_metric_set", "delete", { set_id: "display-name" }, "set_id"],
     ["eval_metric_set_entry", "list", { set_id: "display-name" }, "set_id"],
     ["eval_metric_set_entry", "create", { set_id: "display-name" }, "set_id"],
-    ["eval_metric_set_entry", "update", { set_id: "display-name", metric_id: METRIC_ID }, "set_id"],
-    ["eval_metric_set_entry", "delete", { set_id: METRIC_ID, metric_id: "display-name" }, "metric_id"],
+    ["eval_metric_set_entry", "update", { set_id: "display-name", entry_id: METRIC_ID }, "set_id"],
+    ["eval_metric_set_entry", "update", { set_id: DATASET_ID, entry_id: "display-name" }, "entry_id"],
+    ["eval_metric_set_entry", "delete", { set_id: METRIC_ID, entry_id: "display-name" }, "entry_id"],
     ["eval_suite", "update", { suite_id: "display-name" }, "suite_id"],
     ["eval_suite", "delete", { suite_id: "display-name" }, "suite_id"],
     ["eval_suite_evaluation", "list", { suite_id: "display-name" }, "suite_id"],
@@ -736,7 +860,7 @@ describe("AI Evals eval_target test action", () => {
 // ─── Prompt Registry ─────────────────────────────────────────────────────────
 
 describe("AI Evals Prompt Registry", () => {
-  it("exposes the versioned Prompt Registry without eval_registry_item", () => {
+  it("uses the versioned Prompt Registry for writes and keeps the generic registry read-only", () => {
     const prompt = findResource("eval_prompt");
 
     expect(prompt.operations).toMatchObject({
@@ -756,7 +880,7 @@ describe("AI Evals Prompt Registry", () => {
       set_tag: { method: "PUT" },
       delete_tag: { method: "DELETE" },
     });
-    expect(aiEvalsToolset.resources.find(resource => resource.resourceType === "eval_registry_item")).toBeUndefined();
+    expect(Object.keys(findResource("eval_registry_item").operations)).toEqual(["list", "get"]);
     expect(prompt.description).toContain("browse-only");
     expect(prompt.diagnosticHint).toContain("default library='custom'");
   });
@@ -1109,6 +1233,47 @@ describe("managed offline evaluation safety", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects updating by metric ID instead of entry ID before sending the patch", async () => {
+    const registry = new Registry(makeConfig());
+    const request = vi.fn().mockResolvedValue({ entries: [{ id: EVAL_ID, metric_id: METRIC_ID }] });
+
+    await expect(registry.dispatch(makeClient(request), "eval_metric_set_entry", "update", {
+      set_id: DATASET_ID,
+      entry_id: METRIC_ID,
+      body: { threshold: 0.5 },
+    })).rejects.toThrow("not its metric_id");
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: "GET",
+      path: `/gateway/ai-evals/api/v1/orgs/default/projects/test-project/metric-sets/${DATASET_ID}`,
+    }));
+  });
+
+  it("uses the selected entry's existing judge for a threshold-only patch", async () => {
+    const entryId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const registry = new Registry(makeConfig());
+    const request = vi.fn()
+      .mockResolvedValueOnce({ entries: [
+        { id: RUN_ID, metric_id: METRIC_ID },
+        { id: entryId, metric_id: METRIC_ID, config: { llm_config: { connector_ref: "account.openai" } } },
+      ] })
+      .mockResolvedValueOnce({ type: "llm" })
+      .mockResolvedValueOnce({ type: "OpenAI" })
+      .mockResolvedValueOnce({ id: entryId });
+
+    await registry.dispatch(makeClient(request), "eval_metric_set_entry", "update", {
+      set_id: DATASET_ID,
+      entry_id: entryId.toUpperCase(),
+      body: { threshold: 0 },
+    });
+
+    expect(request).toHaveBeenNthCalledWith(3, expect.objectContaining({ path: "/ng/api/connectors/account.openai" }));
+    expect(request).toHaveBeenNthCalledWith(4, expect.objectContaining({
+      method: "PATCH",
+      path: `/gateway/ai-evals/api/v1/orgs/default/projects/test-project/metric-sets/${DATASET_ID}/entries/${entryId.toUpperCase()}`,
+      body: { threshold: 0 },
+    }));
+  });
+
   it("rejects replacing metric-set entries with an ai_judge metric without a judge", async () => {
     const registry = new Registry(makeConfig());
     const request = vi
@@ -1372,12 +1537,120 @@ describe("AI Evals control-plane API drift", () => {
   });
 });
 
-// ─── dataset export removed ────────────────────────────────────────────────
+describe("AI Evals public API audit", () => {
+  const root = "/gateway/ai-evals/api/v1/orgs/default/projects/test-project";
+  const source = { type: "inline", text: "Reference text" };
+  const git_source = { connector_ref: "git", repo: "evals", file_path: "agent.yaml" };
+  const aiConfigPath = `/targets/${EVAL_ID}/ai-configs/${RUN_ID}`;
 
-describe("AI Evals dataset export removed", () => {
-  it("eval_dataset has no export execute action (NDJSON incompatible)", () => {
-    const res = findResource("eval_dataset");
-    expect(res.executeActions?.export).toBeUndefined();
+  it.each([
+    ["eval_spec", "create", "POST", "/specs", { body: { name: "Spec", identifier: "spec", source } }],
+    ["eval_spec", "update", "PATCH", `/specs/${EVAL_ID}`, { spec_id: EVAL_ID, body: { tags: [] } }],
+    ["eval_spec", "delete", "DELETE", `/specs/${EVAL_ID}`, { spec_id: EVAL_ID }],
+    ["eval_spec", "execute:preview", "POST", "/specs/preview", { body: { source } }],
+    ["eval_spec", "execute:refresh", "POST", `/specs/${EVAL_ID}/refresh`, { spec_id: EVAL_ID }],
+    ["eval_spec", "execute:list_versions", "GET", `/specs/${EVAL_ID}/versions`, { spec_id: EVAL_ID }],
+    ["eval_spec", "execute:get_version_content", "GET", `/specs/${EVAL_ID}/versions/2/content`, { spec_id: EVAL_ID, version: 2 }],
+    ["eval_git_registration", "execute:preview_eval", "POST", "/git/preview-eval", { body: { git_source } }],
+    ["eval_git_registration", "execute:preview_suite", "POST", "/git/preview-suite", { body: { git_source } }],
+    ["eval_git_registration", "execute:preview_agent", "POST", "/git/preview-agent", { body: { git_source } }],
+    ["eval_git_registration", "execute:register_agent", "POST", "/git/register-agent", { body: { git_source, register_monitors: false } }],
+    ["evaluation", "execute:run_ephemeral", "POST", "/evaluate", { body: {
+      dataset_items: [{ input: { text: "hello" } }], target: { llm_connector_ref: "account.openai" },
+      metrics: [{ type: "heuristic", kind: "exact_match" }],
+    } }],
+    ["evaluation", "execute:import_run_report", "POST", `/evals/${EVAL_ID}/runs/import-report`, { eval_id: EVAL_ID, body: {
+      schema_version: "onboarding/v1", idempotency_key: "external-run-test", eval: { id: EVAL_ID, identifier: "eval" },
+      report: { schema_version: "onboarding/v1", status: "completed", items: [{ external_key: "case", status: "success" }] },
+    } }],
+    ["eval_target_ai_config", "create", "POST", `/targets/${EVAL_ID}/ai-configs`, { target_id: EVAL_ID, body: {
+      name: "Config", identifier: "config", variations: [{ name: "control", definition: {} }], live_variation_name: "control",
+    } }],
+    ["eval_target_ai_config", "delete", "DELETE", aiConfigPath, { target_id: EVAL_ID, config_id: RUN_ID }],
+    ["eval_target_ai_config", "execute:add_variations", "POST", `${aiConfigPath}/variations`, {
+      target_id: EVAL_ID, config_id: RUN_ID, body: { variations: [{ name: "variant", definition: {} }] },
+    }],
+    ["eval_target_ai_config", "execute:update_variation", "PUT", `${aiConfigPath}/variations/with%20space`, {
+      target_id: EVAL_ID, config_id: RUN_ID, variation_name: "with space", body: { definition: { temperature: 0 } },
+    }],
+    ["eval_target_ai_config", "execute:delete_variation", "DELETE", `${aiConfigPath}/variations/variant`, {
+      target_id: EVAL_ID, config_id: RUN_ID, variation_name: "variant",
+    }],
+    ["eval_target_ai_config", "execute:set_default_variation", "PUT", `${aiConfigPath}/default-variation`, {
+      target_id: EVAL_ID, config_id: RUN_ID, body: { variation_name: "variant" },
+    }],
+  ] as const)("dispatches %s %s via %s %s", async (resource, operation, method, path, input) => {
+    const request = vi.fn().mockResolvedValue({});
+    const registry = new Registry(makeConfig());
+    if (operation.startsWith("execute:")) {
+      await registry.dispatchExecute(makeClient(request), resource, operation.slice("execute:".length), input);
+    } else {
+      await registry.dispatch(makeClient(request), resource, operation as "create" | "update" | "delete", input);
+    }
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method, path: root + path, headerBasedScoping: true,
+      ...("body" in input ? { body: input.body } : {}),
+    }));
+  });
+
+  it.each([
+    ["eval_summary", "list", "/evaluation-summaries", { page: 2, size: 5, search_term: "agent", unified: false }, { page: 2, limit: 5, search: "agent", unified: false }],
+    ["eval_registry_item", "list", "/registry", { type: "skill" }, { type: "skill" }],
+    ["eval_registry_item", "get", `/registry/${EVAL_ID}`, { item_id: EVAL_ID, type: "skill" }, { type: "skill" }],
+    ["eval_spec", "list", "/specs", { size: 5 }, { limit: 5 }],
+    ["eval_spec", "get", `/specs/${EVAL_ID}`, { spec_id: EVAL_ID, include_versions: false }, { include_versions: false }],
+    ["eval_target_ai_config", "list", `/targets/${EVAL_ID}/ai-configs`, { target_id: EVAL_ID }, {}],
+    ["eval_target_ai_config", "get", aiConfigPath, { target_id: EVAL_ID, config_id: RUN_ID }, {}],
+    ["eval_dataset", "list", "/dataset", { storage_type: "git" }, { storage_type: "git" }],
+    ["eval_metric", "list", "/metrics", { source: "custom" }, { source: "custom" }],
+    ["eval_metric_set", "list", "/metric-sets", { storage_type: "managed" }, { storage_type: "managed" }],
+    ["eval_target", "list", "/targets", { storage_type: "git" }, { storage_type: "git" }],
+    ["eval_run_by_eval", "list", `/evals/${EVAL_ID}/runs`, { eval_id: EVAL_ID, search: "run" }, { search: "run" }],
+    ["eval_annotation", "list", "/observe/annotations", { online_eval_config_id: EVAL_ID }, { online_eval_config_id: EVAL_ID }],
+  ] as const)("maps %s %s to %s with the backend query keys", async (resource, operation, path, input, params) => {
+    const request = vi.fn().mockResolvedValue({ data: [], total_elements: 0 });
+    await new Registry(makeConfig()).dispatch(makeClient(request), resource, operation, input);
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: "GET", path: root + path, params }));
+  });
+
+  it("imports multipart and exports bounded JSONL through harness_execute", async () => {
+    const jsonl = '{"input":"hello"}\n';
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ uuid: DATASET_ID }))
+      .mockResolvedValueOnce(Response.json({ data: [{ item_identifier: "case-1" }], total_elements: 1 }))
+      .mockResolvedValueOnce(new Response(jsonl, { headers: { "Content-Type": "application/x-ndjson" } }))
+      .mockResolvedValueOnce(new Response(jsonl.repeat(7000), { headers: { "Content-Type": "application/x-ndjson" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { server } = createHarnessServer(makeConfig({ HARNESS_AUTO_APPROVE_RISK: "medium_write" }));
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "ai-evals-jsonl-test", version: "1.0.0" });
+
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const execute = (args: Record<string, unknown>) => client.callTool({ name: "harness_execute", arguments: args });
+      expect((await execute({ resource_type: "eval_dataset", action: "import_jsonl", body: { name: "Greetings", identifier: "greetings", jsonl } })).isError).not.toBe(true);
+      const outputs = await execute({ resource_type: "eval_target", resource_id: EVAL_ID, action: "import_outputs_jsonl", body: { jsonl } });
+      expect(outputs.structuredContent).toMatchObject({ items: [{ item_identifier: "case-1" }], total: 1 });
+      const exportArgs = { resource_type: "eval_dataset", action: "export_jsonl", resource_id: DATASET_ID };
+      expect((await execute(exportArgs)).structuredContent).toMatchObject({ format: "jsonl", content: jsonl });
+      expect((await execute(exportArgs)).isError).toBe(true);
+
+      expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        `${root}/dataset/import`, `${root}/targets/${EVAL_ID}/outputs/import`,
+        `${root}/dataset/${DATASET_ID}/export`, `${root}/dataset/${DATASET_ID}/export`,
+      ]);
+      for (const [, init] of fetchMock.mock.calls.slice(0, 2)) {
+        expect(init.body).toBeInstanceOf(FormData);
+        expect(await ((init.body as FormData).get("file") as Blob).text()).toBe(jsonl);
+        expect(new Headers(init.headers).has("Content-Type")).toBe(false);
+      }
+      expect((fetchMock.mock.calls[0]![1].body as FormData).get("identifier")).toBe("greetings");
+    } finally {
+      await client.close();
+      await server.close();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

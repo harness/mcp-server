@@ -119,6 +119,7 @@ export interface RegistryDispatchInterface {
   readonly orgId: string | undefined;
   /** Default project identifier from config, when set. */
   readonly projectId: string | undefined;
+  readonly baseUrl: string;
 }
 
 /**
@@ -397,6 +398,8 @@ export interface EndpointSpec {
   responseExtractor?: (raw: unknown, input?: Record<string, unknown>) => unknown;
   /** Request JSON, binary, or a bounded JSON SSE batch. */
   responseType?: "json" | "buffer" | "sse";
+  /** Maximum response size in bytes when responseType is buffer. */
+  maxResponseBytes?: number;
   /** Required with responseType=sse; explicitly declares this endpoint's batch policy. */
   sseLimits?: RequestOptions["sseLimits"];
   /** Description shown in harness_describe output */
