@@ -152,6 +152,33 @@ describe("harness_list", () => {
     expect(result.isError).toBeUndefined();
   });
 
+  it("allows equal array and object values in params and filters", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { tags: ["backend", "api"], meta: { team: { name: "a" } } },
+      filters: { tags: ["backend", "api"], meta: { team: { name: "a" } } },
+    });
+    expect(result.isError).toBeUndefined();
+  });
+
+  it("rejects differing array and object values in params and filters", async () => {
+    for (const [fromParams, fromFilters] of [
+      [["backend"], ["frontend"]],
+      [["backend"], ["backend", "api"]],
+      [{ team: "a" }, { team: "b" }],
+    ]) {
+      const result = await server.call("harness_list", {
+        resource_type: "pipeline",
+        params: { tags: fromParams },
+        filters: { tags: fromFilters },
+      });
+      expect(result.isError).toBe(true);
+      expect(parseResult(result)).toMatchObject({
+        error: expect.stringContaining('"tags" is set in both params and filters'),
+      });
+    }
+  });
+
   it("returns results for valid resource_type", async () => {
     const result = await server.call("harness_list", { resource_type: "pipeline" });
     expect(result.isError).toBeUndefined();

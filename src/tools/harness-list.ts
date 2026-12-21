@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import * as z from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { Registry } from "../registry/index.js";
@@ -60,7 +61,7 @@ export function registerListTool(server: McpServer, registry: Registry, client: 
         // (filters would silently win below), so reject instead of guessing.
         if (coercedParams && coercedFilters) {
           for (const key of Object.keys(coercedParams)) {
-            if (key in coercedFilters && coercedParams[key] !== coercedFilters[key]) {
+            if (key in coercedFilters && !isDeepStrictEqual(coercedParams[key], coercedFilters[key])) {
               return errorResult(
                 `"${key}" is set in both params and filters with different values. Pass it once (params is canonical).`,
               );
