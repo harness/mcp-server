@@ -266,6 +266,7 @@ describe("alert — harness_get", () => {
       title: "CPU spike",
       priority: { id: "p2_error", label: "P2 Error" },
       createdAtTimestamp: 1781776808000,
+      responderAssignedAtTimestamp: 1781776809000,
       keyEvents: [{ timestamp: 1, details: "looking", status: "ACTIVE" }],
       __internalMeta: { trace: "abc" },
       correlationId: "xyz",
@@ -297,6 +298,7 @@ describe("alert — harness_get", () => {
     expect(data.title).toBe("CPU spike");
     expect(data.priority).toEqual({ id: "p2_error", label: "P2 Error" });
     expect(data.createdAtTimestamp).toBe(1781776808000);
+    expect(data.responderAssignedAtTimestamp).toBe(1781776809000);
     expect(data.keyEvents).toEqual([{ timestamp: 1, details: "looking" }]);
     expect(data).not.toHaveProperty("__internalMeta");
     expect(data).not.toHaveProperty("correlationId");
@@ -471,11 +473,22 @@ describe("alert custom fields", () => {
     const result = await server.call("harness_update", {
       resource_type: "alert",
       resource_id: "ALERT-42",
-      body: { customFields: { tier: "Tier 1", customer: null }, assigneeHarnessUserId: null, quietMode: null },
+      body: {
+        customFields: { tier: "Tier 1", customer: null },
+        assigneeHarnessUserId: null,
+        quietMode: null,
+        acknowledgedAtTimestamp: 1781776808000,
+        responderAssignedAtTimestamp: null,
+      },
     });
     expect(result.isError).toBeUndefined();
     const callArgs = mockRequest.mock.calls[0]![0] as { body: Record<string, unknown> };
-    expect(callArgs.body).toEqual({ customFields: { tier: "Tier 1", customer: null }, assigneeHarnessUserId: null });
+    expect(callArgs.body).toEqual({
+      customFields: { tier: "Tier 1", customer: null },
+      assigneeHarnessUserId: null,
+      acknowledgedAtTimestamp: 1781776808000,
+      responderAssignedAtTimestamp: null,
+    });
   });
 });
 

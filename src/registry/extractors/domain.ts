@@ -74,6 +74,7 @@ export function projectAlert(raw: Record<string, unknown>, verbose: boolean): Re
   for (const key of [
     "createdAtTimestamp",
     "startedAtTimestamp",
+    "responderAssignedAtTimestamp",
     "acknowledgedAtTimestamp",
     "resolvedAtTimestamp",
     "closedAtTimestamp",

@@ -56,6 +56,12 @@ const INCIDENT_UPDATE_NULLABLE_FIELDS = [
   "environments",
   "commanderHarnessUserId",
   "videoConferenceLink",
+  "startedAtTimestamp",
+  "reportedAtTimestamp",
+  "responderAssignedAtTimestamp",
+  "acknowledgedAtTimestamp",
+  "mitigatedAtTimestamp",
+  "resolvedAtTimestamp",
   "customFields",
 ] as const;
 
@@ -137,6 +143,12 @@ const incidentUpdateSchema: BodySchema = {
     { name: "environments", type: "array", required: false, description: "Affected environments", itemType: "string" },
     { name: "commanderHarnessUserId", type: "string", required: false, description: "Harness user ID of the incident commander" },
     { name: "videoConferenceLink", type: "string", required: false, description: "URL to the incident video conference" },
+    { name: "startedAtTimestamp", type: "number", required: false, description: "When the incident started, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "reportedAtTimestamp", type: "number", required: false, description: "When the incident was reported, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "responderAssignedAtTimestamp", type: "number", required: false, description: "When a responder was assigned, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "acknowledgedAtTimestamp", type: "number", required: false, description: "When the incident was acknowledged, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "mitigatedAtTimestamp", type: "number", required: false, description: "When the incident was mitigated, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
+    { name: "resolvedAtTimestamp", type: "number", required: false, description: "When the incident was resolved, in epoch milliseconds. Corrects the recorded time; doesn't change the incident's status. null clears it" },
     {
       name: "customFields",
       type: "object",

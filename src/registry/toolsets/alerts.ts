@@ -45,6 +45,10 @@ const alertUpdateSchema: BodySchema = {
     { name: "monitoringLink", type: "string", required: false, description: "Monitoring link for the alert" },
     { name: "quietMode", type: "boolean", required: false, description: "When true, suppresses user notifications and on-call pages" },
     { name: "assigneeHarnessUserId", type: "string", required: false, description: "Harness user ID of the person to assign the alert to; null unassigns it" },
+    { name: "startedAtTimestamp", type: "number", required: false, description: "When the alert started, in epoch milliseconds. Corrects the recorded time; doesn't change the alert's status. null clears it" },
+    { name: "responderAssignedAtTimestamp", type: "number", required: false, description: "When the responder acknowledged the page, in epoch milliseconds. Corrects the recorded time; doesn't change the alert's status. null clears it" },
+    { name: "acknowledgedAtTimestamp", type: "number", required: false, description: "When the alert was acknowledged, in epoch milliseconds. Corrects the recorded time; doesn't change the alert's status. null clears it. To acknowledge it, use harness_execute(action='acknowledge')" },
+    { name: "resolvedAtTimestamp", type: "number", required: false, description: "When the alert was resolved, in epoch milliseconds. Corrects the recorded time; doesn't change the alert's status. null clears it. To resolve it, use harness_execute(action='resolve')" },
     {
       name: "customFields",
       type: "object",
@@ -68,6 +72,10 @@ const ALERT_UPDATE_NULLABLE_FIELDS = [
   "environments",
   "monitoringLink",
   "assigneeHarnessUserId",
+  "startedAtTimestamp",
+  "responderAssignedAtTimestamp",
+  "acknowledgedAtTimestamp",
+  "resolvedAtTimestamp",
   "customFields",
 ] as const;
 
