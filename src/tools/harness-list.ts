@@ -56,6 +56,17 @@ export function registerListTool(server: McpServer, registry: Registry, client: 
         // Merge params/filters in before URL defaults so explicit identifiers (e.g. FME's
         // workspace_id, passed via filters) are visible to applyUrlDefaults's
         // legacy-vs-URL-scope precedence check, not just top-level named args.
+        // The same key in both params and filters with different values is ambiguous
+        // (filters would silently win below), so reject instead of guessing.
+        if (coercedParams && coercedFilters) {
+          for (const key of Object.keys(coercedParams)) {
+            if (key in coercedFilters && coercedParams[key] !== coercedFilters[key]) {
+              return errorResult(
+                `"${key}" is set in both params and filters with different values. Pass it once (params is canonical).`,
+              );
+            }
+          }
+        }
         const argsForUrlDefaults = { ...rest, ...coercedParams, ...coercedFilters };
         const input = applyUrlDefaults(argsForUrlDefaults as Record<string, unknown>, args.url, { includeResourceScope: true });
         // Spread caller-supplied params (path identifiers) and filters into the input

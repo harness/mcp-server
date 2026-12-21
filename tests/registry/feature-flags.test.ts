@@ -3007,7 +3007,7 @@ describe("fme_experiment", () => {
 
     await expect(
       registry.dispatch(client, "fme_experiment", "list", { org_id: "o1", project_id: "p1", parent_type: "" }),
-    ).rejects.toThrow(/parent_type is required/i);
+    ).rejects.toThrow(/Missing required filter.*parent_type/i);
     expect(mockRequest).not.toHaveBeenCalled();
   });
 

@@ -130,6 +130,28 @@ describe("harness_list", () => {
     expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("Unknown resource_type") });
   });
 
+  it("rejects the same key in params and filters with different values", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { pipeline_id: "a" },
+      filters: { pipeline_id: "b" },
+    });
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({
+      error: expect.stringContaining('"pipeline_id" is set in both params and filters'),
+    });
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("allows the same key in params and filters when the values match", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { search_term: "a" },
+      filters: { search_term: "a" },
+    });
+    expect(result.isError).toBeUndefined();
+  });
+
   it("returns results for valid resource_type", async () => {
     const result = await server.call("harness_list", { resource_type: "pipeline" });
     expect(result.isError).toBeUndefined();
