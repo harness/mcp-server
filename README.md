@@ -2123,7 +2123,7 @@ Security exemption execute workflow:
 
 ## Toolset Filtering
 
-By default, 45 of 52 toolsets are enabled. Nine toolsets are opt-in and excluded from the defaults:
+By default, 45 of 54 toolsets are enabled. Nine toolsets are opt-in and excluded from the defaults:
 
 - **`investigations`** — AI-SRE investigations (findings, hypotheses, next actions, summary, Slack thread replies). Opt-in while the investigations feature is off for most accounts.
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
@@ -2245,7 +2245,7 @@ Available toolset names:
                           |
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
-                | 52 Toolsets (45 default) |
+                | 54 Toolsets (45 default) |
                 |  291 Resource Types|
                  +--------+---------+
                           |
