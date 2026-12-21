@@ -183,6 +183,32 @@ describe("runErrorParsers", () => {
     expect(runErrorParsers(body, fme422)).toEqual({ message: "d", detail: "P: D" });
   });
 
+  it("preserves the change request parser's status and type for 400s", () => {
+    expect(runErrorParsers(
+      { errorType: "validationError", detail: "Invalid approver" },
+      { path: "/fme/api/v4/change-requests", status: 400 },
+    )?.message).toBe("HTTP 400 validationError: Invalid approver");
+  });
+
+  it("includes field context for flag definition validation errors only", () => {
+    const path = "/fme/api/v4/feature-flag-definitions/child";
+    const problem = {
+      errorType: "validationError",
+      detail: "One or more fields failed validation",
+      errors: [
+        { field: "flagName", title: "Required field missing" },
+        { field: "defaultRule", title: "defaultRule is required" },
+        { field: "acceptedTreatments" },
+      ],
+    };
+    expect(runErrorParsers(problem, { path, status: 400 })).toEqual({
+      message: problem.detail,
+      detail: "flagName: Required field missing; defaultRule is required; acceptedTreatments",
+    });
+    expect(runErrorParsers(problem, { path, status: 422 })?.detail).toBe("Required field missing; defaultRule is required");
+    expect(runErrorParsers(problem, { path: path + "/kill", status: 400 })).toBeUndefined();
+  });
+
   it("returns undefined when no parser matches", () => {
     expect(runErrorParsers(body, { path: "/ng/api/x", status: 422 })).toBeUndefined();
     expect(runErrorParsers(body, { path: "/fme/api/x", status: 400 })).toBeUndefined();

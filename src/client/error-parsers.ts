@@ -45,37 +45,46 @@ function nonEmptyString(value: unknown): string | undefined {
 }
 
 /**
- * FME API 422 responses are RFC 7807 `application/problem+json`:
- * `{ title, detail, errors: [{ title, detail }] }` with no `message` field.
- * For governance failures, `errors[]` holds the policy name and deny message.
- * `body.message` is intentionally not read: the client already vets it (HTML/JS junk
- * check) and only uses this parser's message when it has no usable one.
+ * FME problem+json uses detail and errors[] instead of message. Governance errors
+ * name a policy, while definition validation can identify a field separately.
  */
+function parseFmeProblem(body: Record<string, unknown>, includeField = false): ParsedApiError | undefined {
+  const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
+  const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+
+  const lines: string[] = [];
+  for (const entry of Array.isArray(body.errors) ? body.errors : []) {
+    if (typeof entry === "string") {
+      const text = nonEmptyString(entry);
+      if (text) lines.push(text);
+    } else if (isRecord(entry)) {
+      const title = nonEmptyString(entry.title);
+      const text = nonEmptyString(entry.detail) ?? nonEmptyString(entry.message);
+      let line = title && text && title !== text ? `${title}: ${text}` : title ?? text;
+      const field = includeField ? nonEmptyString(entry.field) : undefined;
+      if (field && !line?.startsWith(field) && !line?.includes(`'${field}'`)) {
+        line = line ? `${field}: ${line}` : field;
+      }
+      if (line) lines.push(line);
+    }
+  }
+
+  const detail = truncate(lines.join("; "), MAX_FME_ERRORS_CHARS);
+
+  if (!message && !detail) return undefined;
+  return { message: message || undefined, detail: detail || undefined };
+}
+
 export const fmeUnprocessableEntityParser: ErrorParser = {
   name: "fme-422",
   match: ({ path, status }) => path.startsWith("/fme/") && status === 422,
-  parse(body) {
-    const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
-    const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+  parse: (body) => parseFmeProblem(body),
+};
 
-    const lines: string[] = [];
-    for (const entry of Array.isArray(body.errors) ? body.errors : []) {
-      if (typeof entry === "string") {
-        const text = nonEmptyString(entry);
-        if (text) lines.push(text);
-      } else if (isRecord(entry)) {
-        const title = nonEmptyString(entry.title);
-        const text = nonEmptyString(entry.detail) ?? nonEmptyString(entry.message);
-        const line = title && text && title !== text ? `${title}: ${text}` : title ?? text;
-        if (line) lines.push(line);
-      }
-    }
-
-    const detail = truncate(lines.join("; "), MAX_FME_ERRORS_CHARS);
-
-    if (!message && !detail) return undefined;
-    return { message: message || undefined, detail: detail || undefined };
-  },
+const fmeFlagDefinitionErrorParser: ErrorParser = {
+  name: "fme-flag-definition-400",
+  match: ({ path, status }) => status === 400 && /^\/fme\/api\/v4\/feature-flag-definitions\/[^/]+$/.test(path),
+  parse: (body) => parseFmeProblem(body, true),
 };
 
 const FME_CHANGE_REQUEST_ERROR_STATUSES = new Set([400, 402, 403, 404, 409]);
@@ -90,7 +99,7 @@ export const fmeChangeRequestErrorParser: ErrorParser = {
   match: ({ path, status }) =>
     path.startsWith("/fme/api/v4/change-requests") && FME_CHANGE_REQUEST_ERROR_STATUSES.has(status),
   parse(body, ctx) {
-    const parsed = fmeUnprocessableEntityParser.parse(body, ctx);
+    const parsed = parseFmeProblem(body);
     const errorType = nonEmptyString(body.errorType);
     // pendingChangeConflict names the open change request that blocks a submit; the agent can get or withdraw it.
     const blocking = nonEmptyString(body.blockingChangeRequestId);
@@ -151,6 +160,7 @@ export const unifiedSearchErrorParser: ErrorParser = {
 /** Registered parsers, checked in order. Add new API-specific parsers here. */
 export const ERROR_PARSERS: readonly ErrorParser[] = [
   fmeUnprocessableEntityParser,
+  fmeFlagDefinitionErrorParser,
   fmeChangeRequestErrorParser,
   unifiedSearchErrorParser,
 ];

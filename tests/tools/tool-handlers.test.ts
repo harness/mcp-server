@@ -369,6 +369,7 @@ describe("harness_list", () => {
     const { McpServer, createMcpHandler, CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } =
       await import("@modelcontextprotocol/server");
     const { registerListTool } = await import("../../src/tools/harness-list.js");
+    const prerequisites = { featureFlags: [{ flagName: "parent", acceptedTreatments: ["on"] }] };
     const fmeRequest = vi.fn(async (opts: { path: string; params?: Record<string, unknown> }) => {
       if (opts.path === "/fme/api/v4/feature-flag-definitions") {
         return {
@@ -380,6 +381,7 @@ describe("harness_list", () => {
               defaultTreatment: "off",
               trafficAllocation: 100,
               isKilled: true,
+              prerequisites,
               treatments: [{ name: "on" }, { name: "off" }],
               rules: [{ condition: { combiners: "AND" }, buckets: [{ treatment: "on", size: 100 }] }],
               defaultRule: [{ treatment: "on", size: 100 }],
@@ -484,6 +486,7 @@ describe("harness_list", () => {
       environment: { id: "env-prod", name: "Prod" },
       defaultTreatment: "off",
       isKilled: true,
+      prerequisites,
       openInHarness: "https://app.harness.io/flag/checkout",
     });
     expect(defCompact.items[0]!.rules).toBeUndefined();
@@ -497,6 +500,7 @@ describe("harness_list", () => {
     });
     expect(defFull.total).toBe(12);
     expect(defFull.data).toBeUndefined();
+    expect(defFull.items[0]!.prerequisites).toEqual(prerequisites);
     expect(defFull.items[0]!.rules).toBeDefined();
     expect(defFull.items[0]!.treatments).toBeDefined();
 
