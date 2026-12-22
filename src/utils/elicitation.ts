@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
+  CLIENT_CAPABILITIES_META_KEY,
   createRequestStateCodec,
   inputRequired,
   inputResponse,
@@ -166,8 +167,8 @@ export function confirmationRequestStateVerifier(): { verify: typeof _requestSta
  */
 export function requestClientCapabilities(ctx: ServerContext | undefined, server: Server): unknown {
   // The SDK hides envelope keys from the public type; they are present at runtime.
-  const envelope = ctx?.mcpReq.envelope as { clientCapabilities?: unknown } | undefined;
-  return envelope?.clientCapabilities ?? server.getClientCapabilities();
+  const envelope = ctx?.mcpReq.envelope as Record<string, unknown> | undefined;
+  return envelope?.[CLIENT_CAPABILITIES_META_KEY] ?? server.getClientCapabilities();
 }
 
 /**

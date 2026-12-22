@@ -7,6 +7,7 @@ import {
   PROTOCOL_VERSION_META_KEY,
   createMcpHandler,
 } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createHarnessServer } from "../../src/index.js";
 import { runWithHarnessRequestCredentials } from "../../src/client/request-credentials.js";
 import { makeConfig } from "../tools/diagnose/helpers.js";
@@ -221,6 +222,39 @@ describe("MCP 2026-07-28 conformance", () => {
     expect(result.isError).toBeUndefined();
     await client.close();
     await server.close();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { name: "form elicitation", elicitation: { form: {} } },
+    { name: "bare elicitation", elicitation: {} },
+  ])("prompts over stdio for a client declaring $name", async ({ elicitation }) => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const config = makeConfig({ HARNESS_TOOLSETS: "pipelines", HARNESS_MCP_REQUEST_STATE_KEY: KEY });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const stdio = serveStdio(() => createHarnessServer(config).server, { transport: serverTransport });
+    const client = new Client(
+      { name: "modern", version: "1.0.0" },
+      { capabilities: { elicitation }, versionNegotiation: { mode: { pin: VERSION } } },
+    );
+    const prompt = vi.fn(async () => ({ action: "accept" as const, content: { confirm: true } }));
+    client.setRequestHandler("elicitation/create", prompt);
+    await client.connect(clientTransport);
+
+    const result = await client.callTool({
+      name: "harness_delete",
+      arguments: { resource_type: "pipeline", resource_id: "my-pipe" },
+    });
+
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(result.isError).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalled();
+    await client.close();
+    await stdio.close();
     vi.unstubAllGlobals();
   });
 
