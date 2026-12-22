@@ -7,10 +7,12 @@ import { encodePathSegment } from "../../utils/path.js";
  * this toolset owns the persisted rules consumed by the Spark scorer.
  */
 import type { BodySchema, PathBuilderConfig, PreflightContext, ToolsetDefinition } from "../types.js";
-import { observabilityEvalExtract, observabilityEvalListExtract, passthrough } from "../extractors.js";
-import { getConnector } from "./ai-evals.js";
+import {
+  aiEvalsOnlineRunExtract, aiEvalsOnlineRunListExtract,
+  observabilityEvalExtract, observabilityEvalListExtract, passthrough,
+} from "../extractors.js";
+import { aiEvalsApiPath, aiEvalsProjectPath, getConnector } from "./ai-evals.js";
 
-const AI = "/gateway/ai-evals/api/v1";
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TRACE_SELECTOR_FIELDS = new Set([
   "service_name",
@@ -70,12 +72,27 @@ function scopeOrThrow(input: JsonRecord, config: PathBuilderConfig): { org: stri
 
 function base(input: JsonRecord, config: PathBuilderConfig): string {
   const { org, project } = scopeOrThrow(input, config);
-  return `${AI}/orgs/${encodePathSegment(org)}/projects/${encodePathSegment(project)}`;
+  return aiEvalsProjectPath(org, project, config.HARNESS_BASE_URL);
+}
+
+function preflightBase(ctx: PreflightContext, input: JsonRecord): string {
+  return base(input, {
+    HARNESS_ORG: ctx.registry.orgId,
+    HARNESS_PROJECT: ctx.registry.projectId,
+    HARNESS_BASE_URL: ctx.registry.baseUrl,
+  });
 }
 
 function configPath(input: JsonRecord, config: PathBuilderConfig): string {
   const evalId = requireUuid(input.eval_id, "eval_id");
   return `${base(input, config)}/online-eval-configs/${encodePathSegment(evalId)}`;
+}
+
+function runCollection(input: JsonRecord, config: PathBuilderConfig): string {
+  const { org, project } = scopeOrThrow(input, config);
+  if (!config.HARNESS_ACCOUNT_ID) throw new Error("Reading observability eval runs requires an authenticated Harness account.");
+  return `${aiEvalsApiPath(config.HARNESS_BASE_URL)}/accounts/${encodePathSegment(config.HARNESS_ACCOUNT_ID)}` +
+    `/orgs/${encodePathSegment(org)}/projects/${encodePathSegment(project)}/online-eval-runs`;
 }
 
 function unwrapRecord(value: unknown, description: string): JsonRecord {
@@ -230,11 +247,11 @@ async function validateDirectJudge(
   }
 }
 
-async function validateMetricSet(ctx: PreflightContext, input: JsonRecord, metricSetId: string): Promise<void> {
+async function validateMetricSet(ctx: PreflightContext, input: JsonRecord, metricSetId: string, scope: "trace" | "group"): Promise<void> {
   const metricSet = await getAiEvalsResource(
     ctx,
     input,
-    `${base(input, { HARNESS_ORG: ctx.registry.orgId, HARNESS_PROJECT: ctx.registry.projectId })}/metric-sets/${metricSetId}`,
+    `${preflightBase(ctx, input)}/metric-sets/${metricSetId}`,
     `metric_set_id=${metricSetId}`,
   );
   const entries = asArray(metricSet.entries).flatMap(entry => {
@@ -248,7 +265,7 @@ async function validateMetricSet(ctx: PreflightContext, input: JsonRecord, metri
     const metric = await getAiEvalsResource(
       ctx,
       input,
-      `${base(input, { HARNESS_ORG: ctx.registry.orgId, HARNESS_PROJECT: ctx.registry.projectId })}/metrics/${metricId}`,
+      `${preflightBase(ctx, input)}/metrics/${metricId}`,
       `metric_id=${metricId}`,
     );
     const type = nonEmptyString(metric.type);
@@ -267,6 +284,7 @@ async function validateMetricSet(ctx: PreflightContext, input: JsonRecord, metri
       throw new Error(`Metric ${metricName} requires embeddings, which the scheduled active-config snapshot does not resolve.`);
     }
     if (type === "llm" || type === "ai_judge") {
+      if (scope === "group") throw new Error(`Metric ${metricName} requires a judge, which the scheduled scorer does not support for Group configs.`);
       await validateDirectJudge(ctx, input, metricName, metricSet, config);
       if ((!kind || kind === "geval") && !nonEmptyString(config.criteria) && !nonEmptyString(config.rubric)) {
         throw new Error(`LLM metric ${metricName} requires config.criteria or config.rubric for scheduled scoring.`);
@@ -284,6 +302,7 @@ async function validateMetricSet(ctx: PreflightContext, input: JsonRecord, metri
 async function validateOnlineConfigWrite(ctx: PreflightContext, isUpdate: boolean): Promise<void> {
   const input = ctx.input;
   const body = requireBody(input, isUpdate ? "Observability eval update" : "Observability eval create");
+  if (isUpdate && Object.hasOwn(body, "scope")) throw new Error("scope is immutable after config creation.");
   if (isUpdate && body.enabled === false && Object.keys(body).every(key => key === "enabled")) {
     requireUuid(input.eval_id, "eval_id");
     return;
@@ -293,66 +312,87 @@ async function validateOnlineConfigWrite(ctx: PreflightContext, isUpdate: boolea
     ? await getAiEvalsResource(
       ctx,
       input,
-      `${base(input, { HARNESS_ORG: ctx.registry.orgId, HARNESS_PROJECT: ctx.registry.projectId })}/online-eval-configs/${encodePathSegment(evalId!)}`,
+      `${preflightBase(ctx, input)}/online-eval-configs/${encodePathSegment(evalId!)}`,
       `eval_id=${evalId}`,
     )
     : undefined;
   const effective = { ...existing, ...body };
 
+  if (existing?.source_kind === "git") throw new Error("This monitor is Git-owned. Edit the source in Git and run the refresh pipeline.");
   if (body.name !== undefined && !nonEmptyString(body.name)) throw new Error("name must be a non-empty string.");
-  if (effective.scope !== "trace") {
-    throw new Error(
-      "Observability evals currently support scope='trace' only. The scoring job emits trace-scoped score rows.",
-    );
-  }
+  const scope = effective.scope;
+  if (scope !== "trace" && scope !== "group") throw new Error("scope must be 'trace' or 'group'.");
   const sampling = effective.sampling_percentage ?? 100;
-  if (typeof sampling !== "number" || !Number.isFinite(sampling) || sampling <= 0 || sampling > 100) {
-    throw new Error("sampling_percentage must be a finite percentage in (0, 100]; 0 is rejected by the scheduled scorer.");
+  if (typeof sampling !== "number" || !Number.isFinite(sampling) || sampling < 0 || sampling > 100) {
+    throw new Error("sampling_percentage must be a finite percentage in [0, 100].");
+  }
+  if (scope === "group") {
+    if (!nonEmptyString(effective.group_selector)) throw new Error("group_selector is required for Group configs.");
+    if (effective.cost_limit_usd != null) throw new Error("cost_limit_usd is only supported for Trace configs.");
+  } else if (groupFields.some(field => effective[field.name] != null)) {
+    throw new Error("Group policy fields require scope='group'.");
   }
   validateSelectors(effective.selector_filters ?? []);
   if (effective.spec_bindings !== undefined && asArray(effective.spec_bindings).length > 0) {
     throw new Error("spec_bindings are not supported by the scheduled scorer.");
   }
 
-  const targetId = effective.target_id;
-  if (targetId !== undefined && targetId !== null) {
-    const id = requireUuid(targetId, "target_id");
+  if (isUpdate && Object.hasOwn(body, "target_id")) {
+    if (body.target_id == null) throw new Error("target_id is immutable once set.");
+    const targetId = requireUuid(body.target_id, "target_id");
+    const existingTargetId = nonEmptyString(existing?.target_id);
+    if (existingTargetId && targetId.toLowerCase() !== existingTargetId.toLowerCase()) {
+      throw new Error("target_id is immutable once set.");
+    }
+  }
+  if (!isUpdate || effective.target_id != null) {
+    const id = requireUuid(effective.target_id, "target_id");
     await getAiEvalsResource(
       ctx,
       input,
-      `${base(input, { HARNESS_ORG: ctx.registry.orgId, HARNESS_PROJECT: ctx.registry.projectId })}/targets/${id}`,
+      `${preflightBase(ctx, input)}/targets/${id}`,
       `target_id=${id}`,
     );
   }
   const metricSetId = requireUuid(effective.metric_set_id, "metric_set_id");
-  await validateMetricSet(ctx, input, metricSetId);
+  await validateMetricSet(ctx, input, metricSetId, scope);
 }
 
+const groupFields: BodySchema["fields"] = [
+  { name: "group_selector", type: "string", required: false, description: "Required for Group: trace field or attributes.KEY that identifies a group" },
+  { name: "min_traces", type: "number", required: false, description: "Group minimum, integer 2–64 (default 2)" },
+  { name: "max_traces", type: "number", required: false, description: "Group maximum, integer 2–64 (default 64)" },
+  { name: "idle_timeout_seconds", type: "number", required: false, description: "Group inactivity before scoring, integer 1–1800 (default 300)" },
+  { name: "rescore_on_new_activity", type: "boolean", required: false, description: "Whether another Group anchor permits a new score (default false)" },
+];
+
+const configPolicyFields: BodySchema["fields"] = [
+  { name: "selector_filters", type: "array", required: false, description: "Filters: { field, op: 'eq'|'ne', value }. eq matches on one span; ne excludes the whole trace.", itemType: "object" },
+  { name: "sampling_percentage", type: "number", required: false, description: "Percentage in [0, 100] (default 100); 0 scores no matches" },
+  { name: "cost_limit_usd", type: "number", required: false, description: "Trace-only monthly observed-cost soft limit; 0 is valid and null means unlimited" },
+  ...groupFields,
+];
+
 const createOnlineEvalConfigSchema: BodySchema = {
-  description:
-    "Create a scheduled production-trace evaluation. The MCP validates the selected metric set and direct judge connectors before saving; scope must be trace and sampling must be greater than 0.",
+  description: "Create a scheduled Trace or Group evaluation with a compatible metric set and project-owned target.",
   fields: [
     { name: "name", type: "string", required: true, description: "Unique configuration name in this project" },
-    { name: "scope", type: "string", required: true, description: "Must be 'trace'; span scope is not supported by the scheduled scorer" },
+    { name: "scope", type: "string", required: true, description: "trace | group (immutable after creation)" },
     { name: "metric_set_id", type: "string", required: true, description: "Existing MetricSet UUID; every member must be compatible with scheduled scoring" },
-    { name: "target_id", type: "string", required: false, description: "Optional associated target UUID; metadata only, does not provide scorer credentials" },
-    { name: "selector_filters", type: "array", required: false, description: "AND predicates: { field, op: 'eq'|'ne', value }; field is an allowed trace column or attributes.<key>", itemType: "object" },
-    { name: "sampling_percentage", type: "number", required: false, description: "Percentage of matching traces to score, greater than 0 and at most 100 (default 100)" },
+    { name: "target_id", type: "string", required: true, description: "Associated target UUID; metadata only, does not provide scorer credentials" },
     { name: "enabled", type: "boolean", required: false, description: "Whether the scheduled scorer may consume this config (default true)" },
+    ...configPolicyFields,
   ],
 };
 
 const updateOnlineEvalConfigSchema: BodySchema = {
-  description:
-    "Patch an observability eval. name, enabled, and target_id are header edits; changing scope, metric_set_id, selector_filters, or sampling_percentage creates a new immutable config version. Set enabled=false to disable.",
+  description: "Patch a managed observability eval. Scope is immutable. Policy changes create an immutable config version; set enabled=false to disable.",
   fields: [
     { name: "name", type: "string", required: false, description: "New name" },
     { name: "enabled", type: "boolean", required: false, description: "Set false to disable; set true only after strict runtime validation" },
-    { name: "target_id", type: "string", required: false, description: "Associated target UUID; null clears the association" },
-    { name: "scope", type: "string", required: false, description: "Must be 'trace'; material edit that creates a config version" },
+    { name: "target_id", type: "string", required: false, description: "Associated target UUID; can only be set if currently unset" },
     { name: "metric_set_id", type: "string", required: false, description: "Existing compatible MetricSet UUID; material edit that creates a config version" },
-    { name: "selector_filters", type: "array", required: false, description: "Replacement AND predicates; material edit that creates a config version", itemType: "object" },
-    { name: "sampling_percentage", type: "number", required: false, description: "Replacement percentage in (0, 100]; material edit that creates a config version" },
+    ...configPolicyFields,
   ],
 };
 
@@ -376,8 +416,8 @@ export const observabilityEvaluationsToolset: ToolsetDefinition = {
       diagnosticHint:
         "Use the eval_id from harness_list for get, update, or delete; names are not accepted. Verify org_id and project_id. " +
         "An HTML nginx 404 means AI Evals is not deployed at this Harness base URL. " +
-        "Use an existing MetricSet UUID. The configuration is consumed by a scheduled Spark scorer, not the ad-hoc trace evaluator. " +
-        "Only trace scope, sampling_percentage in (0,100], non-code/non-embedding metrics, and direct LLM judge connectors are accepted.",
+        "Use an existing MetricSet and target UUID. Trace configurations can use direct LLM judges; Group requires judge-free metrics and a group selector. " +
+        "Deployment availability for Group is controlled by the scheduled scorer. Edit Git-owned monitors in Git.",
       relatedResources: [
         { resourceType: "eval_metric_set", relationship: "uses", description: "Selected metric set, validated before every configuration write" },
         { resourceType: "eval_target", relationship: "references", description: "Optional target association" },
@@ -388,7 +428,7 @@ export const observabilityEvaluationsToolset: ToolsetDefinition = {
           path: "",
           pathBuilder: (input, config) => `${base(input, config)}/online-eval-configs`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { page: "page", limit: "limit" },
+          queryParams: { page: "page", size: "limit", limit: "limit" },
           responseExtractor: observabilityEvalListExtract,
           description: "List observability evals",
         },
@@ -429,6 +469,42 @@ export const observabilityEvaluationsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           responseExtractor: passthrough,
           description: "Permanently delete an observability eval",
+        },
+      },
+    },
+    {
+      resourceType: "observability_eval_run",
+      displayName: "Observability Evaluation Run",
+      description: "Read scheduled scoring run history and outcomes for the authenticated account and project. Does not trigger or report scoring runs.",
+      toolset: "observability-evaluations",
+      scope: "project",
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["run_id"],
+      listFilterFields: [{ name: "deployment_scope", description: "Filter by scoring job deployment scope" }],
+      compactItem: ({ id, run_id, scope, status, mode, config_id, config_version, window_start, window_end, scored, failures, budget_exhausted }) =>
+        ({ id, run_id, scope, status, mode, config_id, config_version, window_start, window_end, scored, failures, budget_exhausted }),
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          pathBuilder: runCollection,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: { page: "page", size: "limit", deployment_scope: "scope" },
+          responseExtractor: aiEvalsOnlineRunListExtract,
+          description: "List scheduled observability scoring runs, most recent first",
+        },
+        get: {
+          method: "GET",
+          path: "",
+          pathBuilder: (input, config) => {
+            const runId = nonEmptyString(input.run_id);
+            if (!runId || runId === "watermark") throw new Error("run_id must be a run ID from harness_list; watermark is not a run.");
+            return `${runCollection(input, config)}/${encodePathSegment(runId)}`;
+          },
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          responseExtractor: aiEvalsOnlineRunExtract,
+          description: "Get one scheduled observability scoring run",
         },
       },
     },

@@ -654,6 +654,7 @@ export class Registry {
 
   get orgId(): string | undefined { return this.config.HARNESS_ORG; }
   get projectId(): string | undefined { return this.config.HARNESS_PROJECT; }
+  get baseUrl(): string { return this.config.HARNESS_BASE_URL; }
   /** True when tool schemas should not inline the resource_type enum. */
   get compactSchemas(): boolean { return this.config.HARNESS_SCHEMA_MODE !== "full"; }
   get mcpAppsEnabled(): boolean { return this.config.HARNESS_MCP_APPS === "auto"; }
@@ -957,7 +958,10 @@ export class Registry {
     let safeSpec = spec;
     if (spec.pathBuilder) {
       try {
-        spec.pathBuilder(input, { HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG, HARNESS_PROJECT: this.config.HARNESS_PROJECT });
+        spec.pathBuilder(input, {
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
+          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+        });
       } catch {
         safeSpec = { ...spec, pathBuilder: undefined };
       }
@@ -987,7 +991,10 @@ export class Registry {
 
     // Resolve path using pathBuilder if present, otherwise use static path
     const resolvedPath = spec.pathBuilder
-      ? spec.pathBuilder(input, { HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG, HARNESS_PROJECT: this.config.HARNESS_PROJECT })
+      ? spec.pathBuilder(input, {
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
+          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+        })
       : spec.path;
 
     const event: AuditEvent = {
@@ -1274,6 +1281,7 @@ export class Registry {
       ...(baseUrl ? { baseUrl } : {}),
       ...(Object.keys(productHeaders).length > 0 ? { headers: productHeaders } : {}),
       ...(spec.responseType ? { responseType: spec.responseType } : {}),
+      ...(spec.maxResponseBytes != null ? { maxResponseBytes: spec.maxResponseBytes } : {}),
       ...(spec.sseLimits ? { sseLimits: spec.sseLimits } : {}),
       ...(product !== "harness" ? { product } : {}),
       ...(spec.headerBasedScoping || def.headerBasedScoping ? { headerBasedScoping: true } : {}),

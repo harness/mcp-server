@@ -9,6 +9,8 @@ import { observabilityEvaluationsToolset } from "../../src/registry/toolsets/obs
 const EVAL_ID = "11111111-1111-4111-8111-111111111111";
 const METRIC_SET_ID = "22222222-2222-4222-8222-222222222222";
 const METRIC_ID = "33333333-3333-4333-8333-333333333333";
+const TARGET_ID = "44444444-4444-4444-8444-444444444444";
+const BASE = "/gateway/ai-evals/api/v1/orgs/default/projects/test-project";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -43,8 +45,16 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
   };
 }
 
-function makeClient(request = vi.fn().mockResolvedValue({})): HarnessClient {
-  return { request, account: "test-account" } as unknown as HarnessClient;
+function makeClient(request = vi.fn().mockResolvedValue({}), stubTarget = true): HarnessClient {
+  return {
+    request: stubTarget
+      ? (options: { method: string; path: string }) =>
+        options.method === "GET" && options.path === `${BASE}/targets/${TARGET_ID}`
+          ? Promise.resolve({ id: TARGET_ID })
+          : request(options)
+      : request,
+    account: "test-account",
+  } as unknown as HarnessClient;
 }
 
 function resource(): ResourceDefinition {
@@ -58,6 +68,7 @@ function validBody() {
     name: "Production quality",
     scope: "trace",
     metric_set_id: METRIC_SET_ID,
+    target_id: TARGET_ID,
     selector_filters: [{ field: "service_name", op: "eq", value: "support-agent" }],
     sampling_percentage: 25,
     enabled: true,
@@ -101,7 +112,7 @@ describe("Observability Evaluations toolset", () => {
     const definition = resource();
     expect(definition.identifierFields).toEqual(["eval_id"]);
     expect(definition.searchAliases).toContain("observability_evals");
-    expect(definition.operations.list!.queryParams).toEqual({ page: "page", limit: "limit" });
+    expect(definition.operations.list!.queryParams).toEqual({ page: "page", size: "limit", limit: "limit" });
     expect(definition.operations.list!.pathBuilder!({}, { HARNESS_ORG: "org", HARNESS_PROJECT: "project" }))
       .toBe("/gateway/ai-evals/api/v1/orgs/org/projects/project/online-eval-configs");
     expect(definition.operations.get!.pathBuilder!(
@@ -149,7 +160,7 @@ describe("Observability Evaluations toolset", () => {
     const request = vi.fn().mockResolvedValue({ data: [] });
     const registry = new Registry(makeConfig());
 
-    await registry.dispatch(makeClient(request), "observability_eval", "list", { page: 2, limit: 25 });
+    await registry.dispatch(makeClient(request), "observability_eval", "list", { page: 2, size: 25 });
     await registry.dispatch(makeClient(request), "observability_eval", "get", { eval_id: EVAL_ID });
     await registry.dispatch(makeClient(request), "observability_eval", "delete", { eval_id: EVAL_ID });
 
@@ -366,14 +377,90 @@ describe("Observability Evaluations toolset", () => {
     }));
   });
 
-  it("rejects sampling percentage zero before a create request", async () => {
-    const request = vi.fn();
+  it("preserves zero sampling and zero budget on Trace and validates the target", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ id: TARGET_ID })
+      .mockResolvedValueOnce({ entries: [{ metric_id: METRIC_ID }] })
+      .mockResolvedValueOnce({ name: "Latency", type: "heuristic", kind: "latency" })
+      .mockResolvedValueOnce({ config_id: EVAL_ID });
     const registry = new Registry(makeConfig());
+    const body = { ...validBody(), sampling_percentage: 0, cost_limit_usd: 0 };
 
-    await expect(registry.dispatch(makeClient(request), "observability_eval", "create", {
-      body: { ...validBody(), sampling_percentage: 0 },
-    })).rejects.toThrow(/must be a finite percentage in \(0, 100\]/);
+    await registry.dispatch(makeClient(request, false), "observability_eval", "create", { body });
+
+    expect(request).toHaveBeenNthCalledWith(1, expect.objectContaining({ method: "GET", path: `${BASE}/targets/${TARGET_ID}` }));
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ method: "POST", body }));
+  });
+
+  it("persists Group policy and clears a Trace budget without dropping false or null", async () => {
+    const metricSet = { entries: [{ metric_id: METRIC_ID }] };
+    const groupMetric = { name: "Turn latency", type: "heuristic", kind: "turn_latency" };
+    const traceMetric = { name: "Latency", type: "heuristic", kind: "latency" };
+    const request = vi.fn()
+      .mockResolvedValueOnce(metricSet).mockResolvedValueOnce(groupMetric).mockResolvedValueOnce({ config_id: EVAL_ID })
+      .mockResolvedValueOnce({ ...validBody(), cost_limit_usd: 0 })
+      .mockResolvedValueOnce(metricSet).mockResolvedValueOnce(traceMetric).mockResolvedValueOnce({ config_id: EVAL_ID });
+    const registry = new Registry(makeConfig());
+    const client = makeClient(request);
+    const body = { ...validBody(), scope: "group", group_selector: "attributes.session.id", min_traces: 2, max_traces: 8, idle_timeout_seconds: 60, rescore_on_new_activity: false };
+    await registry.dispatch(client, "observability_eval", "create", { body });
+    await registry.dispatch(client, "observability_eval", "update", { eval_id: EVAL_ID, body: { cost_limit_usd: null } });
+    expect(request).toHaveBeenNthCalledWith(3, expect.objectContaining({ method: "POST", body }));
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ method: "PATCH", body: { cost_limit_usd: null } }));
+  });
+
+  it.each([
+    [{ scope: "group" }, /group_selector is required/],
+    [{ scope: "group", group_selector: "session_id", cost_limit_usd: 0 }, /only supported for Trace/],
+    [{ group_selector: "session_id" }, /Group policy fields require/],
+    [{ target_id: undefined }, /target_id must be/],
+    [{ sampling_percentage: -1 }, /sampling_percentage must be/],
+  ] as const)("rejects invalid config fields %j before a request", async (overrides, error) => {
+    const request = vi.fn();
+    await expect(new Registry(makeConfig()).dispatch(makeClient(request), "observability_eval", "create", {
+      body: { ...validBody(), ...overrides },
+    })).rejects.toThrow(error);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("does not resolve an LLM judge for a Group config", async () => {
+    const [set, metric] = validPreflightResponses();
+    const request = vi.fn().mockResolvedValueOnce(set).mockResolvedValueOnce(metric);
+    await expect(new Registry(makeConfig()).dispatch(makeClient(request), "observability_eval", "create", {
+      body: { ...validBody(), scope: "group", group_selector: "attributes.session.id" },
+    })).rejects.toThrow(/scheduled scorer does not support for Group/);
+    expect(request.mock.calls.map(([options]) => options.method)).toEqual(["GET", "GET"]);
+  });
+
+  it("rejects immutable scope and target changes and directs Git-owned changes to Git", async () => {
+    const request = vi.fn().mockResolvedValueOnce(validBody()).mockResolvedValueOnce({ ...validBody(), source_kind: "git" });
+    const registry = new Registry(makeConfig());
+    const client = makeClient(request);
+    for (const [body, error] of [
+      [{ scope: "group" }, /scope is immutable/],
+      [{ target_id: METRIC_ID }, /target_id is immutable/],
+      [{ name: "new name" }, /Git-owned/],
+    ] as const) {
+      await expect(registry.dispatch(client, "observability_eval", "update", { eval_id: EVAL_ID, body })).rejects.toThrow(error);
+    }
+    expect(request.mock.calls.map(([options]) => options.method)).toEqual(["GET", "GET"]);
+  });
+
+  it("lists and gets scoring runs without exposing worker reporting or recovery", async () => {
+    const run = { run_id: "job-1:trace", status: "MERGED", message: "worker detail" };
+    const request = vi.fn().mockResolvedValueOnce({ data: [run], total_elements: 6 }).mockResolvedValueOnce(run);
+    const registry = new Registry(makeConfig());
+    const client = makeClient(request);
+    const type = "observability_eval_run";
+    const path = "/gateway/ai-evals/api/v1/accounts/test-account/orgs/default/projects/test-project/online-eval-runs";
+    const list = await registry.dispatch(client, type, "list", { page: 1, size: 3, deployment_scope: "prod", account_id: "other" });
+    expect(list).toEqual({ items: [{ id: run.run_id, run_id: run.run_id, status: "MERGED" }], total: 6 });
+    expect(await registry.dispatch(client, type, "get", { run_id: run.run_id })).toEqual({ run_id: run.run_id, status: "MERGED" });
+    await expect(registry.dispatch(client, type, "get", { run_id: "watermark" })).rejects.toThrow(/watermark is not a run/);
+    expect(Object.keys(registry.getResource(type).operations)).toEqual(["list", "get"]);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenNthCalledWith(1, expect.objectContaining({ method: "GET", path, params: { page: 1, limit: 3, scope: "prod" } }));
+    expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({ method: "GET", path: `${path}/job-1%3Atrace` }));
   });
 
   it("rejects span scope before a create request", async () => {
@@ -382,7 +469,7 @@ describe("Observability Evaluations toolset", () => {
 
     await expect(registry.dispatch(makeClient(request), "observability_eval", "create", {
       body: { ...validBody(), scope: "span" },
-    })).rejects.toThrow(/scope='trace' only/);
+    })).rejects.toThrow(/scope must be 'trace' or 'group'/);
     expect(request).not.toHaveBeenCalled();
   });
 

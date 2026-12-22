@@ -4,19 +4,21 @@ import { encodePathSegment } from "../../utils/path.js";
  * Base path: /ai-evals/api/v1/orgs/{org}/projects/{project}/...
  * Uses Harness-Account header; no accountIdentifier query param (headerBasedScoping).
  */
-import type { BodySchema, PathBuilderConfig, PreflightContext, ToolsetDefinition } from "../types.js";
+import type { BodySchema, EndpointSpec, PathBuilderConfig, PreflightContext, ResourceDefinition, ToolsetDefinition } from "../types.js";
 import {
+  aiEvalsAiConfigListExtract,
   aiEvalsArrayExtract,
   aiEvalsDataArrayExtract,
+  aiEvalsDatasetJsonlExtract,
   aiEvalsListExtract,
   aiEvalsListExtractWithId,
   aiEvalsRedactedExtract,
+  aiEvalsRegistryListExtract,
   aiEvalsTraceExtract,
   aiEvalsTraceListExtract,
   passthrough,
 } from "../extractors.js";
 
-const AI = "/gateway/ai-evals/api/v1";
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const LLM_CONNECTOR_TYPES = new Set(["OpenAi", "OpenAI", "Anthropic", "AzureOpenAI", "AzureOpenAi", "GoogleAI", "GoogleAi"]);
 const JUDGE_BACKED_METRIC_TYPES = new Set(["llm", "ai_judge"]);
@@ -40,12 +42,24 @@ function scopeOrThrow(input: Record<string, unknown>, config: PathBuilderConfig)
   return { org, project };
 }
 
+export function aiEvalsApiPath(baseUrl?: string): string {
+  const basePath = baseUrl ? new URL(baseUrl).pathname.replace(/\/$/, "") : "";
+  const prefix = /\/(?:gateway|gratis|prod\d+)$/.test(basePath) ? "" : "/gateway";
+  return `${prefix}/ai-evals/api/v1`;
+}
+
+export function aiEvalsProjectPath(org: string, project: string, baseUrl?: string): string {
+  return `${aiEvalsApiPath(baseUrl)}/orgs/${encodePathSegment(org)}/projects/${encodePathSegment(project)}`;
+}
+
 function base(input: Record<string, unknown>, config: PathBuilderConfig): string {
   const { org, project } = scopeOrThrow(input, config);
-  return `${AI}/orgs/${encodePathSegment(org)}/projects/${encodePathSegment(project)}`;
+  return aiEvalsProjectPath(org, project, config.HARNESS_BASE_URL);
 }
 
 const listQ = { page: "page", size: "limit" };
+const jsonlField = { name: "jsonl", type: "string", required: true, description: "Inline JSONL text; not a local path or URL" } as const;
+const JSONL_EXPORT_MAX_BYTES = 64 * 1024;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -99,6 +113,24 @@ function normalizePromptVersion(value: unknown): string | undefined {
 
 function uuidPathSegment(input: JsonRecord, field: string): string {
   return encodePathSegment(requireUuid(input[field], field));
+}
+
+function jsonlImport(input: JsonRecord, dataset: boolean): FormData {
+  const body = requireBody(input, "JSONL import");
+  if (typeof body.jsonl !== "string" || !body.jsonl.trim()) throw new Error("body.jsonl must contain JSONL text.");
+  const form = new FormData();
+  if (dataset) {
+    for (const key of ["name", "identifier", "description"]) {
+      const value = body[key];
+      if (key === "description" && value == null) continue;
+      if (typeof value !== "string" || (key !== "description" && !value.trim())) {
+        throw new Error(`body.${key} must be a ${key === "description" ? "string" : "non-empty string"}.`);
+      }
+      form.set(key, value);
+    }
+  }
+  form.set("file", new Blob([body.jsonl], { type: "application/x-ndjson" }), "items.jsonl");
+  return form;
 }
 
 function datasetPath(input: JsonRecord, config: PathBuilderConfig): string {
@@ -360,8 +392,7 @@ async function validatePromptReference(
     throw new Error("prompt_version must be a non-empty version (for example, v3) or tag (for example, production).");
   }
   const { org_id, project_id } = preflightScope(ctx);
-  const path = `${AI}/orgs/${encodePathSegment(org_id)}/projects/${encodePathSegment(project_id)}` +
-    `/registry/prompts/${encodePathSegment(promptId)}` +
+  const path = `${aiEvalsProjectPath(org_id, project_id, ctx.registry.baseUrl)}/registry/prompts/${encodePathSegment(promptId)}` +
     (version ? `/versions/${pathSegment(version, "prompt_version")}` : "");
   try {
     await ctx.client.request({
@@ -529,7 +560,7 @@ async function validatePrecomputedData(
     const { org_id, project_id } = preflightScope(ctx);
     const outputResponse = await ctx.client.request<unknown>({
       method: "GET",
-      path: `${AI}/orgs/${encodePathSegment(org_id)}/projects/${encodePathSegment(project_id)}/targets/${targetId}/outputs`,
+      path: `${aiEvalsProjectPath(org_id, project_id, ctx.registry.baseUrl)}/targets/${targetId}/outputs`,
       params: { page: 0, limit: 1000 },
       headerBasedScoping: true,
       signal: ctx.signal,
@@ -608,11 +639,21 @@ async function validateMetricSetWrite(ctx: PreflightContext, input: JsonRecord, 
 
 async function validateMetricSetEntryWrite(ctx: PreflightContext, isUpdate: boolean): Promise<void> {
   const body = requireBody(ctx.input, "Metric set entry write");
+  const entryId = isUpdate ? requireUuid(ctx.input.entry_id, "entry_id").toLowerCase() : undefined;
   const set = await getScopedResource(ctx, "eval_metric_set", "set_id", ctx.input.set_id);
-  const metricId = body.metric_id ?? (isUpdate ? ctx.input.metric_id : undefined);
+  const existingEntry = entryId
+    ? asArray(set.entries).map(asRecord).find(entry => entry?.id === entryId)
+    : undefined;
+  if (entryId && !existingEntry) {
+    throw new Error(
+      `entry_id=${entryId} is not in this metric set. ` +
+      "Use the entry's id from harness_list(resource_type=\"eval_metric_set_entry\"), not its metric_id.",
+    );
+  }
+  const metricId = existingEntry ? existingEntry.metric_id : body.metric_id;
   const metric = await getScopedResource(ctx, "eval_metric", "metric_id", metricId);
   if (!JUDGE_BACKED_METRIC_TYPES.has(metric.type as string)) return;
-  const judge = asRecord(body.config)?.llm_config;
+  const judge = asRecord(body.config ?? existingEntry?.config)?.llm_config;
   const metricSetJudge = selectMetricSetJudge(set);
   if (judge !== undefined && judge !== null) {
     await validateLlmConfig(ctx, "metric entry judge config", judge);
@@ -1407,6 +1448,22 @@ const gitRegisterSchema: BodySchema = {
         "Git coordinate: { connector_ref: string (Harness connector), repo: string, branch?: string (default repo default), " +
         "file_path: string (path to root entity YAML), base_path?: string (prepended to relative paths) }",
     },
+    { name: "previous_git_source", type: "object", required: false, description: "Previous Git coordinate when moving an existing source" },
+  ],
+};
+
+const gitPreviewSchema: BodySchema = {
+  description: "Preview entities from a scoped Git source without registering them",
+  fields: gitRegisterSchema.fields.filter(field => field.name !== "type"),
+};
+
+const ephemeralEvalSchema: BodySchema = {
+  description: "Run an evaluation inline without creating a persistent run",
+  fields: [
+    { name: "dataset_items", type: "array", required: true, itemType: "object", description: "1–1000 cases with input and optional expected output" },
+    { name: "target", type: "object", required: true, description: "Prompt target with llm_connector_ref and optional prompt registry binding or inline system_message" },
+    { name: "metrics", type: "array", required: true, itemType: "object", description: "1–20 heuristic or LLM metrics with type, kind, and optional judge_llm_config" },
+    { name: "concurrency", type: "number", required: false, description: "Parallel cases (integer 1–50, default 5)" },
   ],
 };
 
@@ -1421,6 +1478,210 @@ function bodyFromInput(input: Record<string, unknown>): unknown {
   }
   return {};
 }
+
+function publicEndpoint(
+  method: EndpointSpec["method"],
+  suffix: (input: JsonRecord) => string,
+  description: string,
+  risk: NonNullable<EndpointSpec["operationPolicy"]>["risk"] = "read",
+  bodySchema?: BodySchema,
+): EndpointSpec {
+  return {
+    method,
+    path: "",
+    pathBuilder: (input, config) => `${base(input, config)}${suffix(input)}`,
+    operationPolicy: { risk, retryPolicy: method === "GET" ? "safe" : "do_not_retry" },
+    ...(bodySchema ? { bodyBuilder: (input: JsonRecord) => requireBody(input, description), bodySchema } : {}),
+    responseExtractor: aiEvalsRedactedExtract,
+    description,
+  };
+}
+
+const projectResource = { toolset: "ai-evals", scope: "project", scopeOptional: true, headerBasedScoping: true } as const;
+const specPath = (input: JsonRecord) => `/specs/${uuidPathSegment(input, "spec_id")}`;
+const specSourceField = {
+  name: "source", type: "object", required: true,
+  description: "Inline {type: 'inline', text} or Confluence {type: 'confluence', connector_ref, url}",
+} as const;
+const specMetadataFields = [
+  { name: "name", type: "string", required: false, description: "Spec name" },
+  { name: "description", type: "string", required: false, description: "Spec description" },
+  { name: "tags", type: "array", itemType: "string", required: false, description: "Spec tags" },
+] as const;
+const aiConfigCollection = (input: JsonRecord) => `/targets/${uuidPathSegment(input, "target_id")}/ai-configs`;
+const aiConfigPath = (input: JsonRecord) => `${aiConfigCollection(input)}/${uuidPathSegment(input, "config_id")}`;
+const aiConfigVariationPath = (input: JsonRecord) => `${aiConfigPath(input)}/variations/${pathSegment(input.variation_name, "variation_name")}`;
+const aiConfigVariations = {
+  name: "variations", type: "array", itemType: "object", required: true, description: "Non-empty list of {name, definition} variations",
+} as const;
+
+const publicResources: ResourceDefinition[] = [
+  {
+    ...projectResource,
+    resourceType: "eval_summary",
+    displayName: "AI Evals Evaluation Summary",
+    description: "Discover offline evaluations and online monitors together. Use kind and monitor_config_ids to select the corresponding detail resource.",
+    identifierFields: [],
+    listFilterFields: [
+      { name: "search_term", description: "Search by evaluation name" },
+      { name: "unified", description: "Combine evaluations with their associated monitors (default false)" },
+    ],
+    compactItem: ({ id, kind, name, status, agent, last_activity_at, monitor_config_ids }) =>
+      ({ id, kind, name, status, agent, last_activity_at, monitor_config_ids }),
+    operations: {
+      list: {
+        ...publicEndpoint("GET", () => "/evaluation-summaries", "List offline and online evaluation summaries"),
+        queryParams: { ...listQ, search_term: "search", sort: "sort", unified: "unified" },
+        responseExtractor: aiEvalsListExtract,
+      },
+    },
+  },
+  {
+    ...projectResource,
+    resourceType: "eval_registry_item",
+    displayName: "AI Evals Registry Item",
+    description: "Browse project-visible agents, MCP tools, skills, and prompts. Use eval_prompt for versioned prompt writes or eval_git_registration for Git-backed agents.",
+    identifierFields: ["item_id"],
+    listFilterFields: [{ name: "type", description: "prompt | agent | mcp_tool | skill" }],
+    compactItem: ({ id, identifier, name, type, version, enabled }) => ({ id, identifier, name, type, version, enabled }),
+    operations: {
+      list: {
+        ...publicEndpoint("GET", () => "/registry", "List project-visible registry items"),
+        queryParams: { ...listQ, type: "type" },
+        responseExtractor: aiEvalsRegistryListExtract,
+        validateInput: input => {
+          if (input.type !== undefined && !["prompt", "agent", "mcp_tool", "skill"].includes(String(input.type))) {
+            throw new Error("type must be prompt, agent, mcp_tool, or skill.");
+          }
+        },
+      },
+      get: {
+        ...publicEndpoint("GET", input => `/registry/${uuidPathSegment(input, "item_id")}`, "Get a registry item by UUID; pass params.type when known"),
+        queryParams: { type: "type" },
+      },
+    },
+  },
+  {
+    ...projectResource,
+    resourceType: "eval_spec",
+    displayName: "AI Evals Grounding Spec",
+    description: "Manage project grounding specs sourced from inline text or a Confluence connector. Read immutable versions separately.",
+    identifierFields: ["spec_id"],
+    compactItem: ({ id, identifier, name, source_type, active_version, last_refresh_status, truncated }) =>
+      ({ id, identifier, name, source_type, active_version, last_refresh_status, truncated }),
+    operations: {
+      list: {
+        ...publicEndpoint("GET", () => "/specs", "List grounding specs"),
+        queryParams: listQ,
+        responseExtractor: aiEvalsRegistryListExtract,
+      },
+      get: {
+        ...publicEndpoint("GET", specPath, "Get spec metadata; optionally pass params.include_versions"),
+        queryParams: { include_versions: "include_versions" },
+      },
+      create: publicEndpoint("POST", () => "/specs", "Create a grounding spec", "medium_write", {
+        description: "Create and snapshot a grounding spec",
+        fields: [
+          { ...specMetadataFields[0], required: true },
+          { name: "identifier", type: "string", required: true, description: "Unique project slug" },
+          ...specMetadataFields.slice(1), specSourceField,
+        ],
+      }),
+      update: publicEndpoint("PATCH", specPath, "Update grounding spec metadata", "low_write", {
+        description: "Update metadata without replacing the spec content", fields: [...specMetadataFields],
+      }),
+      delete: publicEndpoint("DELETE", specPath, "Delete a grounding spec", "destructive"),
+    },
+    executeActions: {
+      preview: {
+        ...publicEndpoint("POST", () => "/specs/preview", "Preview a spec", "read", {
+          description: "Preview content without creating a spec", fields: [specSourceField],
+        }),
+        actionDescription: "Preview normalized inline or Confluence spec content without saving it. Requires project edit permission upstream.",
+      },
+      refresh: {
+        ...publicEndpoint("POST", input => `${specPath(input)}/refresh`, "Refresh a grounding spec", "medium_write"),
+        bodySchema: { description: "No body", fields: [] },
+        actionDescription: "Refresh a spec from its configured source and create a version if the content changed.",
+      },
+      list_versions: {
+        ...publicEndpoint("GET", input => `${specPath(input)}/versions`, "List spec versions"),
+        responseExtractor: aiEvalsArrayExtract,
+        actionDescription: "List immutable revisions of this spec.",
+      },
+      get_version_content: {
+        ...publicEndpoint("GET", input => `${specPath(input)}/versions/${pathSegment(String(input.version ?? ""), "version")}/content`, "Read spec version content"),
+        validateInput: input => {
+          if (!/^[1-9]\d*$/.test(String(input.version ?? ""))) throw new Error("params.version must be a positive integer.");
+        },
+        actionDescription: "Read the content of a specific immutable spec. Pass its integer params.version.",
+      },
+    },
+  },
+  {
+    ...projectResource,
+    resourceType: "eval_target_ai_config",
+    displayName: "AI Evals Target AI Config",
+    description: "Manage FME-backed configurations and variations for a target. Changing the default affects live FME traffic.",
+    identifierFields: ["target_id", "config_id"],
+    diagnosticHint: "List under filters.target_id. For get, delete, and variation actions, pass the config UUID as resource_id and the parent target UUID as params.target_id.",
+    listFilterFields: [{ name: "target_id", required: true, description: "Parent target UUID" }],
+    compactItem: ({ id, name, environment, fme_config_id, fme_config_identifier, live_variation_name, stale }) =>
+      ({ id, name, environment, fme_config_id, fme_config_identifier, live_variation_name, stale }),
+    operations: {
+      list: {
+        ...publicEndpoint("GET", aiConfigCollection, "List the AI configurations attached to a target"),
+        responseExtractor: aiEvalsAiConfigListExtract,
+      },
+      get: publicEndpoint("GET", aiConfigPath, "Get a target AI configuration by UUID"),
+      create: publicEndpoint("POST", aiConfigCollection, "Create an AI config in FME and set its live variation", "high_write", {
+        description: "Create a target AI config and its initial FME variations",
+        fields: [
+          { name: "name", type: "string", required: true, description: "Display name" },
+          { name: "identifier", type: "string", required: true, description: "FME config identifier" },
+          { name: "description", type: "string", required: false, description: "Description" },
+          { name: "environment", type: "string", required: false, description: "FME environment" },
+          { name: "traffic_type", type: "string", required: false, description: "FME traffic type (default user)" },
+          aiConfigVariations,
+          { name: "live_variation_name", type: "string", required: true, description: "Initial live variation name" },
+        ],
+      }),
+      delete: publicEndpoint("DELETE", aiConfigPath, "Delete the AI config from FME and unlink it from the target", "destructive"),
+    },
+    executeActions: {
+      add_variations: {
+        ...publicEndpoint("POST", input => `${aiConfigPath(input)}/variations`, "Add AI config variations", "high_write", {
+          description: "Add variations, optionally making one the live default",
+          fields: [aiConfigVariations, { name: "make_default", type: "string", required: false, description: "Variation name to make live" }],
+        }),
+        pathParams: { config_id: "config_id" },
+        actionDescription: "Add variations to the config. Providing make_default also changes the live FME default.",
+      },
+      update_variation: {
+        ...publicEndpoint("PUT", aiConfigVariationPath, "Update an AI config variation definition", "high_write", {
+          description: "Replace a variation definition without renaming it",
+          fields: [{ name: "definition", type: "object", required: true, description: "New definition" }],
+        }),
+        pathParams: { config_id: "config_id" },
+        actionDescription: "Replace the definition of params.variation_name. If live, the change affects live FME traffic.",
+      },
+      delete_variation: {
+        ...publicEndpoint("DELETE", aiConfigVariationPath, "Delete an AI config variation", "destructive"),
+        bodySchema: { description: "No body", fields: [] },
+        pathParams: { config_id: "config_id" },
+        actionDescription: "Delete params.variation_name from the config.",
+      },
+      set_default_variation: {
+        ...publicEndpoint("PUT", input => `${aiConfigPath(input)}/default-variation`, "Set the live FME default variation", "high_write", {
+          description: "Set a live default variation",
+          fields: [{ name: "variation_name", type: "string", required: true, description: "Existing variation name to make live" }],
+        }),
+        pathParams: { config_id: "config_id" },
+        actionDescription: "Set the default and make it live in FME.",
+      },
+    },
+  },
+];
 
 export const aiEvalsToolset: ToolsetDefinition = {
   name: "ai-evals",
@@ -1448,6 +1709,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
       listFilterFields: [
         { name: "search", description: "Search by name, identifier, or description" },
         { name: "target_id", description: "Filter datasets used by evals referencing this target UUID" },
+        { name: "storage_type", description: "managed | git" },
       ],
       relatedResources: [
         { resourceType: "eval_dataset_item", relationship: "contains", description: "Dataset rows (add/list/update individually)" },
@@ -1459,7 +1721,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
           path: "",
           pathBuilder: (input, config) => `${base(input, config)}/dataset`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { ...listQ, search: "search", target_id: "target_id" },
+          queryParams: { ...listQ, search: "search", target_id: "target_id", storage_type: "storage_type" },
           responseExtractor: aiEvalsListExtractWithId("uuid"),
           description: "List datasets",
         },
@@ -1501,6 +1763,35 @@ export const aiEvalsToolset: ToolsetDefinition = {
         },
       },
       executeActions: {
+        import_jsonl: {
+          method: "POST",
+          path: "",
+          pathBuilder: (input, config) => `${base(input, config)}/dataset/import`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          bodyBuilder: input => jsonlImport(input, true),
+          bodySchema: {
+            description: "Import inline JSONL into a new managed dataset.",
+            fields: [
+              { name: "name", type: "string", required: true, description: "Dataset name" },
+              { name: "identifier", type: "string", required: true, description: "Unique dataset identifier" },
+              { name: "description", type: "string", required: false, description: "Dataset description" },
+              jsonlField,
+            ],
+          },
+          responseExtractor: aiEvalsRedactedExtract,
+          actionDescription: "Create a dataset by importing inline JSONL text.",
+        },
+        export_jsonl: {
+          method: "GET",
+          path: "",
+          pathBuilder: (input, config) => `${base(input, config)}/dataset/${uuidPathSegment(input, "dataset_id")}/export`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: { target_id: "target_id" },
+          responseType: "buffer",
+          maxResponseBytes: JSONL_EXPORT_MAX_BYTES,
+          responseExtractor: aiEvalsDatasetJsonlExtract,
+          actionDescription: "Export up to 64 KiB of JSONL. For larger datasets, list eval_dataset_item with pagination. Optional params.target_id injects precomputed output.",
+        },
         get_by_identifier: {
           method: "GET",
           path: "",
@@ -1736,6 +2027,25 @@ export const aiEvalsToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           actionDescription: "Clone a managed evaluation. Git-backed evaluations must be exported and managed in Git instead.",
         },
+        run_ephemeral: {
+          ...publicEndpoint("POST", () => "/evaluate", "Run an inline prompt evaluation without persisting the run. Uses the configured LLM connector.", "medium_write", ephemeralEvalSchema),
+          responseExtractor: aiEvalsTraceExtract,
+          actionDescription: "Evaluate inline cases and metrics against a prompt target. Returns immediate, bounded scores and outputs without persisting a run.",
+        },
+        import_run_report: {
+          ...publicEndpoint("POST", input => `/evals/${uuidPathSegment(input, "eval_id")}/runs/import-report`,
+            "Import a completed external-run report", "medium_write", {
+              description: "Persist a terminal report for an existing evaluation using the external-run report contract.",
+              fields: [
+                { name: "schema_version", type: "string", required: true, description: "Import request schema version: onboarding/v1" },
+                { name: "idempotency_key", type: "string", required: true, description: "Stable key for this report; reuse on replay" },
+                { name: "report_fingerprint", type: "string", required: false, description: "Optional assertion of the normalized report fingerprint" },
+                { name: "eval", type: "object", required: true, description: "Scoped evaluation { id, identifier }; id must match resource_id" },
+                { name: "report", type: "object", required: true, description: "Terminal report with schema_version 'onboarding/v1', status, items, and optional summary_scores and run_scores" },
+              ],
+            }),
+          actionDescription: "Import one completed or failed external run with its items and scores. Does not run an evaluation or open a mutable runner session.",
+        },
         item_history: {
           method: "POST",
           path: "",
@@ -1890,7 +2200,10 @@ export const aiEvalsToolset: ToolsetDefinition = {
       scopeOptional: true,
       headerBasedScoping: true,
       identifierFields: ["eval_id"],
-      listFilterFields: [{ name: "eval_id", description: "Evaluation UUID", required: true }],
+      listFilterFields: [
+        { name: "eval_id", description: "Evaluation UUID", required: true },
+        { name: "search", description: "Search the evaluation's runs" },
+      ],
       operations: {
         list: {
           method: "GET",
@@ -1898,7 +2211,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
           pathBuilder: (input, config) =>
             `${base(input, config)}/evals/${uuidPathSegment(input, "eval_id")}/runs`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: listQ,
+          queryParams: { ...listQ, search: "search" },
           responseExtractor: aiEvalsListExtractWithId("run_id"),
           description: "List runs for an eval",
         },
@@ -1928,6 +2241,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
         { name: "type", description: "Filter by metric type (e.g. heuristic, llm)" },
         { name: "search", description: "Search by metric name or description" },
         { name: "target_id", description: "Filter metrics used by evals referencing this target UUID" },
+        { name: "source", description: "all | builtin | custom" },
       ],
       operations: {
         list: {
@@ -1935,7 +2249,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
           path: "",
           pathBuilder: (input, config) => `${base(input, config)}/metrics`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { ...listQ, type: "type", search: "search", target_id: "target_id" },
+          queryParams: { ...listQ, type: "type", search: "search", target_id: "target_id", source: "source" },
           responseExtractor: aiEvalsListExtract,
           description: "List metrics",
         },
@@ -2020,6 +2334,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
       listFilterFields: [
         { name: "search", description: "Search by name or description" },
         { name: "target_id", description: "Filter metric sets used by evals referencing this target UUID" },
+        { name: "storage_type", description: "managed | git" },
       ],
       operations: {
         list: {
@@ -2027,7 +2342,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
           path: "",
           pathBuilder: (input, config) => `${base(input, config)}/metric-sets`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { ...listQ, search: "search", target_id: "target_id" },
+          queryParams: { ...listQ, search: "search", target_id: "target_id", storage_type: "storage_type" },
           responseExtractor: aiEvalsListExtract,
           description: "List metric sets",
         },
@@ -2110,12 +2425,14 @@ export const aiEvalsToolset: ToolsetDefinition = {
     {
       resourceType: "eval_metric_set_entry",
       displayName: "AI Evals Metric Set Entry",
-      description: "One metric membership in a metric set. Pass set_id via params for list/create.",
+      description:
+        "One metric membership in a metric set. Pass set_id in params for writes and in filters for list. " +
+        "For update/delete, use the listed entry's id as resource_id, not its metric_id.",
       toolset: "ai-evals",
       scope: "project",
       scopeOptional: true,
       headerBasedScoping: true,
-      identifierFields: ["set_id", "metric_id"],
+      identifierFields: ["set_id", "entry_id"],
       relatedResources: [
         { resourceType: "eval_metric_set", relationship: "belongs_to", description: "Entry belongs to a metric set" },
         { resourceType: "eval_metric", relationship: "references", description: "Entry references a metric by metric_id" },
@@ -2147,7 +2464,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
           method: "PATCH",
           path: "",
           pathBuilder: (input, config) =>
-            `${base(input, config)}/metric-sets/${uuidPathSegment(input, "set_id")}/metrics/${uuidPathSegment(input, "metric_id")}`,
+            `${base(input, config)}/metric-sets/${uuidPathSegment(input, "set_id")}/entries/${uuidPathSegment(input, "entry_id")}`,
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           preflight: async (ctx) => validateMetricSetEntryWrite(ctx, true),
           bodyBuilder: (input) => input.body ?? {},
@@ -2159,7 +2476,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
           method: "DELETE",
           path: "",
           pathBuilder: (input, config) =>
-            `${base(input, config)}/metric-sets/${uuidPathSegment(input, "set_id")}/metrics/${uuidPathSegment(input, "metric_id")}`,
+            `${base(input, config)}/metric-sets/${uuidPathSegment(input, "set_id")}/entries/${uuidPathSegment(input, "entry_id")}`,
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           responseExtractor: passthrough,
           description: "Remove metric from set",
@@ -2385,6 +2702,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
       listFilterFields: [
         { name: "type", description: "prompt | agent | precomputed" },
         { name: "search", description: "Search by name or description" },
+        { name: "storage_type", description: "managed | git" },
       ],
       operations: {
         list: {
@@ -2392,7 +2710,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
           path: "",
           pathBuilder: (input, config) => `${base(input, config)}/targets`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { ...listQ, type: "type", search: "search" },
+          queryParams: { ...listQ, type: "type", search: "search", storage_type: "storage_type" },
           responseExtractor: aiEvalsListExtract,
           description: "List targets",
         },
@@ -2447,6 +2765,16 @@ export const aiEvalsToolset: ToolsetDefinition = {
           bodySchema: testTargetSchema,
           responseExtractor: passthrough,
           actionDescription: "Send a test input to the target",
+        },
+        import_outputs_jsonl: {
+          method: "POST",
+          path: "",
+          pathBuilder: (input, config) => `${base(input, config)}/targets/${uuidPathSegment(input, "target_id")}/outputs/import`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          bodyBuilder: input => jsonlImport(input, false),
+          bodySchema: { description: "Import inline JSONL outputs into a precomputed target", fields: [jsonlField] },
+          responseExtractor: aiEvalsTraceListExtract,
+          actionDescription: "Import precomputed outputs from JSONL text. Each line contains an item_identifier and its output.",
         },
         upload_outputs: {
           method: "POST",
@@ -2508,6 +2836,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
         { name: "trace_id", description: "Filter by trace id" },
         { name: "label", description: "Filter by label" },
         { name: "annotator_type", description: "human | automated" },
+        { name: "online_eval_config_id", description: "Filter annotations produced by this observability configuration UUID" },
       ],
       operations: {
         list: {
@@ -2520,6 +2849,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
             trace_id: "trace_id",
             label: "label",
             annotator_type: "annotator_type",
+            online_eval_config_id: "online_eval_config_id",
           },
           responseExtractor: aiEvalsTraceListExtract,
           description: "List annotations",
@@ -2605,7 +2935,7 @@ export const aiEvalsToolset: ToolsetDefinition = {
           path: "",
           pathBuilder: (input, config) =>
             `${base(input, config)}/traces/${pathSegment(input.trace_id, "trace_id")}/evaluate`,
-          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           bodyBuilder: bodyFromInput,
           bodySchema: evaluateTraceSchema,
           responseExtractor: aiEvalsTraceExtract,
@@ -2695,6 +3025,32 @@ export const aiEvalsToolset: ToolsetDefinition = {
       ],
       operations: {},
       executeActions: {
+        preview_eval: {
+          ...publicEndpoint("POST", () => "/git/preview-eval", "Preview an evaluation from Git", "read", gitPreviewSchema),
+          responseExtractor: aiEvalsTraceExtract,
+          actionDescription: "Preview an evaluation and its dependencies from a Git coordinate without registering anything.",
+        },
+        preview_suite: {
+          ...publicEndpoint("POST", () => "/git/preview-suite", "Preview a suite from Git", "read", gitPreviewSchema),
+          responseExtractor: aiEvalsTraceExtract,
+          actionDescription: "Preview a suite and its member evaluations from Git without registering anything.",
+        },
+        preview_agent: {
+          ...publicEndpoint("POST", () => "/git/preview-agent", "Preview agent evaluation configuration from Git", "read", gitPreviewSchema),
+          responseExtractor: aiEvalsRedactedExtract,
+          actionDescription: "Preview an AgentEvaluationConfiguration, including its monitor plan for register_agent.",
+        },
+        register_agent: {
+          ...publicEndpoint("POST", () => "/git/register-agent", "Register agent evaluation configuration from Git", "high_write", {
+            description: "Register an AgentEvaluationConfiguration from Git. Apply monitors only using an explicit preview plan.",
+            fields: [
+              ...gitPreviewSchema.fields,
+              { name: "register_monitors", type: "boolean", required: false, description: "Whether to apply the previewed monitors (default false)" },
+              { name: "monitor_apply", type: "object", required: false, description: "Preview concurrency guard: expected_apply_revision, expected_plan_digest, and optional expected_commit_sha" },
+            ],
+          }),
+          actionDescription: "Register agent-defined evaluations and optionally apply monitors. Use preview_agent first; pass its plan revision and digest to apply monitors.",
+        },
         register: {
           method: "POST",
           path: "",
@@ -2895,5 +3251,6 @@ export const aiEvalsToolset: ToolsetDefinition = {
         },
       },
     },
+    ...publicResources,
   ],
 };

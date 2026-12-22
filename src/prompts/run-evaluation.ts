@@ -54,8 +54,7 @@ ${org_id ? `org_id=${org_id}` : "Use default HARNESS_ORG"}; ${project_id ? `proj
 5. **Poll results** — \`harness_list(resource_type="eval_run")\` or \`harness_list(resource_type="eval_run_by_eval", filters={ eval_id: "..." })\`, then \`harness_get(resource_type="eval_run", resource_id=<run_id>)\`
 
 ## Notes
-- All AI Evals paths are under the Harness platform host (same \`HARNESS_BASE_URL\` as the UI); scope is \`/ai-evals/api/v1/orgs/{org}/projects/{project}/...\`.
-- Ensure \`Harness-Account\` and auth are configured on the MCP server.
+- Use the MCP tools above rather than constructing AI Evals URLs. The server sends requests for the selected org/project to its configured \`HARNESS_BASE_URL\`.
 - For comparing runs: \`harness_execute(resource_type="eval_run", action="compare", params={ run_ids: "uuid1,uuid2,uuid3" })\` (no resource_id needed for compare).
 - Use \`evaluation\` actions \`clone\` and \`item_history\` for managed-evaluation maintenance. Use \`eval_dataset_item\` action \`bulk_delete\` only after confirming its destructive scope.`,
           },
