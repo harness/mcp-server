@@ -7,6 +7,7 @@ export interface HqlQuery {
   query: string;
   /** Result keys in select order. Rows are read by position. */
   columns: string[];
+  offset?: number;
 }
 
 export interface AppSecFilter {
@@ -262,6 +263,7 @@ export function buildEntitiesHql(request: EntitiesRequest): HqlQuery {
       page(request),
     ),
     columns: ["entityId", ...keys, TOTAL],
+    offset: request.offset,
   };
 }
 
@@ -374,15 +376,16 @@ export function buildThreatActivityHql(request: ThreatActivityRequest): HqlQuery
     }
   }
 
-  // Match activities first, so that the counts and lists of an activity still
-  // cover all of its events when only some of them match.
+  // Match activities first: each filter may match a different event of the activity,
+  // and the counts and lists must still cover all of its events.
   let withClause = "";
   if (listConditions.length > 0) {
     withClause = `with matching as (${pipeline(
       DOMAIN_EVENTS,
-      filterBy([...conditions, ...listConditions]),
+      filterBy(conditions),
       "select {threat_activity_id}",
       "group_by threat_activity_id",
+      `having ${listConditions.map((match) => `sum(case when ${match} then 1 else 0 end) > 0`).join(", ")}`,
     )}) `;
     conditions.push("threat_activity_id in matching");
   }
@@ -400,6 +403,7 @@ export function buildThreatActivityHql(request: ThreatActivityRequest): HqlQuery
         page(request),
       ),
       columns: [groupByKey, "THREAT_COUNT", TOTAL],
+      offset: request.offset,
     };
   }
 
@@ -425,6 +429,7 @@ export function buildThreatActivityHql(request: ThreatActivityRequest): HqlQuery
       page(request),
     ),
     columns: ["ID", ...aggregates.map(([key]) => key), TOTAL],
+    offset: request.offset,
   };
 }
 
@@ -539,6 +544,7 @@ export function buildExploreHql(request: ExploreRequest): HqlQuery {
       page(request),
     ),
     columns: [...groupByFields, "count_id", TOTAL],
+    offset: request.offset,
   };
 }
 
@@ -608,13 +614,21 @@ function cell(key: string, value: unknown): unknown {
   return value;
 }
 
-/** Read an executeQuery response into keyed rows. `total` counts matches across all pages. */
-export function readHqlRows(raw: unknown, columns: string[]): { rows: Record<string, unknown>[]; total: number } {
+export interface HqlRows {
+  rows: Record<string, unknown>[];
+  /** Matches across all pages. Unknown for an empty page after the first, because rows carry the count. */
+  total?: number;
+}
+
+/** Read an executeQuery response into keyed rows. */
+export function readHqlRows(raw: unknown, columns: string[], offset = 0): HqlRows {
   const { rows: rawRows } = hqlRunExtract(raw) as { rows: unknown[] };
   const rows = rawRows.map((row) => {
-    const values = isRecord(row) && Array.isArray(row.values) ? row.values : [];
-    return Object.fromEntries(columns.map((key, index) => [key, cell(key, values[index] ?? null)]));
+    const values = isRecord(row) ? row.values : row;
+    const cells = Array.isArray(values) ? values : [];
+    return Object.fromEntries(columns.map((key, index) => [key, cell(key, cells[index] ?? null)]));
   });
+  if (rows.length === 0 && offset > 0) return { rows };
   const total = Number(rows[0]?.[TOTAL] ?? 0);
   for (const row of rows) delete row[TOTAL];
   return { rows, total };

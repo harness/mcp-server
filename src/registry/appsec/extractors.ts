@@ -7,7 +7,7 @@ import {
   ONE_DAY_MS,
   TIME_FILTER_MS,
 } from "./queries.js";
-import { readHqlRows, type AppSecFilter } from "./hql.js";
+import { readHqlRows, type AppSecFilter, type HqlRows } from "./hql.js";
 
 /**
  * Per-dispatch side-table keyed by the request `input` object identity.
@@ -22,8 +22,8 @@ export interface AppSecDispatchContext {
   enumKeys?: string[];
   currentCount?: number;
   periodDays?: number;
-  /** Select order of the HQL query, for resources served by query-service. */
-  hqlColumns?: string[];
+  /** How to read the rows, for resources served by query-service. */
+  hqlResult?: { columns: string[]; offset?: number };
 }
 
 const dispatchContextMap = new WeakMap<object, AppSecDispatchContext>();
@@ -206,8 +206,9 @@ export function unwrapAppSecGraphql(raw: unknown): Record<string, unknown> {
   return isRecord(raw.data) ? raw.data : raw;
 }
 
-function readHql(raw: unknown, input?: Record<string, unknown>): { rows: Record<string, unknown>[]; total: number } {
-  return readHqlRows(raw, getAppSecDispatchContext(input).hqlColumns ?? []);
+function readHql(raw: unknown, input?: Record<string, unknown>): HqlRows {
+  const { columns, offset } = getAppSecDispatchContext(input).hqlResult ?? { columns: [] };
+  return readHqlRows(raw, columns, offset);
 }
 
 export function flattenAppSecResultRow(row: unknown): Record<string, unknown> {

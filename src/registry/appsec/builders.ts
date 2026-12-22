@@ -152,8 +152,8 @@ function formatGraphqlLiteral(val: unknown): string {
 }
 
 /** Request body for query-service. The extractor needs the column order to read the rows. */
-function hqlBody(input: Record<string, unknown>, { query, columns }: HqlQuery): Record<string, unknown> {
-  setAppSecDispatchContext(input, { hqlColumns: columns });
+function hqlBody(input: Record<string, unknown>, { query, columns, offset }: HqlQuery): Record<string, unknown> {
+  setAppSecDispatchContext(input, { hqlResult: { columns, offset } });
   return { query_string: query };
 }
 

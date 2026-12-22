@@ -219,6 +219,21 @@ describe("AppSec tools over HQL", () => {
       expect(input).toEqual({ limit: 2.7, offset: 4.9, environment: "prod" });
     });
 
+    it("does not report zero matches for a page past the end", async () => {
+      const first = await dispatch("appsec_api", "list", {});
+      expect(first.result.total).toBe(0);
+      const later = await dispatch("appsec_api", "list", { page: 5 });
+      expect(later.result.items).toEqual([]);
+      expect(later.result.total).toBeUndefined();
+    });
+
+    it("reads the same response envelopes as hql_query", async () => {
+      for (const wrap of [(rows: unknown) => ({ rows }), (rows: unknown) => ({ data: { rows } })]) {
+        const { result } = await dispatch("appsec_api_spec", "get", { api_id: "x" }, () => wrap([["openapi: 3.0.0"]]));
+        expect(result.definition).toBe("openapi: 3.0.0");
+      }
+    });
+
     it("rejects attribute keys that are not plain identifiers", async () => {
       await assert.rejects(
         dispatch("appsec_api", "list", { attributes: "id | limit 1" }),
@@ -429,14 +444,16 @@ describe("AppSec tools over HQL", () => {
       assert.equal(result.total, 1);
     });
 
-    it("counts all events of an activity when only some match a filter", async () => {
-      const { hql } = await dispatch("appsec_threat_activity", "list", {
-        api_ids: "api-1",
-      });
-      const [matching, main] = hql.split("group_by threat_activity_id) ");
-      assertIncludes(matching!, "with matching as (", "api_id in ['api-1']");
+    it("matches filters on different events and still counts all events of the activity", async () => {
+      const { hql } = await dispatch("appsec_threat_activity", "list", { api_ids: "api-1", actor_ids: "actor-1" });
+      const [matching, main] = hql.split(") find event");
+      assertIncludes(
+        matching!,
+        "with matching as (",
+        "group_by threat_activity_id | having sum(case when api_id in ['api-1'] then 1 else 0 end) > 0, sum(case when actor_entity_id in ['actor-1'] then 1 else 0 end) > 0",
+      );
       assertIncludes(main!, "threat_activity_id in matching");
-      assert.ok(!main!.includes("api_id in ['api-1']"));
+      expect(main).not.toContain("'api-1'");
     });
 
     it("groups by a dimension and gets by ID", async () => {
