@@ -22,7 +22,8 @@ export const theoryCitationFields: BodySchema["fields"] = [
     description: "The item's public ID (e.g. DEPL-12). For a PR, its web URL or "
       + "<repository identifier>#<PR number> for a Harness Code repository in the project, its organization "
       + "or the account (e.g. checkout-service#42), or <org>/<project>/<repository identifier>#<PR number> "
-      + "for one in another project. Anything else, such as a pipeline execution, build, feature flag, "
+      + "for one in another project. If several levels have that identifier, the nearest wins; a web URL "
+      + "names one exactly. Anything else, such as a pipeline execution, build, feature flag, "
       + "ticket or status page, by its web URL",
   },
 ];
