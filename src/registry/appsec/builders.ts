@@ -5,10 +5,10 @@ import {
   buildExploreHql,
   buildInventoryTrendHql,
   buildThreatActivityHql,
-  HQL_EXECUTE_PATH,
   type EntitiesRequest,
   type HqlQuery,
 } from "./hql.js";
+import { HQL_EXECUTE_PATH } from "../query-service.js";
 import type { PathBuilderConfig, PreflightContext, ResolvedRoute } from "../types.js";
 import { isRecord } from "../../utils/type-guards.js";
 import {

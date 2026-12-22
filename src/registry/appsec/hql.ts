@@ -5,10 +5,8 @@
  * result rows back into the GraphQL `data` shape, so both engines share one set of extractors.
  */
 import { isRecord } from "../../utils/type-guards.js";
+import { hqlRunExtract } from "../extractors/domain.js";
 import { ONE_DAY_MS } from "./queries.js";
-
-export const HQL_EXECUTE_PATH =
-  "/query-service/grpc/io.harness.platform.query.service.api.v1.QueryServiceGrpc/executeQuery";
 
 type Row = Record<string, unknown>;
 
@@ -657,9 +655,8 @@ function cell(key: string, value: unknown): unknown {
 
 /** Read an executeQuery response into the GraphQL `data` shape of the request. */
 export function readHqlData(raw: unknown, { columns, toData }: HqlResultReader): Record<string, unknown> {
-  const response = isRecord(raw) ? raw : {};
-  const result = isRecord(response.result) ? response.result : {};
-  const rows = (Array.isArray(result.rows) ? result.rows : []).map((row) => {
+  const { rows: rawRows } = hqlRunExtract(raw) as { rows: unknown[] };
+  const rows = rawRows.map((row) => {
     const values = isRecord(row) && Array.isArray(row.values) ? row.values : [];
     return Object.fromEntries(columns.map((key, index) => [key, cell(key, values[index] ?? null)]));
   });

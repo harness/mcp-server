@@ -5,9 +5,7 @@ import {
   hqlValidateExtract,
   queryableTypeSummaryExtract,
 } from "../extractors.js";
-
-const QUERY_SVC =
-  "/query-service/grpc/io.harness.platform.query.service.api.v1.QueryServiceGrpc";
+import { HQL_EXECUTE_PATH, QUERY_SVC } from "../query-service.js";
 
 // ─── Body builders ───────────────────────────────────────────────────────────
 
@@ -191,7 +189,7 @@ export const knowledgeGraphToolset: ToolsetDefinition = {
         },
         run: {
           method: "POST",
-          path: `${QUERY_SVC}/executeQuery`,
+          path: HQL_EXECUTE_PATH,
           headers: {},
           bodyBuilder: hqlRunBody,
           responseExtractor: hqlRunExtract,

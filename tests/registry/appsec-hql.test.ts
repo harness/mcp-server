@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigSchema, type Config } from "../../src/config.js";
 import { HarnessClient } from "../../src/client/harness-client.js";
-import { HQL_EXECUTE_PATH } from "../../src/registry/appsec/hql.js";
+import { HQL_EXECUTE_PATH } from "../../src/registry/query-service.js";
 import { Registry } from "../../src/registry/index.js";
 
 const config = {
