@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { redactSensitiveFields, redactJsonString, redactJsonStringForLog } from "../../src/utils/redact.js";
+import { redactSensitiveFields, redactJsonString, redactJsonStringForLog, redactSignedUrlQueries } from "../../src/utils/redact.js";
 
 describe("redactSensitiveFields", () => {
   it("redacts top-level sensitive keys", () => {
@@ -268,5 +268,24 @@ command: echo safe`;
     expect(result).not.toContain("secret_value");
     expect(result).toContain("[REDACTED]");
     expect(result).toContain("safe");
+  });
+
+  it("redacts signed URL queries in nested responses without hiding the link state", () => {
+    const result = redactJsonString(JSON.stringify({
+      status: "ready",
+      nested: { link: "https://storage.example/logs.zip?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=signed-secret&X-Goog-Expires=300" },
+    }));
+    expect(result).toContain('"status":"ready"');
+    expect(result).toContain("https://storage.example/logs.zip?[REDACTED]");
+    expect(result).not.toContain("signed-secret");
+    expect(result).not.toContain("X-Goog-Signature");
+  });
+
+  it("redacts signed URLs in non-JSON debug text and preserves ordinary queries", () => {
+    const raw = "link=https://storage.example/logs.zip?X-Amz-Signature=signed-secret&X-Amz-Expires=300 ordinary=https://example.com/logs?download=1";
+    const result = redactSignedUrlQueries(raw);
+    expect(result).toContain("https://storage.example/logs.zip?[REDACTED]");
+    expect(result).toContain("https://example.com/logs?download=1");
+    expect(result).not.toContain("signed-secret");
   });
 });

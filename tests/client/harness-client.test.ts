@@ -38,6 +38,7 @@ describe("HarnessClient", () => {
     setLogLevel("info");
     vi.restoreAllMocks();
     vi.useRealTimers();
+    setLogLevel("info");
   });
 
   describe("constructor and account getter", () => {
@@ -860,6 +861,20 @@ describe("HarnessClient", () => {
       await expect(client.request({ path: "/other/events", responseType: "sse", sseLimits: limits })).rejects.toThrow("SSE requires explicit");
       expect(fetchSpy).not.toHaveBeenCalled();
     });
+  });
+
+  it("returns signed log links while redacting their queries from debug response bodies", async () => {
+    const link = "https://storage.example/logs.zip?X-Goog-Signature=signed-secret&X-Goog-Expires=300";
+    fetchSpy.mockResolvedValue(new Response(JSON.stringify({ status: "ready", link }), { headers: { "Content-Type": "application/json" } }));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    setLogLevel("debug");
+    const client = new HarnessClient(makeConfig({ HARNESS_LOG_UNSAFE_BODIES: true }));
+    await expect(client.request({ path: "/vibe-mode/v2/vibe-spaces/space/apps/app/deployments/run/logs/download" })).resolves.toEqual({ status: "ready", link });
+    const logged = consoleError.mock.calls.map(call => String(call[0])).join("\n");
+    expect(logged).toContain("Response body");
+    expect(logged).toContain("https://storage.example/logs.zip?[REDACTED]");
+    expect(logged).not.toContain("signed-secret");
+    expect(logged).not.toContain("X-Goog-Signature");
   });
 
   describe("request — error handling", () => {

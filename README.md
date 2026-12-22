@@ -1726,14 +1726,39 @@ This is separate from the semantic routing providers in [Semantic Search](#seman
 
 ### Vibe
 
-The default-enabled `vibe` toolset covers the [Vibe Orchestrator BFF contract](tests/fixtures/vibe-bff-openapi.yaml) under `${HARNESS_BASE_URL}/vibe/v1`. It uses the existing Harness connection and account header, without adding account/org/project query parameters or scope fields to request bodies. The team validated the Vibe flow using Harness API-key authentication (PAT/SAT), so no opt-in setting is required for default sessions. The curated OpenAPI documents bearer/session authentication; the server's OAuth mode forwards the current session's bearer token. Automated regressions verify both header paths; gateway authentication remains subject to the target environment's configuration.
+The opt-in `vibe` toolset covers Vibe Mode v2 reads under `${HARNESS_BASE_URL}/vibe-mode/v2` and the legacy Vibe Orchestrator BFF flow under `/vibe/v1`. Enable it with `HARNESS_TOOLSETS=vibe`, or add it to the default toolsets with `HARNESS_TOOLSETS=+vibe`. All Vibe resources use the existing Harness connection and `Harness-Account` header, without `accountIdentifier`, `orgIdentifier`, or `projectIdentifier` query parameters. The curated OpenAPI documents bearer/session authentication; the server's OAuth mode forwards the current session's bearer token. Automated regressions verify both header paths; gateway authentication remains subject to the target environment's configuration.
 
 | Resource Type | List | Get | Create | Update | Delete | Execute Actions |
 | ------------- | ---- | --- | ------ | ------ | ------ | --------------- |
+| `vibe_space` | x | x | | | | |
+| `vibe_app` | x | x | | | | `summary`, `versions`, `environments`, `workflow_status` |
+| `vibe_onboarding` | x | x | | | | `status`, `logs`, `download_logs` |
+| `vibe_deployment` | x | x | | | | `status`, `logs`, `download_logs` |
 | `vibe_project` |      |     | x      |        |        | `prepare`, `deploy` |
 | `vibe_app_lifecycle` | | x | | | | `events` |
 
-The API supports two intake paths. Keep these API-native request shapes:
+#### Vibe Mode v2 reads
+
+The v2 resources follow the [curated Vibe Mode v2 contract](tests/fixtures/vibe-mode-v2-openapi.json). Space, app, onboarding, deployment, and workflow ids are 22-character base64url values; malformed ids fail locally before any request. List spaces with `harness_list(resource_type="vibe_space")`, optionally passing `org_id` and `project_id` to select the owning project.
+
+App and run operations accept `params.space_id`. When it is omitted, the server resolves the single space for the explicit or configured `HARNESS_ORG` and `HARNESS_PROJECT`, sending both as `organizationId` and `projectId` in one lookup. It never selects an arbitrary account-level space. If either scope value or a matching space is unavailable, pass `space_id` or create the project space in the Vibe UI. Scoped responses include the resolved `space_id` for reuse.
+
+```text
+harness_list(resource_type="vibe_app", params={space_id: "<space_id>"}, filters={include_all_owners: false}, page=0)
+harness_get(resource_type="vibe_app", resource_id="<app_id>", params={space_id: "<space_id>"})
+harness_execute(resource_type="vibe_app", action="versions", resource_id="<app_id>", params={space_id: "<space_id>", page: 0})
+harness_execute(resource_type="vibe_onboarding", action="status", resource_id="<onboarding_id>", params={space_id: "<space_id>", app_id: "<app_id>"})
+```
+
+Use `vibe_app` actions for status summaries, versions, preview/production environments, and operation workflow status. Onboarding and deployment `status` responses include stage and step progress, actionable failure details, and `waiting_gate` (`publish`, `security`, or `null`). Their `logs` action requires `params.stage_key` and returns at most the last 200 lines with total and truncation metadata. `download_logs` returns the archive status, expiry, and signed link when available. The link is returned to the agent unchanged, but signed queries are redacted from client debug bodies and links are not included in audit events.
+
+Vibe v2 errors include the API code, a code-specific recovery hint, and the request id. HTTP 400, 403, 404, and 409 responses are actionable tool errors; 5xx responses remain protocol errors after the configured safe-read retries. App and run list rows have compact projections, and all read actions are allowed in `HARNESS_READ_ONLY=true` mode.
+
+#### Legacy Vibe Orchestrator BFF
+
+The legacy `vibe_project` and `vibe_app_lifecycle` resources remain registered for existing BFF users. They follow the [Vibe Orchestrator BFF contract](tests/fixtures/vibe-bff-openapi.yaml); use the v2 resources above for apps in the current Vibe Mode UI.
+
+The legacy API supports two intake paths. Keep these API-native request shapes:
 
 | Source available to the coding agent | API flow |
 | ----------------------------------- | -------- |
@@ -1774,7 +1799,7 @@ After a successful upload, explicitly deploy:
 
 For JSON imports, use the returned `id` instead. Deployment also accepts `body: {"project_id": "<Vibe app id>"}` or `params.app_id`; the API wire field is snake_case `project_id` even though prepare returns camelCase `projectId`. The generic tool's top-level `project_id` is a Harness scope identifier and is never used as the Vibe app id. Import and prepare create the app/source; neither starts deployment. Writes are not automatically retried, and deployment uses the existing high-risk confirmation policy.
 
-Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id="<Vibe app id>")`. It retains app URLs, execution stages, substeps, failures, log lines, and build-analyzer details. The `events` execute action accepts `resource_id` or `params.app_id` and consumes the SSE endpoint as a finite batch: up to 20 JSON events or five seconds after connection, with a 1 MiB response limit. These limits belong to the Vibe endpoint. The connection's `HARNESS_API_TIMEOUT_MS` also bounds connection and stream consumption together; expiration returns a timeout error. A completed batch returns `events` and `stop_reason` (`end`, `event_limit`, or `duration_limit`) and closes the stream. Neither initial connection failures nor broken streams are retried. Events are transient diffs with no documented replay cursor; use lifecycle get for an authoritative snapshot. Both lifecycle reads are available in read-only mode.
+Read legacy progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id="<Vibe app id>")`. It retains app URLs, execution stages, substeps, failures, log lines, and build-analyzer details. The `events` execute action accepts `resource_id` or `params.app_id` and consumes the SSE endpoint as a finite batch: up to 20 JSON events or five seconds after connection, with a 1 MiB response limit. These limits belong to the Vibe endpoint. The connection's `HARNESS_API_TIMEOUT_MS` also bounds connection and stream consumption together; expiration returns a timeout error. A completed batch returns `events` and `stop_reason` (`end`, `event_limit`, or `duration_limit`) and closes the stream. Neither initial connection failures nor broken streams are retried. Events are transient diffs with no documented replay cursor; use lifecycle get for an authoritative snapshot. Both lifecycle reads are available in read-only mode.
 
 ### Feature Flags
 
@@ -2148,7 +2173,7 @@ Security exemption execute workflow:
 
 ## Toolset Filtering
 
-By default, 45 of 54 toolsets are enabled. Nine toolsets are opt-in and excluded from the defaults:
+By default, 44 of 54 toolsets are enabled. Ten toolsets are opt-in and excluded from the defaults:
 
 - **`investigations`** — AI-SRE investigations (findings, hypotheses, next actions, summary, Slack thread replies). Opt-in while the investigations feature is off for most accounts.
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
@@ -2159,6 +2184,7 @@ By default, 45 of 54 toolsets are enabled. Nine toolsets are opt-in and excluded
 - **`observability-evaluations`** — Scheduled production-telemetry evaluation rules. Opt-in because it depends on the deployed scoring control plane.
 - **`unified-search`** — Semantic search across every source search-service serves. Opt-in because the backend is not deployed on every cluster and is feature-flagged per account (see [Unified Search](#unified-search)).
 - **`registries-v3`** — Artifact Registry packages, versions and files, with their metadata. Opt-in for now so agents don't have to choose between the `registries` toolset's `artifact` / `artifact_version` and the `package` / `package_version` resources here, which describe the same data. The toolset name follows the API it calls; the resource types carry no version.
+- **`vibe`** — Vibe Mode v2 reads and the legacy Vibe BFF flow. Opt-in until Vibe Mode reaches GA.
 
 ### Adding toolsets with `+` prefix
 
@@ -2250,7 +2276,7 @@ Available toolset names:
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
 | `release-management`  | release_artifact_tracker_settings, release_artifact_tracker_service_mapping, release_changeset, release_artifact, release_process, release_process_blueprint, release_process_blueprint_input, release_process_execution, release_promotion, release_promotion_environment, release_process_input, release_activity, release_catalog, release_catalog_bundle, release_group, release_conflict, release_freeze, release, release_approval, release_report, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
-| `vibe`                | vibe_project, vibe_app_lifecycle |
+| `vibe` *(opt-in)*     | vibe_space, vibe_app, vibe_onboarding, vibe_deployment, vibe_project, vibe_app_lifecycle |
 | `timelines`           | activity_timeline |
 | `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype |
 

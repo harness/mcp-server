@@ -7,6 +7,7 @@ import {
   isFmeSdkApiKeyPath,
   MAX_FME_MESSAGE_CHARS,
   runErrorParsers,
+  vibeV2ErrorParser,
   type ErrorParser,
 } from "../../src/client/error-parsers.js";
 
@@ -218,6 +219,32 @@ describe("fmeChangeRequestErrorParser", () => {
 
   it("returns undefined when the body has no detail, title or errors", () => {
     expect(fmeChangeRequestErrorParser.parse({}, { path, status: 404 })).toBeUndefined();
+  });
+});
+
+describe("vibeV2ErrorParser", () => {
+  it("appends the API code, code-specific hint, and request id", () => {
+    expect(vibeV2ErrorParser.parse(
+      { code: "not_found", message: "Missing", requestId: "request-1" },
+      { path: "/vibe-mode/v2/vibe-spaces/space/apps/app", status: 404 },
+    )).toEqual({ detail: "code: not_found; hint: verify the 22-character space, app, run, workflow, and stage identifiers and their visibility to this caller; requestId: request-1" });
+  });
+
+  it("covers the additional recovery codes and rollback conflict guidance", () => {
+    expect(vibeV2ErrorParser.parse(
+      { code: "version_not_receiving" },
+      { path: "/vibe-mode/v2/upload", status: 409 },
+    )?.detail).toContain("resume the receiving upload");
+    expect(vibeV2ErrorParser.parse(
+      { code: "conflict" },
+      { path: "/vibe-mode/v2/vibe-spaces/space/apps/app/deployments/rollback", status: 409 },
+    )?.detail).toContain("wait about 30 seconds");
+  });
+
+  it("matches only v2 paths and ignores errors without a code", () => {
+    expect(vibeV2ErrorParser.match({ path: "/vibe-mode/v2/vibe-spaces", status: 400 })).toBe(true);
+    expect(vibeV2ErrorParser.match({ path: "/vibe/v1/projects/import", status: 400 })).toBe(false);
+    expect(vibeV2ErrorParser.parse({ message: "Missing code" }, { path: "/vibe-mode/v2/vibe-spaces", status: 400 })).toBeUndefined();
   });
 });
 
