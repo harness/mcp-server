@@ -1613,8 +1613,8 @@ describe("AI Evals public API audit", () => {
     expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: "GET", path: root + path, params }));
   });
 
-  it("gets a registry item using the opaque ID from compact harness_list output", async () => {
-    const item = { id: "skill:team checklist?rev=2", identifier: "team-checklist", name: "Team checklist", type: "skill" };
+  it("gets a registry item using the untrimmed ID from compact harness_list output", async () => {
+    const item = { id: " skill:team checklist?rev=2 ", identifier: "team-checklist", name: "Team checklist", type: "skill" };
     const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce(Response.json({ data: [{ ...item, config: { steps: ["check"] } }], total_elements: 1 }))
       .mockResolvedValueOnce(Response.json(item));
@@ -1638,12 +1638,16 @@ describe("AI Evals public API audit", () => {
       } });
       expect(get.isError).not.toBe(true);
       expect(get.structuredContent).toMatchObject(item);
+      for (const resource_id of [" ", ".", ".."]) {
+        const invalid = await client.callTool({ name: "harness_get", arguments: { resource_type, resource_id } });
+        expect(invalid.isError).toBe(true);
+      }
       expect(fetchMock.mock.calls.map(([url, init]) => {
         const { pathname, searchParams } = new URL(url);
         return [init.method, pathname, searchParams.get("type")];
       })).toEqual([
         ["GET", `${root}/registry`, "skill"],
-        ["GET", `${root}/registry/skill%3Ateam%20checklist%3Frev%3D2`, "skill"],
+        ["GET", `${root}/registry/%20skill%3Ateam%20checklist%3Frev%3D2%20`, "skill"],
       ]);
     } finally {
       await client.close();
