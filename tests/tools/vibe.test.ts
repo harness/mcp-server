@@ -132,6 +132,29 @@ const onboardingId = "o".repeat(22);
 const deploymentId = "d".repeat(22);
 const workflowId = "w".repeat(22);
 const emptyPage = { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 };
+const publishWaitingStage = {
+  key: "PUBLISH_GATE", label: "Publish", status: "WAITING", failure: null,
+  steps: [{ key: "PUBLISH_GATE", label: "Publish", status: "WAITING", startedAt: "2026-12-22T00:00:00Z", finishedAt: null }],
+  updatedAt: "2026-12-22T00:00:00Z", createdAt: "2026-12-22T00:00:00Z", startedAt: "2026-12-22T00:00:00Z", finishedAt: null, details: null, message: null,
+};
+const securityWaitingStage = {
+  ...publishWaitingStage,
+  key: "SECURITY", label: "Security",
+  steps: [{ key: "SECURITY", label: "Security", status: "WAITING", startedAt: "2026-12-22T00:00:00Z", finishedAt: null }],
+  details: { status: "AWAITING_APPROVAL", awaitingApproval: true, policy: {}, scans: {}, secretsFindings: 0, violations: [], securityUrl: null },
+  message: { type: "waiting", content: "Review required" },
+};
+function onboardingWaiting(stage: Record<string, unknown>) {
+  return {
+    id: onboardingId, appId: v2AppId, sourceId: "i".repeat(22), sourceVersionId: "j".repeat(22), repository: null,
+    status: "UPLOADED", workloads: [], previewReady: true, stages: [stage], execution: null, failure: null,
+    createdBy: "creator", createdAt: "2026-12-22T00:00:00Z", updatedBy: "creator", updatedAt: "2026-12-22T00:00:00Z",
+  };
+}
+const deploymentWaiting = {
+  id: deploymentId, appId: v2AppId, workloadVersionId: "v".repeat(22), versionTag: "v2.0.0", versionNumber: 2,
+  kind: "NEW_VERSION", status: "WAITING", awaitingDecision: true, createdBy: "creator", createdAt: "2026-12-22T00:00:00Z", failure: null,
+};
 
 type V2ToolCase = { tool: string; args: Record<string, unknown>; out: unknown };
 const v2ToolCases: V2ToolCase[] = [
@@ -149,7 +172,7 @@ const v2ToolCases: V2ToolCase[] = [
   { tool: "harness_execute", args: { resource_type: "vibe_onboarding", action: "logs", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId, stage_key: "BUILD" } }, out: { status: "SUCCESS", lines: [] } },
   { tool: "harness_execute", args: { resource_type: "vibe_onboarding", action: "download_logs", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId } }, out: { status: "not_available" } },
   { tool: "harness_list", args: { resource_type: "vibe_deployment", params: { space_id: spaceId, app_id: v2AppId }, page: 0 }, out: emptyPage },
-  { tool: "harness_get", args: { resource_type: "vibe_deployment", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } }, out: { id: deploymentId, stages: [] } },
+  { tool: "harness_get", args: { resource_type: "vibe_deployment", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } }, out: { id: deploymentId } },
   { tool: "harness_execute", args: { resource_type: "vibe_deployment", action: "status", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } }, out: { status: "PENDING", previewReady: false, stages: [] } },
   { tool: "harness_execute", args: { resource_type: "vibe_deployment", action: "logs", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId, stage_key: "BUILD" } }, out: { status: "SUCCESS", lines: [] } },
   { tool: "harness_execute", args: { resource_type: "vibe_deployment", action: "download_logs", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } }, out: { status: "not_available" } },
@@ -166,6 +189,50 @@ describe("Vibe Mode v2 generic MCP tools", () => {
       expect(result.isError, JSON.stringify(testCase.args)).toBeUndefined();
       expect(fetchSpy, JSON.stringify(testCase.args)).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it.each([
+    { stage: publishWaitingStage, gate: "publish", tool: "harness_get" },
+    { stage: securityWaitingStage, gate: "security", tool: "harness_get" },
+    { stage: publishWaitingStage, gate: "publish", tool: "harness_list" },
+  ])("derives the onboarding $gate gate from stages through $tool with one request", async ({ stage, gate, tool }) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(json(tool === "harness_list"
+      ? { ...emptyPage, content: [onboardingWaiting(stage)], totalElements: 1, totalPages: 1 }
+      : onboardingWaiting(stage)));
+    const result = await setup().call(tool, tool === "harness_list"
+      ? { resource_type: "vibe_onboarding", compact: false, params: { space_id: spaceId, app_id: v2AppId } }
+      : { resource_type: "vibe_onboarding", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId } });
+    expect(result.isError).toBeUndefined();
+    const run = tool === "harness_list" ? (data(result).items as Record<string, unknown>[])[0]! : data(result);
+    expect(run.status).toBe("UPLOADED");
+    expect(run.waiting_gate).toBe(gate);
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
+  it("omits synthetic stages and gates from deployment base reads while status still reports the gate", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tools = setup();
+    for (const tool of ["harness_get", "harness_list"]) {
+      fetchSpy.mockReset().mockResolvedValue(json(tool === "harness_list"
+        ? { ...emptyPage, content: [deploymentWaiting], totalElements: 1, totalPages: 1 }
+        : deploymentWaiting));
+      const result = await tools.call(tool, tool === "harness_list"
+        ? { resource_type: "vibe_deployment", compact: false, params: { space_id: spaceId, app_id: v2AppId } }
+        : { resource_type: "vibe_deployment", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } });
+      const run = tool === "harness_list" ? (data(result).items as Record<string, unknown>[])[0]! : data(result);
+      expect(run.status).toBe("WAITING");
+      expect(run).not.toHaveProperty("stages");
+      expect(run).not.toHaveProperty("waiting_gate");
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    }
+
+    fetchSpy.mockReset().mockResolvedValue(json({
+      status: "WAITING", previewReady: true, workloadVersionId: "v".repeat(22), versionTag: "v2.0.0", versionNumber: 2,
+      stages: [publishWaitingStage], execution: null, createdAt: "2026-12-22T00:00:00Z", repository: null,
+    }));
+    const status = await tools.call("harness_execute", { resource_type: "vibe_deployment", action: "status", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } });
+    expect(data(status).waiting_gate).toBe("publish");
+    expect(fetchSpy).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -239,6 +306,13 @@ describe("Vibe Mode v2 generic MCP tools", () => {
       const described = data(await tools.call("harness_describe", { resource_type: expected.type }));
       expect((described.operations as Array<{ operation: string }>).map(operation => operation.operation).sort()).toEqual(expected.operations.sort());
       expect(((described.executeActions ?? []) as Array<{ action: string }>).map(action => action.action).sort()).toEqual(expected.actions.sort());
+      if (expected.type === "vibe_deployment") {
+        for (const operation of described.operations as Array<{ description?: string }>) expect(operation.description).toContain("status");
+      }
+      if (expected.type === "vibe_onboarding" || expected.type === "vibe_deployment") {
+        const status = (described.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "status")!;
+        expect(status.description).toContain("vibe_app get");
+      }
     }
   });
 });

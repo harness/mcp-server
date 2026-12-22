@@ -108,6 +108,11 @@ describe("redactSensitiveFields", () => {
     expect(redactSensitiveFields(42)).toBe(42);
   });
 
+  it("preserves signed URLs in general response redaction", () => {
+    const link = "https://storage.example/logs.zip?X-Goog-Signature=signed-secret&X-Goog-Expires=300";
+    expect(redactSensitiveFields({ nested: { link } })).toEqual({ nested: { link } });
+  });
+
   it("does not mutate the original object", () => {
     const input = { token: "secret-value", name: "test" };
     redactSensitiveFields(input);
@@ -287,5 +292,15 @@ command: echo safe`;
     expect(result).toContain("https://storage.example/logs.zip?[REDACTED]");
     expect(result).toContain("https://example.com/logs?download=1");
     expect(result).not.toContain("signed-secret");
+  });
+
+  it("requires signature material rather than expiry or token query keys alone", () => {
+    const ordinary = "https://example.com/logs?expires=300&token=ordinary-value";
+    expect(redactSignedUrlQueries(ordinary)).toBe(ordinary);
+    for (const key of ["X-Goog-Signature", "X-Amz-Signature", "Signature", "sig", "GoogleAccessId"]) {
+      const result = redactSignedUrlQueries(`https://storage.example/logs.zip?${key}=signed-secret`);
+      expect(result).toBe("https://storage.example/logs.zip?[REDACTED]");
+      expect(result).not.toContain("signed-secret");
+    }
   });
 });
