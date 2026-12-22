@@ -305,7 +305,6 @@ export type PathBuilderConfig = {
   HARNESS_PROJECT?: string;
   HARNESS_APPSEC_BASE_URL?: string;
   HARNESS_APPSEC_UI_URL?: string;
-  HARNESS_APPSEC_QUERY_ENGINE?: "graphql" | "hql";
   /** Harness UI/API base URL, for path builders that compose deep links. */
   HARNESS_BASE_URL?: string;
 };

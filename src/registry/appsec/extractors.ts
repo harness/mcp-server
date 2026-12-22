@@ -7,7 +7,7 @@ import {
   ONE_DAY_MS,
   TIME_FILTER_MS,
 } from "./queries.js";
-import { readHqlData, type HqlResultReader } from "./hql.js";
+import { readHqlRows, type AppSecFilter } from "./hql.js";
 
 /**
  * Per-dispatch side-table keyed by the request `input` object identity.
@@ -18,12 +18,12 @@ export interface AppSecDispatchContext {
   entityScope?: string;
   exploreScope?: string;
   durationMinutes?: number;
-  appliedFilters?: Array<Record<string, unknown>>;
+  appliedFilters?: AppSecFilter[];
   enumKeys?: string[];
   currentCount?: number;
   periodDays?: number;
-  /** Set when the request was built as HQL: how to read its rows. */
-  hql?: HqlResultReader;
+  /** Select order of the HQL query, for resources served by query-service. */
+  hqlColumns?: string[];
 }
 
 const dispatchContextMap = new WeakMap<object, AppSecDispatchContext>();
@@ -159,22 +159,11 @@ export function buildAppSecFilterUrl(
   }
 
   for (const filter of filters) {
-    const keyExpr = isRecord(filter.keyExpression) ? filter.keyExpression : undefined;
-    const rawKey = typeof keyExpr?.key === "string"
-      ? keyExpr.key
-      : typeof filter.key === "string"
-        ? filter.key
-        : undefined;
-    const operator = typeof filter.operator === "string" ? filter.operator : undefined;
+    const { key: rawKey, operator } = filter;
     const value = filter.value;
-    if (!rawKey || !operator || value === undefined || !(operator in APPSEC_OPERATOR_MAP)) continue;
+    if (value === undefined || !(operator in APPSEC_OPERATOR_MAP)) continue;
 
-    if (
-      scope === "THREAT_ACTIVITIES" &&
-      (rawKey === "ACTIVITY_STATUS" || rawKey === "LAST_SEEN_MILLIS" || rawKey === "START_TIME_MILLIS")
-    ) {
-      continue;
-    }
+    if (scope === "THREAT_ACTIVITIES" && rawKey === "ACTIVITY_STATUS") continue;
 
     const rhs = encodeAppSecRhsValue(value);
     if (rawKey === "environment" && operator === "EQUALS") {
@@ -217,10 +206,8 @@ export function unwrapAppSecGraphql(raw: unknown): Record<string, unknown> {
   return isRecord(raw.data) ? raw.data : raw;
 }
 
-/** Result data in GraphQL shape, whichever engine served the request. */
-function readAppSecData(raw: unknown, input?: Record<string, unknown>): Record<string, unknown> {
-  const { hql } = getAppSecDispatchContext(input);
-  return hql ? readHqlData(raw, hql) : unwrapAppSecGraphql(raw);
+function readHql(raw: unknown, input?: Record<string, unknown>): { rows: Record<string, unknown>[]; total: number } {
+  return readHqlRows(raw, getAppSecDispatchContext(input).hqlColumns ?? []);
 }
 
 export function flattenAppSecResultRow(row: unknown): Record<string, unknown> {
@@ -261,15 +248,12 @@ export function compactAppSecItem(item: Record<string, unknown>): Record<string,
 }
 
 export function appsecEntitiesListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = readAppSecData(raw, input);
-  const entities = isRecord(data.entities) ? data.entities : {};
-  const results = Array.isArray(entities.results) ? entities.results : [];
+  const { rows, total } = readHql(raw, input);
   const ctx = getAppSecDispatchContext(input);
   const scope = ctx.entityScope
     ?? (typeof input?.scope === "string" && input.scope.trim() ? input.scope.trim().toUpperCase() : "API");
 
-  const items = results.map((entry) => {
-    const flat = flattenAppSecResultRow(entry);
+  const items = rows.map((flat) => {
     const id = typeof flat.entityId === "string"
       ? flat.entityId
       : typeof flat.id === "string"
@@ -282,7 +266,6 @@ export function appsecEntitiesListExtract(raw: unknown, input?: Record<string, u
     return url ? { ...flat, url } : flat;
   });
 
-  const total = typeof entities.total === "number" ? entities.total : items.length;
   const filterUrl = buildAppSecFilterUrl(scope, input);
   return {
     items,
@@ -301,16 +284,8 @@ export function appsecEntityGetExtract(raw: unknown, input?: Record<string, unkn
 }
 
 export function appsecApiSpecGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = readAppSecData(raw, input);
   const apiId = (input?.api_id ?? input?.resource_id ?? "") as string;
-  const insight = isRecord(data.apiInsightByApiId) ? data.apiInsightByApiId : undefined;
-  const rawDef = insight?.apiDefinition;
-  const defObj = Array.isArray(rawDef)
-    ? (isRecord(rawDef[0]) ? rawDef[0] : undefined)
-    : isRecord(rawDef)
-      ? rawDef
-      : undefined;
-  const definition = typeof defObj?.definition === "string" ? defObj.definition : undefined;
+  const definition = readHql(raw, input).rows[0]?.definition;
   if (!definition) {
     throw new HarnessApiError(`No OpenAPI specification found for API ID "${apiId}"`, 404);
   }
@@ -382,14 +357,9 @@ export function sanitizeAndBoundSpanBody(rawBody: unknown): unknown {
 }
 
 export function appsecApiSpansListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = readAppSecData(raw, input);
   const apiId = (input?.api_id ?? input?.resource_id ?? "") as string;
-  const batch = isRecord(data.submitAnalyticsQueryBatch) ? data.submitAnalyticsQueryBatch : {};
-  const queryList = isRecord(batch.query_list) ? batch.query_list : {};
-  const results = Array.isArray(queryList.results) ? queryList.results : [];
 
-  const items = results.map((entry) => {
-    const flat = flattenAppSecResultRow(entry);
+  const items = readHql(raw, input).rows.map((flat) => {
     const spanId = String(flat.id ?? "");
     return {
       span_id: spanId,
@@ -489,11 +459,8 @@ export function appsecVulnEnumValuesExtract(raw: unknown, input?: Record<string,
 }
 
 export function appsecThreatActivityListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = readAppSecData(raw, input);
-  const threat = isRecord(data.threatActivity) ? data.threatActivity : {};
-  const results = Array.isArray(threat.results) ? threat.results : [];
-  const items = results.map((entry) => {
-    const flat = flattenAppSecResultRow(entry);
+  const { rows, total } = readHql(raw, input);
+  const items = rows.map((flat) => {
     const id = typeof flat.ID === "string"
       ? flat.ID
       : typeof flat.id === "string"
@@ -506,7 +473,6 @@ export function appsecThreatActivityListExtract(raw: unknown, input?: Record<str
       ...(url ? { url } : {}),
     };
   });
-  const total = typeof threat.total === "number" ? threat.total : items.length;
   const filterUrl = buildAppSecFilterUrl("THREAT_ACTIVITIES", input);
   return {
     items,
@@ -524,17 +490,13 @@ export function appsecThreatActivityGetExtract(raw: unknown, input?: Record<stri
 }
 
 export function appsecExploreListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = readAppSecData(raw, input);
-  const explore = isRecord(data.explore) ? data.explore : {};
-  const results = Array.isArray(explore.results) ? explore.results : [];
-  const items = results.map((entry) => flattenAppSecResultRow(entry));
-  const total = typeof explore.total === "number" ? explore.total : items.length;
+  const { rows, total } = readHql(raw, input);
   const ctx = getAppSecDispatchContext(input);
   const exploreScope = ctx.exploreScope ?? "DOMAIN_EVENT";
   const urlScope = input?.mode === "apis_under_threat" ? "API_UNDER_THREAT" : exploreScope;
   const filterUrl = buildAppSecFilterUrl(urlScope, input);
   return {
-    items,
+    items: rows,
     total,
     scope: exploreScope,
     ...(filterUrl ? { filter_url: filterUrl } : {}),
@@ -585,40 +547,22 @@ export function appsecAstScanGetExtract(raw: unknown, input?: Record<string, unk
   };
 }
 
-function extractBatchEventCountsByDate(
-  queryResult: unknown,
+function countEventsByDate(
+  rows: Record<string, unknown>[],
+  key: "opened" | "closed",
 ): { byDate: Record<string, number>; totalEvents: number } {
-  const qr = isRecord(queryResult) ? queryResult : {};
-  const results = Array.isArray(qr.results) ? qr.results : [];
   const byDate: Record<string, number> = {};
   let totalEvents = 0;
-
-  for (const event of results) {
-    if (!isRecord(event)) continue;
-    let count = 0;
-    for (const [key, val] of Object.entries(event)) {
-      if (key === "intervalStart" || key === "__typename") continue;
-      if (typeof val === "number") {
-        count = val;
-        break;
-      }
-      if (isRecord(val) && typeof val.value === "number") {
-        count = val.value;
-        break;
-      }
-    }
+  for (const row of rows) {
+    const count = Number(row[key]);
+    byDate[new Date(Number(row.utcDay) * ONE_DAY_MS).toISOString().slice(0, 10)] = count;
     totalEvents += count;
-    if (typeof event.intervalStart === "string" && event.intervalStart.length >= 10) {
-      const dateStr = event.intervalStart.slice(0, 10);
-      byDate[dateStr] = (byDate[dateStr] ?? 0) + count;
-    }
   }
   return { byDate, totalEvents };
 }
 
 export function appsecTrendListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = readAppSecData(raw, input);
-  const batch = isRecord(data.submitAnalyticsQueryBatch) ? data.submitAnalyticsQueryBatch : {};
+  const { rows } = readHql(raw, input);
   const ctx = getAppSecDispatchContext(input);
   const currentCount = typeof ctx.currentCount === "number" ? ctx.currentCount : 0;
   const periodDays = typeof ctx.periodDays === "number"
@@ -628,8 +572,8 @@ export function appsecTrendListExtract(raw: unknown, input?: Record<string, unkn
       : 7;
   const trendType = typeof input?.trend_type === "string" ? input.trend_type : "apis";
 
-  const openedStats = extractBatchEventCountsByDate(batch.opened_events);
-  const closedStats = extractBatchEventCountsByDate(batch.closed_events);
+  const openedStats = countEventsByDate(rows, "opened");
+  const closedStats = countEventsByDate(rows, "closed");
 
   const countNDaysAgo = currentCount - openedStats.totalEvents + closedStats.totalEvents;
 

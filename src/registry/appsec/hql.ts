@@ -1,61 +1,43 @@
-/**
- * HQL (Harness Query Language) queries for the AppSec resources that have Knowledge Graph types.
- *
- * Each builder takes the same structured request as the GraphQL renderer, and says how to put the
- * result rows back into the GraphQL `data` shape, so both engines share one set of extractors.
- */
+/** HQL (Harness Query Language) queries for the AppSec resources that have Knowledge Graph types. */
 import { isRecord } from "../../utils/type-guards.js";
 import { hqlRunExtract } from "../extractors/domain.js";
 import { ONE_DAY_MS } from "./queries.js";
 
-type Row = Record<string, unknown>;
-
-export interface HqlResultReader {
+export interface HqlQuery {
+  query: string;
   /** Result keys in select order. Rows are read by position. */
   columns: string[];
-  toData: (rows: Row[], total: number) => Record<string, unknown>;
-}
-
-export interface HqlQuery extends HqlResultReader {
-  query: string;
 }
 
 export interface AppSecFilter {
-  key?: string;
-  keyExpression?: { key: string };
+  key: string;
   operator: string;
   value: unknown;
 }
 
-interface PageVariables {
-  scope: string;
-  between: { startTime: string; endTime: string };
-  filterBy: Array<Record<string, unknown>>;
-  limit: number;
-  offset: number;
-}
-
-export interface EntitiesRequest {
-  attributes: readonly string[];
-  metricMode: "none" | "numCallsOnly" | "apiMetrics";
-  variables: PageVariables & {
-    orderBy?: Array<{ keyExpression: { key: string } }>;
-    includeInactive: boolean;
-  };
-}
-
-export interface ExploreRequest {
-  groupByFields: string[];
-  variables: PageVariables;
-}
-
-export interface ThreatActivityRequest {
+interface QueryRequest {
   startMs: number;
   endMs: number;
   filterBy: AppSecFilter[];
-  groupByKey?: string;
   limit: number;
   offset: number;
+}
+
+export interface EntitiesRequest extends QueryRequest {
+  scope: string;
+  attributes: readonly string[];
+  /** Attribute to sort by, descending. */
+  orderBy?: string;
+  includeInactive: boolean;
+}
+
+export interface ExploreRequest extends QueryRequest {
+  scope: string;
+  groupByFields: string[];
+}
+
+export interface ThreatActivityRequest extends QueryRequest {
+  groupByKey?: string;
 }
 
 const TOTAL = "total";
@@ -92,7 +74,7 @@ function literals(value: unknown): string[] {
 
 function condition(
   column: string,
-  { operator, value }: AppSecFilter,
+  { operator, value }: Omit<AppSecFilter, "key">,
   isList = false,
 ): string {
   switch (operator) {
@@ -152,10 +134,6 @@ function timeRange(
       ? String(ms)
       : `cast('${new Date(ms).toISOString().replace("T", " ").replace("Z", "")}' as timestamp)`;
   return [`${column} >= ${bound(startMs)}`, `${column} < ${bound(endMs)}`];
-}
-
-function between({ startTime, endTime }: PageVariables["between"]): [number, number] {
-  return [Date.parse(startTime), Date.parse(endTime)];
 }
 
 // ---------------------------------------------------------------------------
@@ -228,11 +206,10 @@ function entityColumn(scope: string, key: string): string {
   );
 }
 
-export function buildEntitiesHql({ attributes, variables }: EntitiesRequest): HqlQuery {
-  const { scope } = variables;
+export function buildEntitiesHql(request: EntitiesRequest): HqlQuery {
+  const { scope, startMs, endMs } = request;
   const type = entityType(scope);
   const isApi = scope === "API";
-  const [startMs, endMs] = between(variables.between);
 
   const column = (key: string) =>
     (isApi ? TRAFFIC_COLUMNS[key] : undefined) ?? `a.${entityColumn(scope, key)}`;
@@ -249,9 +226,8 @@ export function buildEntitiesHql({ attributes, variables }: EntitiesRequest): Hq
     );
   }
 
-  const conditions = (variables.filterBy as unknown as AppSecFilter[]).map((filter) => {
-    // MCP entities are looked up with an ID filter that carries no key.
-    const key = filter.keyExpression?.key ?? "id";
+  const conditions = request.filterBy.map((filter) => {
+    const { key } = filter;
     if (scope === "BACKEND" && key === "sensitivity") {
       // Sensitivity is recorded on the APIs of a backend, not on the backend.
       ctes.push(
@@ -265,12 +241,12 @@ export function buildEntitiesHql({ attributes, variables }: EntitiesRequest): Hq
     }
     return condition(column(key), filter, LIST_ATTRIBUTES.has(key));
   });
-  if (!variables.includeInactive && scope === "ACTOR") {
+  if (!request.includeInactive && scope === "ACTOR") {
     conditions.push(...timeRange("a.attributes_last_activity", startMs, endMs));
   }
 
-  const keys = [...new Set([...attributes, ...(isApi ? Object.keys(TRAFFIC_COLUMNS) : [])])];
-  const orderBy = (variables.orderBy ?? []).map(({ keyExpression }) => `${column(keyExpression.key)} desc`);
+  const keys = [...new Set([...request.attributes, ...(isApi ? Object.keys(TRAFFIC_COLUMNS) : [])])];
+  const orderBy = request.orderBy ? [`${column(request.orderBy)} desc`] : [];
 
   return {
     query: pipeline(
@@ -283,10 +259,9 @@ export function buildEntitiesHql({ attributes, variables }: EntitiesRequest): Hq
         `count() over () as ${TOTAL}`,
       ].join(", ")}}`,
       `order_by ${[...orderBy, "a.id asc"].join(", ")}`,
-      page(variables),
+      page(request),
     ),
     columns: ["entityId", ...keys, TOTAL],
-    toData: (results, total) => ({ entities: { results, total } }),
   };
 }
 
@@ -303,11 +278,10 @@ export function buildApiSpecHql(apiId: string): HqlQuery {
       "limit 1",
     ),
     columns: ["definition"],
-    toData: (rows) => ({ apiInsightByApiId: { apiDefinition: rows[0] ?? {} } }),
   };
 }
 
-/** Binary IDs become hex and maps become JSON text, as GraphQL returned them. */
+/** Binary IDs become hex and maps become JSON text. */
 const SPAN_COLUMNS: Record<string, string> = {
   id: "lower(hex(span_id))",
   traceId: "lower(hex(trace_id))",
@@ -347,7 +321,6 @@ export function buildApiSpansHql(request: {
       `limit ${request.limit}`,
     ),
     columns: Object.keys(SPAN_COLUMNS),
-    toData: (results) => ({ submitAnalyticsQueryBatch: { query_list: { results } } }),
   };
 }
 
@@ -386,9 +359,7 @@ export function buildThreatActivityHql(request: ThreatActivityRequest): HqlQuery
   ];
   const listConditions: string[] = [];
   for (const filter of request.filterBy) {
-    const key = filter.key!;
-    // The event time range above replaces the GraphQL activity time filters.
-    if (key === "START_TIME_MILLIS" || key === "LAST_SEEN_MILLIS") continue;
+    const { key } = filter;
     if (key === "ID") {
       conditions.push(condition("threat_activity_id", filter));
     } else if (key in ACTIVITY_LIST_COLUMNS) {
@@ -415,7 +386,6 @@ export function buildThreatActivityHql(request: ThreatActivityRequest): HqlQuery
     )}) `;
     conditions.push("threat_activity_id in matching");
   }
-  const toData: HqlResultReader["toData"] = (results, total) => ({ threatActivity: { results, total } });
 
   if (groupByKey) {
     const column = ACTIVITY_COLUMNS[groupByKey] ?? ACTIVITY_LIST_COLUMNS[groupByKey];
@@ -430,7 +400,6 @@ export function buildThreatActivityHql(request: ThreatActivityRequest): HqlQuery
         page(request),
       ),
       columns: [groupByKey, "THREAT_COUNT", TOTAL],
-      toData,
     };
   }
 
@@ -456,7 +425,6 @@ export function buildThreatActivityHql(request: ThreatActivityRequest): HqlQuery
       page(request),
     ),
     columns: ["ID", ...aggregates.map(([key]) => key), TOTAL],
-    toData,
   };
 }
 
@@ -544,11 +512,12 @@ const EXPLORE_SOURCES: Record<string, ExploreSource> = {
   },
 };
 
-export function buildExploreHql({ groupByFields, variables }: ExploreRequest): HqlQuery {
-  const source = EXPLORE_SOURCES[variables.scope];
+export function buildExploreHql(request: ExploreRequest): HqlQuery {
+  const { scope, groupByFields } = request;
+  const source = EXPLORE_SOURCES[scope];
   if (!source) {
     throw new Error(
-      `Unknown AppSec explorer scope "${variables.scope}". Use one of: ${Object.keys(EXPLORE_SOURCES).join(", ")}.`,
+      `Unknown AppSec explorer scope "${scope}". Use one of: ${Object.keys(EXPLORE_SOURCES).join(", ")}.`,
     );
   }
   const columns = groupByFields.map(source.column);
@@ -557,10 +526,8 @@ export function buildExploreHql({ groupByFields, variables }: ExploreRequest): H
     query: pipeline(
       source.find,
       filterBy([
-        ...source.timeRange(...between(variables.between)),
-        ...(variables.filterBy as unknown as AppSecFilter[]).map((filter) =>
-          condition(source.column(filter.keyExpression!.key), filter),
-        ),
+        ...source.timeRange(request.startMs, request.endMs),
+        ...request.filterBy.map((filter) => condition(source.column(filter.key), filter)),
       ]),
       `select {${[
         ...columns.map((column, index) => `${column} as ${aliases[index]!}`),
@@ -569,10 +536,9 @@ export function buildExploreHql({ groupByFields, variables }: ExploreRequest): H
       ].join(", ")}}`,
       `group_by ${columns.join(", ")}`,
       `order_by count_id desc, ${aliases.join(", ")}`,
-      page(variables),
+      page(request),
     ),
     columns: [...groupByFields, "count_id", TOTAL],
-    toData: (results, total) => ({ explore: { results, total } }),
   };
 }
 
@@ -623,17 +589,6 @@ export function buildInventoryTrendHql(request: {
       `group_by ${day}`,
     ),
     columns: ["utcDay", "opened", "closed"],
-    toData: (rows) => {
-      const events = (key: "opened" | "closed") => ({
-        results: rows.map((row) => ({
-          intervalStart: new Date(Number(row.utcDay) * ONE_DAY_MS).toISOString(),
-          count: Number(row[key]),
-        })),
-      });
-      return {
-        submitAnalyticsQueryBatch: { opened_events: events("opened"), closed_events: events("closed") },
-      };
-    },
   };
 }
 
@@ -653,8 +608,8 @@ function cell(key: string, value: unknown): unknown {
   return value;
 }
 
-/** Read an executeQuery response into the GraphQL `data` shape of the request. */
-export function readHqlData(raw: unknown, { columns, toData }: HqlResultReader): Record<string, unknown> {
+/** Read an executeQuery response into keyed rows. `total` counts matches across all pages. */
+export function readHqlRows(raw: unknown, columns: string[]): { rows: Record<string, unknown>[]; total: number } {
   const { rows: rawRows } = hqlRunExtract(raw) as { rows: unknown[] };
   const rows = rawRows.map((row) => {
     const values = isRecord(row) && Array.isArray(row.values) ? row.values : [];
@@ -662,5 +617,5 @@ export function readHqlData(raw: unknown, { columns, toData }: HqlResultReader):
   });
   const total = Number(rows[0]?.[TOTAL] ?? 0);
   for (const row of rows) delete row[TOTAL];
-  return toData(rows, total);
+  return { rows, total };
 }

@@ -17,6 +17,7 @@ import {
   appsecDatatypeGetExtract,
   compactAppSecItem,
 } from "../extractors.js";
+import { HQL_EXECUTE_PATH } from "../query-service.js";
 import {
   ENTITY_SCOPES,
   GRAPHQL_PATH,
@@ -43,7 +44,6 @@ import {
   buildVulnerabilityGetBody,
   buildVulnerabilityListBody,
   fetchTrendCurrentCountPreflight,
-  resolveAppSecRoute,
   resolveAppSecTimeWindow,
 } from "../appsec/builders.js";
 
@@ -84,8 +84,6 @@ export const appsecToolset: ToolsetDefinition = {
         "PII/datatype filtering, risk score sorting, environment/service filtering, and automatic UI deep links.",
       toolset: "appsec",
       scope: "account",
-      product: "appsec",
-      headerBasedScoping: true,
       identifierFields: ["api_id"],
       compactItem: compactAppSecItem,
       searchAliases: ["traceable_api", "endpoint_inventory"],
@@ -134,8 +132,7 @@ export const appsecToolset: ToolsetDefinition = {
       operations: {
         list: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildApiListBody,
           responseExtractor: appsecEntitiesListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -143,8 +140,7 @@ export const appsecToolset: ToolsetDefinition = {
         },
         get: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildApiGetBody,
           responseExtractor: appsecEntityGetExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -161,14 +157,11 @@ export const appsecToolset: ToolsetDefinition = {
         "Learned OpenAPI (YAML) specification for a discovered API endpoint. Pass the endpoint's api_id as resource_id.",
       toolset: "appsec",
       scope: "account",
-      product: "appsec",
-      headerBasedScoping: true,
       identifierFields: ["api_id"],
       operations: {
         get: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildApiSpecGetBody,
           responseExtractor: appsecApiSpecGetExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -185,8 +178,6 @@ export const appsecToolset: ToolsetDefinition = {
         "Sample request/response trace spans for an API endpoint, with sensitive headers/cookies redacted and bodies bounded.",
       toolset: "appsec",
       scope: "account",
-      product: "appsec",
-      headerBasedScoping: true,
       identifierFields: ["api_id"],
       compactItem: compactAppSecItem,
       listFilterFields: [
@@ -197,8 +188,7 @@ export const appsecToolset: ToolsetDefinition = {
       operations: {
         list: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildApiSpansListBody,
           responseExtractor: appsecApiSpansListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -217,8 +207,6 @@ export const appsecToolset: ToolsetDefinition = {
         "(MCP_SERVER, MCP_TOOL, MCP_PROMPT, MCP_RESOURCE).",
       toolset: "appsec",
       scope: "account",
-      product: "appsec",
-      headerBasedScoping: true,
       identifierFields: ["entity_id"],
       compactItem: compactAppSecItem,
       listFilterFields: [
@@ -246,8 +234,7 @@ export const appsecToolset: ToolsetDefinition = {
       operations: {
         list: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildEntityListBody,
           responseExtractor: appsecEntitiesListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -255,8 +242,7 @@ export const appsecToolset: ToolsetDefinition = {
         },
         get: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildEntityGetBody,
           responseExtractor: appsecEntityGetExtract,
           paramsSchema: {
@@ -381,13 +367,10 @@ export const appsecToolset: ToolsetDefinition = {
       resourceType: "appsec_threat_activity",
       displayName: "AppSec Threat Activity",
       description:
-        "Runtime threat detections and attack activities (`threatActivity`). Automatically applies the mandatory " +
-        "4-part ±7-day timestamp window filters and excludes Internal/Tagged/Excluded statuses. " +
-        "Start time and event count may cover only the requested window.",
+        "Runtime threat detections and attack activities. Excludes Internal/Tagged/Excluded statuses. " +
+        "Start time, last seen time and event count cover the requested time window.",
       toolset: "appsec",
       scope: "account",
-      product: "appsec",
-      headerBasedScoping: true,
       identifierFields: ["threat_activity_id"],
       compactItem: compactAppSecItem,
       listFilterFields: [
@@ -412,8 +395,7 @@ export const appsecToolset: ToolsetDefinition = {
       operations: {
         list: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildThreatActivityListBody,
           responseExtractor: appsecThreatActivityListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -421,8 +403,7 @@ export const appsecToolset: ToolsetDefinition = {
         },
         get: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildThreatActivityGetBody,
           responseExtractor: appsecThreatActivityGetExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -436,12 +417,10 @@ export const appsecToolset: ToolsetDefinition = {
       resourceType: "appsec_security_event",
       displayName: "AppSec Security Event & Explorer",
       description:
-        "Security event explorer (`explore` query) for DOMAIN_EVENT (security events & APIs under threat), " +
+        "Security event explorer for DOMAIN_EVENT (security events & APIs under threat), " +
         "PROTECTION_SPAN (threat requests), APPLICATION_ASSET (AI asset distribution), and SPAN (AI/GenAI traffic).",
       toolset: "appsec",
       scope: "account",
-      product: "appsec",
-      headerBasedScoping: true,
       identifierFields: ["event_id"],
       compactItem: compactAppSecItem,
       listFilterFields: [
@@ -467,8 +446,7 @@ export const appsecToolset: ToolsetDefinition = {
       operations: {
         list: {
           method: "POST",
-          path: GRAPHQL_PATH,
-          routeResolver: resolveAppSecRoute,
+          path: HQL_EXECUTE_PATH,
           bodyBuilder: buildExploreListBody,
           responseExtractor: appsecExploreListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -532,11 +510,9 @@ export const appsecToolset: ToolsetDefinition = {
       displayName: "AppSec Inventory & Vulnerability Trend",
       description:
         "Historical point-in-time counts ('how many APIs/vulnerabilities N days ago') and daily/weekly trend series. " +
-        "Automatically fetches current count, queries ACTIVITY_EVENT changes via submitAnalyticsQueryBatch, and computes backward daily counts.",
+        "Computed backward from the current count and the recorded daily changes.",
       toolset: "appsec",
       scope: "account",
-      product: "appsec",
-      headerBasedScoping: true,
       identifierFields: [],
       compactItem: compactAppSecItem,
       listFilterFields: [
@@ -563,9 +539,8 @@ export const appsecToolset: ToolsetDefinition = {
       operations: {
         list: {
           method: "POST",
-          path: GRAPHQL_PATH,
+          path: HQL_EXECUTE_PATH,
           preflight: fetchTrendCurrentCountPreflight,
-          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildInventoryTrendBody,
           responseExtractor: appsecTrendListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },

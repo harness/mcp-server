@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfigSchema, type Config } from "../../src/config.js";
+import type { Config } from "../../src/config.js";
 import { HarnessClient } from "../../src/client/harness-client.js";
 import { HQL_EXECUTE_PATH } from "../../src/registry/query-service.js";
 import { Registry } from "../../src/registry/index.js";
@@ -13,7 +13,6 @@ const config = {
   HARNESS_APPSEC_BASE_URL: "https://traceable.test",
   HARNESS_APPSEC_UI_URL: "https://app.traceable.ai",
   HARNESS_APPSEC_API_KEY: "traceable-key",
-  HARNESS_APPSEC_QUERY_ENGINE: "hql",
   HARNESS_TOOLSETS: "+appsec",
   HARNESS_API_TIMEOUT_MS: 30_000,
   HARNESS_MAX_RETRIES: 0,
@@ -36,9 +35,7 @@ async function dispatch(
   operation: "list" | "get",
   input: Record<string, unknown>,
   respond: (call: Call) => unknown = () => ({ result: { rows: [] } }),
-  overrides: Partial<Config> = {},
 ): Promise<{ result: Record<string, unknown>; calls: Call[]; hql: string }> {
-  const effective = { ...config, ...overrides };
   const calls: Call[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const call = {
@@ -49,8 +46,8 @@ async function dispatch(
     calls.push(call);
     return new Response(JSON.stringify(respond(call)), { headers: { "content-type": "application/json" } });
   });
-  const result = (await new Registry(effective).dispatch(
-    new HarnessClient(effective),
+  const result = (await new Registry(config).dispatch(
+    new HarnessClient(config),
     resource,
     operation,
     input,
@@ -69,7 +66,7 @@ afterEach(() => {
 });
 
 describe("AppSec tools over HQL", () => {
-  describe("engine selection", () => {
+  describe("backends", () => {
     const inputs: Array<[string, "list" | "get", Record<string, unknown>, boolean]> = [
       ["appsec_api", "list", {}, true],
       ["appsec_api", "get", { api_id: "x" }, true],
@@ -86,38 +83,26 @@ describe("AppSec tools over HQL", () => {
       ["appsec_datatype", "list", {}, false],
     ];
 
-    it("defaults to graphql and rejects unknown engines", () => {
-      const parse = (engine?: string) =>
-        ConfigSchema.parse({ HARNESS_API_KEY: "pat.acct.id.secret", HARNESS_APPSEC_QUERY_ENGINE: engine });
-      expect(parse().HARNESS_APPSEC_QUERY_ENGINE).toBe("graphql");
-      expect(parse("").HARNESS_APPSEC_QUERY_ENGINE).toBe("graphql");
-      expect(parse("hql").HARNESS_APPSEC_QUERY_ENGINE).toBe("hql");
-      expect(() => parse("sql")).toThrow();
-    });
-
-    it.each(inputs)("routes %s %s and never crosses credentials", async (resource, operation, input, hasHql) => {
-      for (const engine of ["graphql", "hql", undefined] as const) {
-        vi.restoreAllMocks();
-        const calls: Call[] = [];
-        const respond = (call: Call) => {
-          calls.push(call);
-          return call.body.query_string ? { result: { rows: [] } } : { data: {} };
-        };
-        await dispatch(resource, operation, input, respond, { HARNESS_APPSEC_QUERY_ENGINE: engine }).catch(
-          (err: Error) => expect(err.message).toMatch(/not found|No OpenAPI/),
-        );
-        expect(calls.length).toBeGreaterThan(0);
-        for (const { url, headers } of calls) {
-          if (engine === "hql" && hasHql) {
-            expect(url.origin + url.pathname).toBe(`https://harness.test${HQL_EXECUTE_PATH}`);
-            expect(headers.get("x-api-key")).toBe("harness-key");
-            expect(headers.get("x-tenant-id")).toBe("acct");
-            expect(headers.get("authorization")).toBeNull();
-          } else {
-            expect(url.origin + url.pathname).toBe("https://traceable.test/graphql");
-            expect(headers.get("authorization")).toBe("traceable-key");
-            expect(headers.get("x-api-key")).toBeNull();
-          }
+    it.each(inputs)("sends %s %s to its one backend and never crosses credentials", async (resource, operation, input, isHql) => {
+      const calls: Call[] = [];
+      const respond = (call: Call) => {
+        calls.push(call);
+        return isHql ? { result: { rows: [] } } : { data: {} };
+      };
+      await dispatch(resource, operation, input, respond).catch((err: Error) =>
+        expect(err.message).toMatch(/not found|No OpenAPI/),
+      );
+      expect(calls.length).toBeGreaterThan(0);
+      for (const { url, headers } of calls) {
+        if (isHql) {
+          expect(url.origin + url.pathname).toBe(`https://harness.test${HQL_EXECUTE_PATH}`);
+          expect(headers.get("x-api-key")).toBe("harness-key");
+          expect(headers.get("x-tenant-id")).toBe("acct");
+          expect(headers.get("authorization")).toBeNull();
+        } else {
+          expect(url.origin + url.pathname).toBe("https://traceable.test/graphql");
+          expect(headers.get("authorization")).toBe("traceable-key");
+          expect(headers.get("x-api-key")).toBeNull();
         }
       }
     });
@@ -223,6 +208,15 @@ describe("AppSec tools over HQL", () => {
         dispatch("appsec_api", "get", { api_id: "nope" }),
         /not found/,
       );
+    });
+
+    it("truncates fractional paging, links to the filtered UI page and does not mutate the input", async () => {
+      const input = { limit: 2.7, offset: 4.9, environment: "prod" };
+      const { result, hql } = await dispatch("appsec_api", "list", input);
+      expect(hql.endsWith("| limit 2 | offset 4")).toBe(true);
+      expect(result.filter_url).toContain("/inventory/api-endpoints?");
+      expect(result.filter_url).toContain("filter=environment_in_prod");
+      expect(input).toEqual({ limit: 2.7, offset: 4.9, environment: "prod" });
     });
 
     it("rejects attribute keys that are not plain identifiers", async () => {
