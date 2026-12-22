@@ -1556,7 +1556,7 @@ const publicResources: ResourceDefinition[] = [
         },
       },
       get: {
-        ...publicEndpoint("GET", input => `/registry/${uuidPathSegment(input, "item_id")}`, "Get a registry item by UUID; pass params.type when known"),
+        ...publicEndpoint("GET", input => `/registry/${pathSegment(input.item_id, "item_id")}`, "Get a registry item by its listed ID; pass params.type when known"),
         queryParams: { type: "type" },
       },
     },
