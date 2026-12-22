@@ -863,6 +863,21 @@ describe("HarnessClient", () => {
     });
   });
 
+  it.each(["request", "requestStream"] as const)("%s redacts signed queries from logged request URLs only", async method => {
+    fetchSpy.mockImplementation(async () => new Response("{}", { headers: { "Content-Type": "application/json" } }));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    setLogLevel("debug");
+    const client = new HarnessClient(makeConfig());
+    await client[method]({ path: "/signed", params: { "X-Goog-Signature": "dummy-signature" } });
+    await client[method]({ path: "/ordinary", params: { view: "full" } });
+    const logged = consoleError.mock.calls.map(call => String(call[0])).join("\n");
+    expect(logged).toContain("/signed?[REDACTED]");
+    expect(logged).not.toContain("X-Goog-Signature");
+    expect(logged).not.toContain("dummy-signature");
+    expect(logged).toContain("view=full");
+    expect(String(fetchSpy.mock.calls[0]![0])).toContain("X-Goog-Signature=dummy-signature");
+  });
+
   it.each([false, true])("returns signed log links while redacting debug response bodies before truncation (unsafe bodies: %s)", async logUnsafeBodies => {
     const link = "https://storage.example/logs.zip?X-Goog-Signature=signed-secret&X-Goog-Expires=300";
     const body = { padding: "x".repeat(900), status: "ready", link };
