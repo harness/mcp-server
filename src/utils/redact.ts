@@ -4,11 +4,25 @@ const SENSITIVE_KEYS =
 const SENSITIVE_KEY_PATTERN = new RegExp(`^(${SENSITIVE_KEYS})$`, "i");
 
 const REDACTED = "[REDACTED]";
+const URL_PATTERN = /https?:\/\/[^\s"'<>\\]+/gi;
+const SIGNED_QUERY_KEY = /^(?:x-(?:goog|amz)-|signature$|sig$|token$|expires$|googleaccessid$)/i;
+
+export function redactSignedUrlQueries(text: string): string {
+  return text.replace(URL_PATTERN, (candidate) => {
+    try {
+      const url = new URL(candidate);
+      if (![...url.searchParams.keys()].some((key) => SIGNED_QUERY_KEY.test(key))) return candidate;
+      return `${url.origin}${url.pathname}?${REDACTED}${url.hash}`;
+    } catch {
+      return candidate;
+    }
+  });
+}
 
 function redactFields(obj: unknown, depth: number, includeBareKey: boolean): unknown {
   if (depth > 10) return REDACTED;
 
-  if (typeof obj === "string") return obj;
+  if (typeof obj === "string") return redactSignedUrlQueries(obj);
   if (obj === null || obj === undefined) return obj;
   if (typeof obj !== "object") return obj;
 
@@ -23,7 +37,7 @@ function redactFields(obj: unknown, depth: number, includeBareKey: boolean): unk
     } else if (typeof value === "object" && value !== null) {
       result[key] = redactFields(value, depth + 1, includeBareKey);
     } else {
-      result[key] = value;
+      result[key] = typeof value === "string" ? redactSignedUrlQueries(value) : value;
     }
   }
   return result;
@@ -61,7 +75,7 @@ function redactJsonStringInternal(jsonStr: string, maxLen: number, includeBareKe
     const out = JSON.stringify(redacted);
     return out.length > maxLen ? out.slice(0, maxLen) + "..." : out;
   } catch {
-    let scrubbed = jsonStr
+    let scrubbed = redactSignedUrlQueries(jsonStr)
       .replace(YAML_BLOCK_SECRET_PATTERN, `$1  ${REDACTED}\n`)
       .replace(INLINE_SECRET_PATTERN, `$1: ${REDACTED}`);
     if (includeBareKey) scrubbed = scrubbed.replace(INLINE_BARE_KEY_PATTERN, `$1: ${REDACTED}`);
