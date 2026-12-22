@@ -11,8 +11,8 @@ import {
   vibeLifecycleExtract,
   vibeLifecycleEventsExtract,
   vibePrepareExtract,
-  vibeRunStatusExtract,
-  vibeRunListExtract,
+  vibeOnboardingStatusExtract,
+  vibeDeploymentListExtract,
   vibeStageLogsExtract,
   vibeLogsDownloadExtract,
 } from "../../src/registry/extractors.js";
@@ -235,27 +235,65 @@ const workflowId = "w".repeat(22);
 
 const emptyPage = { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 };
 const runStatus = { status: "PENDING", previewReady: false, stages: [] };
+const v2OpenApi = JSON.parse(readFileSync(new URL("../fixtures/vibe-mode-v2-openapi.json", import.meta.url), "utf8"));
+
+function v2WirePath(path: string): string {
+  return path
+    .replaceAll("{space_id}", "{spaceId}")
+    .replaceAll("{app_id}", "{appId}")
+    .replaceAll("{onboarding_id}", "{onboardingId}")
+    .replaceAll("{deployment_id}", "{deploymentId}")
+    .replaceAll("{workflow_id}", "{workflowId}")
+    .replaceAll("{stage_key}", "{stageKey}");
+}
+
+function v2SchemaValue(schema: any, path: string): any {
+  if (schema.$ref) {
+    const name = schema.$ref.split("/").at(-1);
+    return v2SchemaValue(v2OpenApi.components.schemas[name], name);
+  }
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if (types.includes("array")) return [v2SchemaValue(schema.items, `${path}[]`)];
+  if (types.includes("string")) return "value";
+  if (types.includes("integer") || types.includes("number")) return 1;
+  if (types.includes("boolean")) return true;
+  if (types.length === 1 && types[0] === "null") return null;
+  return new Proxy({}, {
+    get(_target, field) {
+      if (typeof field !== "string") return undefined;
+      const property = schema.properties?.[field];
+      if (!property) throw new Error(`${path}.${field} is absent from the pinned OpenAPI schema`);
+      return v2SchemaValue(property, `${path}.${field}`);
+    },
+  });
+}
 
 describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
   it("maps every phase-one operation from the pinned contract exactly once", () => {
-    const api = JSON.parse(readFileSync(new URL("../fixtures/vibe-mode-v2-openapi.json", import.meta.url), "utf8"));
+    const api = v2OpenApi;
     expect(api["x-source-sha"]).toBe("06315a1dbd6f07d7b62ea03cf77dc2e1912436bd");
     const expected = Object.entries(api.paths).flatMap(([path, methods]) =>
       Object.keys(methods as object).map(method => `${method.toUpperCase()} ${path}`));
     const resources = vibeToolset.resources.filter(r => ["vibe_space", "vibe_app", "vibe_onboarding", "vibe_deployment"].includes(r.resourceType));
     const specs = resources.flatMap(r => [...Object.values(r.operations), ...Object.values(r.executeActions ?? {})]);
-    const wirePath = (path: string) => path
-      .replaceAll("{space_id}", "{spaceId}")
-      .replaceAll("{app_id}", "{appId}")
-      .replaceAll("{onboarding_id}", "{onboardingId}")
-      .replaceAll("{deployment_id}", "{deploymentId}")
-      .replaceAll("{workflow_id}", "{workflowId}")
-      .replaceAll("{stage_key}", "{stageKey}");
-    expect(specs.map(s => `${s.method} ${wirePath(s.path)}`).sort()).toEqual(expected.sort());
+    expect(specs.map(s => `${s.method} ${v2WirePath(s.path)}`).sort()).toEqual(expected.sort());
     expect(specs).toHaveLength(18);
     for (const spec of specs) {
       expect(spec.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
       expect(spec.userFixableStatuses).toEqual([403, 409]);
+    }
+  });
+
+  it("selects only fields present in each operation's pinned response schema", () => {
+    const resources = vibeToolset.resources.filter(r => ["vibe_space", "vibe_app", "vibe_onboarding", "vibe_deployment"].includes(r.resourceType));
+    const specs = resources.flatMap(r => [...Object.values(r.operations), ...Object.values(r.executeActions ?? {})]);
+    expect(specs).toHaveLength(18);
+    for (const spec of specs) {
+      const operation = v2OpenApi.paths[v2WirePath(spec.path)][spec.method.toLowerCase()];
+      const ref = operation.responses["200"].content["application/json"].schema.$ref;
+      const schemaName = ref.split("/").at(-1);
+      const raw = v2SchemaValue(v2OpenApi.components.schemas[schemaName], schemaName);
+      expect(() => spec.responseExtractor!(raw, { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId, deployment_id: deploymentId, workflow_id: workflowId }), schemaName).not.toThrow();
     }
   });
 });
@@ -285,7 +323,7 @@ const v2ReadCases: V2ReadCase[] = [
   { resource: "vibe_onboarding", operation: "logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId, stage_key: "BUILD" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/stage/BUILD/logs`, out: { status: "SUCCESS", lines: [] } },
   { resource: "vibe_onboarding", operation: "download_logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/logs/download`, out: { status: "not_available" } },
   { resource: "vibe_deployment", operation: "list", kind: "list", input: { space_id: spaceId, app_id: v2AppId, kind: ["NEW_VERSION"], sort_by: "createdAt", order: "desc", page: 0, size: 20 }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments`, query: { kind: ["NEW_VERSION"], sortBy: ["createdAt"], order: ["desc"], page: ["0"], size: ["20"] }, out: emptyPage },
-  { resource: "vibe_deployment", operation: "get", kind: "get", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}`, out: { id: deploymentId, appId: v2AppId, status: "SUCCESS", stages: [] } },
+  { resource: "vibe_deployment", operation: "get", kind: "get", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}`, out: { id: deploymentId, appId: v2AppId, status: "SUCCESS" } },
   { resource: "vibe_deployment", operation: "status", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/status`, out: runStatus },
   { resource: "vibe_deployment", operation: "logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, stage_key: "BUILD" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/stage/BUILD/logs`, out: { status: "SUCCESS", lines: [] } },
   { resource: "vibe_deployment", operation: "download_logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/logs/download`, out: { status: "not_available" } },
@@ -412,19 +450,21 @@ describe("Vibe Mode v2 wire contracts", () => {
 
 describe("Vibe Mode v2 response projections", () => {
   it("keeps an empty deployment page empty", () => {
-    expect(vibeRunListExtract(emptyPage, { space_id: spaceId, app_id: v2AppId })).toEqual({ space_id: spaceId, app_id: v2AppId, items: [], total: 0, page: 0, size: 20, total_pages: 0 });
+    expect(vibeDeploymentListExtract(emptyPage, { space_id: spaceId, app_id: v2AppId })).toEqual({ space_id: spaceId, app_id: v2AppId, items: [], total: 0, page: 0, size: 20, total_pages: 0 });
   });
 
   it("preserves false and missing failure while deriving publish, security, and null gates", () => {
-    const base = vibeRunStatusExtract({ ...runStatus, createdAt: "then", execution: { executionId: "execution", startedAt: "then" } }, { space_id: spaceId }) as Record<string, unknown>;
+    const repository = { sourceType: "GIT_PUBLIC", provider: null, repositoryUrl: "https://git.example.org/acme/web.git", ref: "main", branchName: "main", internal: "drop" };
+    const base = vibeOnboardingStatusExtract({ ...runStatus, createdAt: "then", repository, execution: { executionId: "execution", startedAt: "then" } }, { space_id: spaceId }) as Record<string, unknown>;
     expect(base.previewReady).toBe(false);
     expect(base).not.toHaveProperty("failure");
     expect(base).not.toHaveProperty("createdAt");
     expect(base.execution).toEqual({ executionId: "execution" });
+    expect(base.repository).toEqual({ sourceType: "GIT_PUBLIC", provider: null, repositoryUrl: "https://git.example.org/acme/web.git", ref: "main", branchName: "main" });
     expect(base.waiting_gate).toBeNull();
-    const publish = vibeRunStatusExtract({ status: "WAITING", stages: [{ key: "PUBLISH_GATE", status: "WAITING", steps: [] }] }) as Record<string, unknown>;
+    const publish = vibeOnboardingStatusExtract({ status: "WAITING", stages: [{ key: "PUBLISH_GATE", status: "WAITING", steps: [] }] }) as Record<string, unknown>;
     expect(publish.waiting_gate).toBe("publish");
-    const security = vibeRunStatusExtract({ status: "WAITING", stages: [{ key: "SECURITY", status: "WAITING", details: { awaitingApproval: true, violations: [{ policy: "policy" }] }, message: { type: "waiting", content: "Review required" }, steps: [] }] }) as Record<string, unknown>;
+    const security = vibeOnboardingStatusExtract({ status: "WAITING", stages: [{ key: "SECURITY", status: "WAITING", details: { awaitingApproval: true, violations: [{ policy: "policy" }] }, message: { type: "waiting", content: "Review required" }, steps: [] }] }) as Record<string, unknown>;
     expect(security.waiting_gate).toBe("security");
     expect(security.stages).toEqual([expect.objectContaining({ details: { awaitingApproval: true, violations: [{ policy: "policy" }] }, message: { type: "waiting", content: "Review required" } })]);
   });
