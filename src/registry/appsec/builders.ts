@@ -1,6 +1,18 @@
-import type { PathBuilderConfig, PreflightContext } from "../types.js";
+import {
+  buildApiSpansHql,
+  buildApiSpecHql,
+  buildEntitiesHql,
+  buildExploreHql,
+  buildInventoryTrendHql,
+  buildThreatActivityHql,
+  HQL_EXECUTE_PATH,
+  type EntitiesRequest,
+  type HqlQuery,
+} from "./hql.js";
+import type { PathBuilderConfig, PreflightContext, ResolvedRoute } from "../types.js";
 import { isRecord } from "../../utils/type-guards.js";
 import {
+  GRAPHQL_PATH,
   ALLOWED_VULN_ENUM_KEYS,
   COMMON_ENTITY_ATTRIBUTES,
   DATATYPES_QUERY,
@@ -149,11 +161,37 @@ function formatGraphqlLiteral(val: unknown): string {
   return JSON.stringify(val);
 }
 
+function usesHql(config: PathBuilderConfig): boolean {
+  return config.HARNESS_APPSEC_QUERY_ENGINE === "hql";
+}
+
+/** Route for resources that can be served by Traceable GraphQL or by HQL. */
+export function resolveAppSecRoute(_input: Record<string, unknown>, config: PathBuilderConfig): ResolvedRoute {
+  return usesHql(config)
+    ? { path: HQL_EXECUTE_PATH, product: "harness" }
+    : { path: GRAPHQL_PATH, product: "appsec" };
+}
+
+function hqlBody(input: Record<string, unknown>, { query, ...hql }: HqlQuery): Record<string, unknown> {
+  setAppSecDispatchContext(input, { hql });
+  return { query_string: query };
+}
+
+function entitiesBody(
+  request: EntitiesRequest,
+  input: Record<string, unknown>,
+  config: PathBuilderConfig,
+): Record<string, unknown> {
+  if (usesHql(config)) return hqlBody(input, buildEntitiesHql(request));
+  const { attributes, metricMode, variables } = request;
+  return { query: buildEntitiesQuery(buildAttributeSelectionBlock(attributes, metricMode)), variables };
+}
+
 // ---------------------------------------------------------------------------
 // 1. appsec_api builders
 // ---------------------------------------------------------------------------
 
-export function buildApiListBody(input: Record<string, unknown>, config: PathBuilderConfig): Record<string, unknown> {
+function buildApiListRequest(input: Record<string, unknown>, config: PathBuilderConfig): EntitiesRequest {
   attachUiConfig(input, config);
   setAppSecDispatchContext(input, { entityScope: "API" });
 
@@ -221,8 +259,6 @@ export function buildApiListBody(input: Record<string, unknown>, config: PathBui
 
   const extraAttrs = splitCsvOrArray(input.attributes);
   const selectedAttrs = [...COMMON_ENTITY_ATTRIBUTES.API!, ...extraAttrs];
-  const query = buildEntitiesQuery(buildAttributeSelectionBlock(selectedAttrs, "apiMetrics"));
-
   const sortBy = typeof input.sort_by === "string" && input.sort_by.trim() !== ""
     ? input.sort_by.trim()
     : nameRegex
@@ -234,7 +270,8 @@ export function buildApiListBody(input: Record<string, unknown>, config: PathBui
       : [{ direction: "DESC", keyExpression: { key: sortBy } }];
 
   return {
-    query,
+    attributes: selectedAttrs,
+    metricMode: "apiMetrics",
     variables: {
       scope: "API",
       between: { startTime, endTime },
@@ -247,6 +284,10 @@ export function buildApiListBody(input: Record<string, unknown>, config: PathBui
   };
 }
 
+export function buildApiListBody(input: Record<string, unknown>, config: PathBuilderConfig): Record<string, unknown> {
+  return entitiesBody(buildApiListRequest(input, config), input, config);
+}
+
 export function buildApiGetBody(input: Record<string, unknown>, config: PathBuilderConfig): Record<string, unknown> {
   attachUiConfig(input, config);
   setAppSecDispatchContext(input, { entityScope: "API" });
@@ -256,8 +297,9 @@ export function buildApiGetBody(input: Record<string, unknown>, config: PathBuil
   }
   const { startTime, endTime } = resolveAppSecTimeWindow(input, 7 * ONE_DAY_MS);
   const attrs = [...COMMON_ENTITY_ATTRIBUTES.API!, "entireUrlPaths", "entireUrlPatterns"];
-  return {
-    query: buildEntitiesQuery(buildAttributeSelectionBlock(attrs, "apiMetrics")),
+  const request: EntitiesRequest = {
+    attributes: attrs,
+    metricMode: "apiMetrics",
     variables: {
       scope: "API",
       between: { startTime, endTime },
@@ -267,6 +309,7 @@ export function buildApiGetBody(input: Record<string, unknown>, config: PathBuil
       offset: 0,
     },
   };
+  return entitiesBody(request, input, config);
 }
 
 // ---------------------------------------------------------------------------
@@ -279,6 +322,7 @@ export function buildApiSpecGetBody(input: Record<string, unknown>, config: Path
   if (!apiId) {
     throw new Error("Missing required field \"api_id\" for appsec_api_spec.");
   }
+  if (usesHql(config)) return hqlBody(input, buildApiSpecHql(apiId));
   return {
     query: `query GetApiSpec($id: String!) {
   apiInsightByApiId(id: $id) {
@@ -307,7 +351,8 @@ export function buildApiSpansListBody(input: Record<string, unknown>, config: Pa
     : 6;
   const endMs = Date.now();
   const startMs = endMs - lookbackHours * ONE_HOUR_MS;
-  const { limit } = resolveLimitAndOffset(input, 2);
+  const limit = Math.min(resolveLimitAndOffset(input, 2).limit, 10);
+  if (usesHql(config)) return hqlBody(input, buildApiSpansHql({ apiId, startMs, endMs, limit }));
 
   return {
     query: `mutation FetchSampleSpans($startTime: DateTime!, $endTime: DateTime!, $apiId: Unknown!, $limit: Int!) {
@@ -378,7 +423,7 @@ export function buildApiSpansListBody(input: Record<string, unknown>, config: Pa
       startTime: toIsoMillisUtc(startMs),
       endTime: toIsoMillisUtc(endMs),
       apiId,
-      limit: Math.min(limit, 10),
+      limit,
     },
   };
 }
@@ -461,7 +506,6 @@ export function buildEntityListBody(input: Record<string, unknown>, config: Path
   const defaultAttrs = COMMON_ENTITY_ATTRIBUTES[scope] ?? ["id", "name"];
   const extraAttrs = splitCsvOrArray(input.attributes);
   const metricMode = scope === "APPLICATION_ASSET" ? "numCallsOnly" : "none";
-  const query = buildEntitiesQuery(buildAttributeSelectionBlock([...defaultAttrs, ...extraAttrs], metricMode));
 
   const includeInactive = scope === "ACTOR" ? false : true;
   const orderBy =
@@ -471,8 +515,9 @@ export function buildEntityListBody(input: Record<string, unknown>, config: Path
         ? [{ direction: "DESC", keyExpression: { key: "riskScore" } }]
         : undefined;
 
-  return {
-    query,
+  const request: EntitiesRequest = {
+    attributes: [...defaultAttrs, ...extraAttrs],
+    metricMode,
     variables: {
       scope,
       between: { startTime, endTime },
@@ -483,6 +528,7 @@ export function buildEntityListBody(input: Record<string, unknown>, config: Path
       offset,
     },
   };
+  return entitiesBody(request, input, config);
 }
 
 export function buildEntityGetBody(input: Record<string, unknown>, config: PathBuilderConfig): Record<string, unknown> {
@@ -502,8 +548,9 @@ export function buildEntityGetBody(input: Record<string, unknown>, config: PathB
     ? { operator: "EQUALS", value: entityId, type: "ID", idScope: scope }
     : attrFilter("id", "EQUALS", entityId);
 
-  return {
-    query: buildEntitiesQuery(buildAttributeSelectionBlock([...defaultAttrs, ...extraAttrs], "none")),
+  const request: EntitiesRequest = {
+    attributes: [...defaultAttrs, ...extraAttrs],
+    metricMode: "none",
     variables: {
       scope,
       between: { startTime, endTime },
@@ -513,6 +560,7 @@ export function buildEntityGetBody(input: Record<string, unknown>, config: PathB
       offset: 0,
     },
   };
+  return entitiesBody(request, input, config);
 }
 
 // ---------------------------------------------------------------------------
@@ -810,13 +858,17 @@ export function buildThreatActivityListBody(input: Record<string, unknown>, conf
 
   setAppSecDispatchContext(input, { appliedFilters: filterBy });
 
-  const filterBlock = filterBy
-    .map((f) => `{ key: ${f.key}, operator: ${f.operator}, value: ${formatGraphqlLiteral(f.value)} }`)
-    .join(",\n      ");
-
   const groupByKey = typeof input.group_by === "string" && /^[A-Z0-9_]+$/.test(input.group_by.trim().toUpperCase())
     ? input.group_by.trim().toUpperCase()
     : undefined;
+
+  if (usesHql(config)) {
+    return hqlBody(input, buildThreatActivityHql({ startMs, endMs, filterBy, groupByKey, limit, offset }));
+  }
+
+  const filterBlock = filterBy
+    .map((f) => `{ key: ${f.key}, operator: ${f.operator}, value: ${formatGraphqlLiteral(f.value)} }`)
+    .join(",\n      ");
 
   if (groupByKey) {
     const query = `{
@@ -884,6 +936,10 @@ export function buildThreatActivityGetBody(input: Record<string, unknown>, confi
     throw new Error("Missing required field \"threat_activity_id\" for appsec_threat_activity.");
   }
   const { startMs, endMs } = resolveAppSecTimeWindow(input, 30 * ONE_DAY_MS);
+  if (usesHql(config)) {
+    const filterBy = [{ key: "ID", operator: "EQUALS", value: threatId }];
+    return hqlBody(input, buildThreatActivityHql({ startMs, endMs, filterBy, limit: 1, offset: 0 }));
+  }
   const query = `{
   threatActivity(
     filterBy: [
@@ -985,6 +1041,8 @@ export function buildExploreListBody(input: Record<string, unknown>, config: Pat
         ? ["spanKind"]
         : ["apiId", "apiName", "threatCategory", "eventStatus"];
   const groupByFields = explicitGroupBy.length > 0 ? explicitGroupBy : defaultGroupBy;
+  const variables = { scope, between: { startTime, endTime }, filterBy: filters, limit, offset };
+  if (usesHql(config)) return hqlBody(input, buildExploreHql({ groupByFields, variables }));
 
   const selections = [
     ...groupByFields.map((f) => `${f}: selection(expression: { key: "${f}" }) { value type }`),
@@ -1015,16 +1073,7 @@ export function buildExploreListBody(input: Record<string, unknown>, config: Pat
     total
   }
 }`;
-  return {
-    query,
-    variables: {
-      scope,
-      between: { startTime, endTime },
-      filterBy: filters,
-      limit,
-      offset,
-    },
-  };
+  return { query, variables };
 }
 
 // ---------------------------------------------------------------------------
@@ -1239,6 +1288,18 @@ export function buildInventoryTrendBody(input: Record<string, unknown>, config: 
   const intervalUnits = periodDays > 30 ? "WEEKS" : "DAYS";
 
   const isVuln = trendType === "vulnerabilities" || trendType === "issues";
+  if (usesHql(config)) {
+    return hqlBody(
+      input,
+      buildInventoryTrendHql({
+        isVuln,
+        startMs,
+        endMs,
+        severities: splitCsvOrArray(input.severity),
+        applicationGroupIds: splitCsvOrArray(input.application_group_ids),
+      }),
+    );
+  }
   const severityFilter = typeof input.severity === "string" && input.severity.trim() !== ""
     ? `{ keyExpression: { key: "vulnerabilitySeverity" }, operator: EQUALS, value: ${formatGraphqlLiteral(input.severity.trim().toUpperCase())}, type: ATTRIBUTE },`
     : "";

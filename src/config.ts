@@ -234,6 +234,12 @@ const RawConfigSchema = z.object({
   HARNESS_APPSEC_API_KEY: optionalStringFromEnv,
   HARNESS_APPSEC_BASE_URL: urlFromEnv("https://api.traceable.ai"),
   HARNESS_APPSEC_UI_URL: urlFromEnv("https://app.traceable.ai"),
+  // "hql" serves the AppSec resources that have Knowledge Graph types through
+  // query-service, which is only reachable inside Harness-operated clusters.
+  HARNESS_APPSEC_QUERY_ENGINE: z.preprocess(
+    emptyStringAsUndefined,
+    z.enum(["graphql", "hql"]).default("graphql"),
+  ),
   // TypeSafe API (https://typesafe.ai) — powers advisory diagnose triage
   // (spec 010). Operator-configured credential, never session-supplied: it
   // egresses failure messages/log snippets on behalf of every session, so it

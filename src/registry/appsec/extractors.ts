@@ -7,6 +7,7 @@ import {
   ONE_DAY_MS,
   TIME_FILTER_MS,
 } from "./queries.js";
+import { readHqlData, type HqlResultReader } from "./hql.js";
 
 /**
  * Per-dispatch side-table keyed by the request `input` object identity.
@@ -21,6 +22,8 @@ export interface AppSecDispatchContext {
   enumKeys?: string[];
   currentCount?: number;
   periodDays?: number;
+  /** Set when the request was built as HQL: how to read its rows. */
+  hql?: HqlResultReader;
 }
 
 const dispatchContextMap = new WeakMap<object, AppSecDispatchContext>();
@@ -214,6 +217,12 @@ export function unwrapAppSecGraphql(raw: unknown): Record<string, unknown> {
   return isRecord(raw.data) ? raw.data : raw;
 }
 
+/** Result data in GraphQL shape, whichever engine served the request. */
+function readAppSecData(raw: unknown, input?: Record<string, unknown>): Record<string, unknown> {
+  const { hql } = getAppSecDispatchContext(input);
+  return hql ? readHqlData(raw, hql) : unwrapAppSecGraphql(raw);
+}
+
 export function flattenAppSecResultRow(row: unknown): Record<string, unknown> {
   if (!isRecord(row)) return {};
   const out: Record<string, unknown> = {};
@@ -252,7 +261,7 @@ export function compactAppSecItem(item: Record<string, unknown>): Record<string,
 }
 
 export function appsecEntitiesListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = unwrapAppSecGraphql(raw);
+  const data = readAppSecData(raw, input);
   const entities = isRecord(data.entities) ? data.entities : {};
   const results = Array.isArray(entities.results) ? entities.results : [];
   const ctx = getAppSecDispatchContext(input);
@@ -292,7 +301,7 @@ export function appsecEntityGetExtract(raw: unknown, input?: Record<string, unkn
 }
 
 export function appsecApiSpecGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = unwrapAppSecGraphql(raw);
+  const data = readAppSecData(raw, input);
   const apiId = (input?.api_id ?? input?.resource_id ?? "") as string;
   const insight = isRecord(data.apiInsightByApiId) ? data.apiInsightByApiId : undefined;
   const rawDef = insight?.apiDefinition;
@@ -373,7 +382,7 @@ export function sanitizeAndBoundSpanBody(rawBody: unknown): unknown {
 }
 
 export function appsecApiSpansListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = unwrapAppSecGraphql(raw);
+  const data = readAppSecData(raw, input);
   const apiId = (input?.api_id ?? input?.resource_id ?? "") as string;
   const batch = isRecord(data.submitAnalyticsQueryBatch) ? data.submitAnalyticsQueryBatch : {};
   const queryList = isRecord(batch.query_list) ? batch.query_list : {};
@@ -480,7 +489,7 @@ export function appsecVulnEnumValuesExtract(raw: unknown, input?: Record<string,
 }
 
 export function appsecThreatActivityListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = unwrapAppSecGraphql(raw);
+  const data = readAppSecData(raw, input);
   const threat = isRecord(data.threatActivity) ? data.threatActivity : {};
   const results = Array.isArray(threat.results) ? threat.results : [];
   const items = results.map((entry) => {
@@ -515,7 +524,7 @@ export function appsecThreatActivityGetExtract(raw: unknown, input?: Record<stri
 }
 
 export function appsecExploreListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = unwrapAppSecGraphql(raw);
+  const data = readAppSecData(raw, input);
   const explore = isRecord(data.explore) ? data.explore : {};
   const results = Array.isArray(explore.results) ? explore.results : [];
   const items = results.map((entry) => flattenAppSecResultRow(entry));
@@ -608,7 +617,7 @@ function extractBatchEventCountsByDate(
 }
 
 export function appsecTrendListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = unwrapAppSecGraphql(raw);
+  const data = readAppSecData(raw, input);
   const batch = isRecord(data.submitAnalyticsQueryBatch) ? data.submitAnalyticsQueryBatch : {};
   const ctx = getAppSecDispatchContext(input);
   const currentCount = typeof ctx.currentCount === "number" ? ctx.currentCount : 0;

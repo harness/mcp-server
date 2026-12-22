@@ -43,6 +43,7 @@ import {
   buildVulnerabilityGetBody,
   buildVulnerabilityListBody,
   fetchTrendCurrentCountPreflight,
+  resolveAppSecRoute,
   resolveAppSecTimeWindow,
 } from "../appsec/builders.js";
 
@@ -134,6 +135,7 @@ export const appsecToolset: ToolsetDefinition = {
         list: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildApiListBody,
           responseExtractor: appsecEntitiesListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -142,6 +144,7 @@ export const appsecToolset: ToolsetDefinition = {
         get: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildApiGetBody,
           responseExtractor: appsecEntityGetExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -165,6 +168,7 @@ export const appsecToolset: ToolsetDefinition = {
         get: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildApiSpecGetBody,
           responseExtractor: appsecApiSpecGetExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -194,6 +198,7 @@ export const appsecToolset: ToolsetDefinition = {
         list: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildApiSpansListBody,
           responseExtractor: appsecApiSpansListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -242,6 +247,7 @@ export const appsecToolset: ToolsetDefinition = {
         list: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildEntityListBody,
           responseExtractor: appsecEntitiesListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -250,6 +256,7 @@ export const appsecToolset: ToolsetDefinition = {
         get: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildEntityGetBody,
           responseExtractor: appsecEntityGetExtract,
           paramsSchema: {
@@ -375,7 +382,8 @@ export const appsecToolset: ToolsetDefinition = {
       displayName: "AppSec Threat Activity",
       description:
         "Runtime threat detections and attack activities (`threatActivity`). Automatically applies the mandatory " +
-        "4-part ±7-day timestamp window filters and excludes Internal/Tagged/Excluded statuses.",
+        "4-part ±7-day timestamp window filters and excludes Internal/Tagged/Excluded statuses. " +
+        "Start time and event count may cover only the requested window.",
       toolset: "appsec",
       scope: "account",
       product: "appsec",
@@ -405,6 +413,7 @@ export const appsecToolset: ToolsetDefinition = {
         list: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildThreatActivityListBody,
           responseExtractor: appsecThreatActivityListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -413,6 +422,7 @@ export const appsecToolset: ToolsetDefinition = {
         get: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildThreatActivityGetBody,
           responseExtractor: appsecThreatActivityGetExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -458,6 +468,7 @@ export const appsecToolset: ToolsetDefinition = {
         list: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildExploreListBody,
           responseExtractor: appsecExploreListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
@@ -554,6 +565,7 @@ export const appsecToolset: ToolsetDefinition = {
           method: "POST",
           path: GRAPHQL_PATH,
           preflight: fetchTrendCurrentCountPreflight,
+          routeResolver: resolveAppSecRoute,
           bodyBuilder: buildInventoryTrendBody,
           responseExtractor: appsecTrendListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
