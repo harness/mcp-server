@@ -175,8 +175,10 @@ export function requestClientCapabilities(ctx: ServerContext | undefined, server
  * Check whether the connected client advertises form elicitation support.
  */
 export function clientSupportsElicitation(server: Server, ctx?: ServerContext): boolean {
-  const caps = requestClientCapabilities(ctx, server) as { elicitation?: unknown } | undefined;
-  return !!caps?.elicitation;
+  const caps = requestClientCapabilities(ctx, server) as { elicitation?: { form?: unknown; url?: unknown } } | undefined;
+  const elicitation = caps?.elicitation;
+  // A bare `elicitation: {}` means form mode; a URL-only declaration does not include it.
+  return !!elicitation && (!!elicitation.form || !elicitation.url);
 }
 
 /**
