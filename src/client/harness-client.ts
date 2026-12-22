@@ -589,7 +589,7 @@ export class HarnessClient {
         const bodyString = serializeRequestBody(options.body);
         const fetchBody: BodyInit | undefined = formBody ?? bodyString;
 
-        log.debug(`${method} ${url}`);
+        log.debug(`${method} ${redactSignedUrlQueries(url)}`);
         if (formBody) {
           log.debug("Request body", { body: "[multipart/form-data FormData]" });
         } else if (bodyString !== undefined) {
@@ -766,7 +766,7 @@ export class HarnessClient {
         const bodyString = serializeRequestBody(options.body);
         const fetchBody: BodyInit | undefined = formBody ?? bodyString;
 
-        log.debug(`STREAM ${method} ${url}`);
+        log.debug(`STREAM ${method} ${redactSignedUrlQueries(url)}`);
 
         const response = await fetch(url, { method, headers, body: fetchBody, signal });
 
@@ -879,7 +879,7 @@ export class HarnessClient {
     const queryString = queryParts.join('&');
 
     const url = queryString ? `${baseUrl}${path}?${queryString}` : `${baseUrl}${path}`;
-    log.debug(`Built URL: ${url}`);
+    log.debug(`Built URL: ${redactSignedUrlQueries(url)}`);
     return url;
   }
 }
