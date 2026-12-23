@@ -5605,6 +5605,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "release_process_input.create", "release_process_input.delete", "release_process_input.update",
       "release_promotion.create",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
+      "vibe_app.create", "vibe_onboarding.approve", "vibe_onboarding.create", "vibe_onboarding.reject",
     ]);
   });
 

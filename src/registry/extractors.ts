@@ -83,7 +83,7 @@ export function vibeLifecycleEventsExtract(raw: unknown): unknown {
 }
 
 function vibeInputContext(input?: Record<string, unknown>): Record<string, unknown> {
-  return pickVibeFields(input ?? {}, ["space_id", "app_id", "onboarding_id", "deployment_id", "workflow_id"]);
+  return pickVibeFields(input ?? {}, ["space_id", "app_id", "onboarding_id", "deployment_id", "workflow_id", "source_id", "source_version_id"]);
 }
 
 function vibePage(
@@ -136,6 +136,105 @@ export function vibeAppListExtract(raw: unknown, input?: Record<string, unknown>
 
 export function vibeAppGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   return { ...projectVibeApp(raw, true), ...vibeInputContext(input) };
+}
+
+function projectVibeUpload(value: unknown): Record<string, unknown> {
+  return pickVibeFields(value, ["method", "url", "contentType", "expiresAt"]);
+}
+
+function projectVibeSourceVersion(value: unknown): Record<string, unknown> {
+  return pickVibeFields(value, ["id", "sourceId", "versionNumber", "status", "failureCode", "failureMessage", "upload"]);
+}
+
+export function vibeAppCreateExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const app = pickVibeFields(raw, ["id", "identifier", "name", "description", "status", "source"]);
+  const source = pickVibeFields(app.source, ["id", "versions"]);
+  if (!Array.isArray(source.versions) || source.versions.length === 0) {
+    throw new HarnessApiError("Unexpected Vibe create response: source.versions must contain the initial version", 502);
+  }
+  const version = projectVibeSourceVersion(source.versions[0]);
+  return {
+    ...vibeInputContext(input),
+    ...pickVibeFields(app, ["id", "identifier", "name", "description", "status"]),
+    app_id: app.id,
+    source_id: source.id,
+    version_id: version.id,
+    upload: projectVibeUpload(version.upload),
+  };
+}
+
+export function vibePrepareUploadExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const version = projectVibeSourceVersion(raw);
+  return {
+    ...vibeInputContext(input),
+    source_id: input?.source_id ?? version.sourceId,
+    version_id: version.id,
+    versionNumber: version.versionNumber,
+    status: version.status,
+    upload: projectVibeUpload(version.upload),
+  };
+}
+
+export function vibeResumeUploadExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const version = isRecord(input?._vibe_version) ? projectVibeSourceVersion(input._vibe_version) : {};
+  return {
+    ...vibeInputContext(input),
+    version_id: input?.source_version_id,
+    versionNumber: version.versionNumber,
+    status: version.status,
+    upload: projectVibeUpload(raw),
+  };
+}
+
+export function vibeCompleteUploadExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const version = projectVibeSourceVersion(raw);
+  if (version.status === "FAILED") {
+    const code = typeof version.failureCode === "string" && version.failureCode ? version.failureCode : "upload_failed";
+    const message = typeof version.failureMessage === "string" && version.failureMessage
+      ? version.failureMessage
+      : "The uploaded zip was rejected.";
+    throw new Error(`Source upload failed (${code}): ${message}`);
+  }
+  if (version.status !== "READY") {
+    throw new Error(`Source version ${String(version.id)} has status ${String(version.status)} after complete_upload; expected READY or FAILED.`);
+  }
+  return {
+    ...vibeInputContext(input),
+    source_id: input?.source_id ?? version.sourceId,
+    version_id: version.id,
+    versionNumber: version.versionNumber,
+    status: version.status,
+  };
+}
+
+export function vibeFrameworkDetectExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const summary = pickVibeFields(raw, ["status", "framework", "error"]);
+  const result: Record<string, unknown> = { ...vibeInputContext(input), status: summary.status };
+  if (summary.status === "PENDING") {
+    result.next = "Framework detection is pending; call detect_framework again.";
+    return result;
+  }
+  if (summary.status === "FAILED") {
+    if (summary.error !== undefined) result.error = summary.error;
+    result.next = "Omit framework when creating onboarding to use backend detection.";
+    return result;
+  }
+  if (summary.status !== "READY") {
+    throw new HarnessApiError(`Unexpected Vibe framework detection status: ${String(summary.status)}`, 502);
+  }
+  if (!Array.isArray(summary.framework)) {
+    throw new HarnessApiError("Unexpected Vibe framework detection response: framework must be an array", 502);
+  }
+  const detected = summary.framework
+    .map(option => pickVibeFields(option, ["id", "name", "detected"]))
+    .filter(option => option.detected === true);
+  if (detected.length === 1 && typeof detected[0]!.id === "string" && detected[0]!.id !== "") {
+    result.framework = detected[0]!.id;
+    if (detected[0]!.name !== undefined) result.framework_name = detected[0]!.name;
+  } else {
+    result.next = `Expected one detected framework, found ${detected.length}; omit framework when creating onboarding to use backend detection.`;
+  }
+  return result;
 }
 
 export function vibeAppSummaryExtract(raw: unknown, input?: Record<string, unknown>): unknown {
@@ -221,6 +320,23 @@ export function vibeOnboardingListExtract(raw: unknown, input?: Record<string, u
 
 export function vibeOnboardingGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   return { ...projectVibeRun(raw, VIBE_ONBOARDING_FIELDS), ...vibeInputContext(input) };
+}
+
+export function vibeOnboardingCreateExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const result = projectVibeRun(raw, VIBE_ONBOARDING_FIELDS);
+  if (result.status === "PENDING_UPLOAD") {
+    result.next = "not started, call create again with the same source_version_id";
+  }
+  return { ...result, ...vibeInputContext(input) };
+}
+
+export function vibeGateDecisionExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return {
+    ...projectVibeRun(raw, VIBE_ONBOARDING_FIELDS),
+    ...vibeInputContext(input),
+    gate: input?.gate,
+    next: "Poll onboarding status for the result; the approval response can be stale.",
+  };
 }
 
 export function vibeDeploymentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
