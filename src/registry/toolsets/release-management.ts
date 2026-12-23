@@ -17,6 +17,7 @@ import {
   releaseFillScopeFromConfig,
   releaseFreezeListExtract,
   releaseGetExtract,
+  releaseGroupDeleteExtract,
   releaseInputGetExtract,
   releaseListBody,
   releaseListExtract,
@@ -47,7 +48,7 @@ const RELEASE_GROUP_TYPES = ["Orchestration", "Tracking"];
 const CONFLICT_STATUSES = ["Conflict", "Resolved", "None"];
 const CONFLICT_RELEASE_TYPES = ["System", "Beta", "Hotfix", "Patch"];
 const RMG_SCOPES = ["account", "org", "project"] as const;
-const RMG_DEFAULT_FREEZE_LIMIT = 50;
+const RMG_DEFAULT_FREEZE_LIMIT = 20;
 const RMG_MAX_FREEZE_LIMIT = 500;
 
 const ACTIVITY_EXECUTION_STATUSES = [
@@ -211,7 +212,11 @@ function releaseGroupWriteBody(input: Record<string, unknown>): Record<string, u
   const body = input.body as Record<string, unknown> | undefined;
   const out = yamlWriteBody(input);
   for (const field of ["processIdentifier", "processInputIdentifier", "processGitBranch"] as const) {
-    if (body?.[field] !== undefined) out[field] = body[field];
+    const value = body?.[field];
+    if (value !== undefined && typeof value !== "string") {
+      throw new Error(`body.${field} must be a string`);
+    }
+    if (value !== undefined) out[field] = value;
   }
   return out;
 }
@@ -233,8 +238,17 @@ function releaseConflictUpdateBody(input: Record<string, unknown>): Record<strin
     throw new Error(`body.type is required and must be one of: ${CONFLICT_RELEASE_TYPES.join(", ")}`);
   }
   const out: Record<string, unknown> = { releaseId: body.releaseId, type: body.type };
+  if (body.comments !== undefined && typeof body.comments !== "string") {
+    throw new Error("body.comments must be a string");
+  }
   if (body.comments !== undefined) out.comments = body.comments;
   return out;
+}
+
+function validateAccountOnlyScope(input: Readonly<Record<string, unknown>>): void {
+  if (input.resource_scope !== undefined && input.resource_scope !== "account") {
+    throw new Error("This operation supports only resource_scope=account");
+  }
 }
 
 function validateReleaseFreezeRange(input: Readonly<Record<string, unknown>>): void {
@@ -478,6 +492,15 @@ export const releaseManagementToolset: ToolsetDefinition = {
         lastUpdatedAt,
         lastUpdatedBy,
       }),
+      codeSpec: {
+        format: "yaml",
+        sourcePaths: ["yaml"],
+        writeShape: {
+          field: "yaml",
+          carryFields: ["processIdentifier", "processInputIdentifier"],
+        },
+        dynamicExpressions: ["harness_jexl"],
+      },
       relatedResources: [
         {
           resourceType: "release_conflict",
@@ -492,7 +515,6 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/releaseGroup/summary`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
           queryParams: {
             search_term: "searchTerm",
             status: "status",
@@ -508,7 +530,6 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/releaseGroup/{releaseGroupId}`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
           pathParams: { release_group_id: "releaseGroupId" },
           responseExtractor: passthrough,
           description: "Get release group YAML, process references, Git branch, and scheduled execution setting",
@@ -517,7 +538,6 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "POST",
           path: `${RMG}/releaseGroup`,
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
-          preflight: releaseFillScopeFromConfig,
           bodyBuilder: releaseGroupWriteBody,
           bodySchema: releaseGroupCreateSchema,
           responseExtractor: passthrough,
@@ -527,7 +547,6 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "PUT",
           path: `${RMG}/releaseGroup/{releaseGroupId}`,
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
-          preflight: releaseFillScopeFromConfig,
           pathParams: { release_group_id: "releaseGroupId" },
           bodyBuilder: releaseGroupWriteBody,
           bodySchema: releaseGroupUpdateSchema,
@@ -538,9 +557,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "DELETE",
           path: `${RMG}/releaseGroup/{releaseGroupId}`,
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
-          preflight: releaseFillScopeFromConfig,
           pathParams: { release_group_id: "releaseGroupId" },
-          responseExtractor: rmgYamlEntityDeleteExtract,
+          responseExtractor: releaseGroupDeleteExtract,
           description: "Delete a release group by ID",
         },
       },
@@ -549,8 +567,13 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "PATCH",
           path: `${RMG}/releaseGroup/{releaseGroupId}`,
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
-          preflight: releaseFillScopeFromConfig,
           pathParams: { release_group_id: "releaseGroupId" },
+          confirmNote: (input) => {
+            const value = (input.body as Record<string, unknown> | undefined)?.autoExecuteOnSchedule;
+            return typeof value === "boolean"
+              ? `Sets autoExecuteOnSchedule=${value} for releases in this group.`
+              : undefined;
+          },
           bodyBuilder: releaseAutoExecuteBody,
           bodySchema: releaseAutoExecuteSchema,
           responseExtractor: passthrough,
@@ -561,6 +584,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/releaseGroup/{releaseGroupId}/components`,
           scope: "account",
+          validateInput: validateAccountOnlyScope,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_group_id: "releaseGroupId" },
           responseExtractor: passthrough,
@@ -577,7 +601,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
         "update associates a release ID and type with the execution. Both endpoints are account-scoped.",
       toolset: "release-management",
       scope: "account",
-      supportedScopes: RMG_SCOPES,
+      supportedScopes: ["account"],
       scopeOptional: true,
       headerBasedScoping: true,
       identifierFields: ["execution_id"],
@@ -638,6 +662,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/releaseGroup/{releaseGroupId}/conflicts`,
           scope: "account",
+          validateInput: validateAccountOnlyScope,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_group_id: "releaseGroupId" },
           queryParams: {
@@ -653,6 +678,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "PUT",
           path: `${RMG}/conflicts/{executionId}`,
           scope: "account",
+          validateInput: validateAccountOnlyScope,
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           pathParams: { execution_id: "executionId" },
           bodyBuilder: releaseConflictUpdateBody,
@@ -700,7 +726,6 @@ export const releaseManagementToolset: ToolsetDefinition = {
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           validateInput: validateReleaseFreezeRange,
           preflight: async (ctx) => {
-            await releaseFillScopeFromConfig(ctx);
             const { input } = ctx;
             const value = input.limit ?? input.size;
             if (value === undefined || value === "") {
@@ -726,7 +751,6 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/freeze/details/{freeze_identifier}`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
           pathParams: { freeze_identifier: "freeze_identifier" },
           responseExtractor: passthrough,
           description: "Get freeze details and extracted service, environment, project, organization, and pipeline identifiers",

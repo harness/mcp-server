@@ -72,7 +72,7 @@ export function normalizeHarnessListPayload(
           };
         }
       }
-    } else if (Array.isArray(r.items) && r.total === undefined) {
+    } else if (Array.isArray(r.items) && !("total" in r)) {
       return { ...r, total: r.items.length };
     }
   }

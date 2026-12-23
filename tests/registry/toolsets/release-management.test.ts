@@ -4,9 +4,12 @@ import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
 import type { HarnessClient } from "../../../src/client/harness-client.js";
 import { compactItems } from "../../../src/utils/compact.js";
+import type { ToolResult } from "../../../src/utils/response-formatter.js";
+import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../../helpers/request-context.js";
 import {
   releaseFreezeListExtract,
   releaseGetExtract,
+  releaseGroupDeleteExtract,
   rmgYamlEntityExtract,
   rmgYamlEntityDeleteExtract,
   springPageExtract,
@@ -54,6 +57,41 @@ function governanceSetup(response: unknown = {}) {
   const client = { account: "test-account", request } as unknown as HarnessClient;
   const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
   return { request, client, registry };
+}
+
+function publicToolServer(elicitAction: "accept" | "none" = "accept") {
+  const tools = new Map<string, {
+    inputSchema: { parse: (args: unknown) => Record<string, unknown> };
+    handler: (...args: unknown[]) => Promise<ToolResult>;
+  }>();
+  return {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn(),
+    },
+    registerTool: vi.fn((name: string, def: {
+      inputSchema: { parse: (args: unknown) => Record<string, unknown> };
+    }, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { inputSchema: def.inputSchema, handler });
+    }),
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      const confirmation = elicitAction === "accept" ? ACCEPTED_CONFIRMATION : undefined;
+      return tool.handler(tool.inputSchema.parse(args), {
+        ...toolHandlerContext(new AbortController().signal, confirmation),
+      });
+    },
+  } as any;
+}
+
+function parseToolResult(result: ToolResult): any {
+  return JSON.parse(result.content[0]!.text);
+}
+
+function confirmationMessage(result: ToolResult): string {
+  return (result as { inputRequests?: { confirm?: { params?: { message?: string } } } })
+    .inputRequests?.confirm?.params?.message ?? "";
 }
 
 const buildReleaseListBody = releaseResource.operations.list!.bodyBuilder!;
@@ -395,7 +433,11 @@ describe("release-management governance resources", () => {
   it("registers release groups, conflicts, and freezes with explicit risk and retry policies", () => {
     expect(releaseGroupResource.operations.list?.responseExtractor).toBe(springPageExtract);
     expect(releaseConflictResource.operations.list?.responseExtractor).toBe(springPageExtract);
-    expect(releaseGroupResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
+    expect(releaseGroupResource.operations.delete?.responseExtractor).toBe(releaseGroupDeleteExtract);
+    expect(releaseConflictResource.supportedScopes).toEqual(["account"]);
+    expect(releaseGroupResource.codeSpec?.writeShape).toMatchObject({
+      carryFields: ["processIdentifier", "processInputIdentifier"],
+    });
     expect(releaseGroupResource.operations.create?.operationPolicy).toEqual({
       risk: "medium_write",
       retryPolicy: "do_not_retry",
@@ -420,6 +462,17 @@ describe("release-management governance resources", () => {
       risk: "read",
       retryPolicy: "safe",
     });
+  });
+
+  it("rejects org/project scope metadata for account-only conflicts before dispatch", async () => {
+    const { request, client, registry } = governanceSetup();
+    await expect(registry.dispatch(client, "release_conflict", "list", {
+      release_group_id: "rg-1",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+    })).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("dispatches release_group list with exact filters, repeated arrays, pagination, and header scoping", async () => {
@@ -544,6 +597,16 @@ describe("release-management governance resources", () => {
     const { request, client, registry } = governanceSetup();
     await expect(registry.dispatch(client, "release_group", "create", { body: { yaml: "" } }))
       .rejects.toThrow("body.yaml is required");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-string process references before issuing release-group writes", async () => {
+    const { request, client, registry } = governanceSetup();
+    for (const field of ["processIdentifier", "processInputIdentifier", "processGitBranch"]) {
+      await expect(registry.dispatch(client, "release_group", "create", {
+        body: { yaml: "group: yaml", [field]: 42 },
+      })).rejects.toThrow(`body.${field} must be a string`);
+    }
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -678,6 +741,10 @@ describe("release-management governance resources", () => {
       ...input,
       body: { releaseId: "rel-1", type: "Orchestration" },
     })).rejects.toThrow("must be one of");
+    await expect(registry.dispatch(client, "release_conflict", "update", {
+      ...input,
+      body: { releaseId: "rel-1", type: "Hotfix", comments: 0 },
+    })).rejects.toThrow("body.comments must be a string");
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -714,7 +781,7 @@ describe("release-management governance resources", () => {
     }));
     expect(result).toEqual({
       items: [{ identifier: "freeze-1", expectedStartTs: 0, expectedEndTs: 0 }],
-      total: 1,
+      total: undefined,
       pagination: { cursor: "current-cursor", next_cursor: "next-cursor", last: false },
     });
   });
@@ -762,8 +829,17 @@ describe("release-management governance resources", () => {
   it("handles empty freeze responses and compacts governance items without dropping false or zero values", () => {
     expect(releaseFreezeListExtract({})).toEqual({
       items: [],
-      total: 0,
+      total: undefined,
       pagination: { cursor: undefined, next_cursor: undefined, last: undefined },
+    });
+    expect(releaseFreezeListExtract({
+      freezes: [{ identifier: "freeze-1" }],
+      nextRequest: { cursor: "ignore-on-terminal-page" },
+      last: true,
+    })).toEqual({
+      items: [{ identifier: "freeze-1" }],
+      total: 1,
+      pagination: { cursor: undefined, next_cursor: undefined, last: true },
     });
 
     const group = compactItems([{
@@ -796,6 +872,130 @@ describe("release-management governance resources", () => {
     }], releaseFreezeResource.compactItem)[0];
     expect(freeze).toMatchObject({ expectedStartTs: 0, expectedEndTs: 0 });
     expect(freeze).not.toHaveProperty("internalDetail");
+  });
+});
+
+describe("release-management governance public tools", () => {
+  it("applies public list defaults and compaction without ambient scope or invented cursor totals", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({
+        content: [{ id: "rg-1", autoExecuteOnSchedule: false, components: [{ services: ["large-list"] }] }],
+        totalElements: 1,
+      })
+      .mockResolvedValueOnce({
+        freezes: [{ identifier: "freeze-1", expectedStartTs: 0, expectedEndTs: 0 }],
+        nextRequest: { cursor: "next-cursor" },
+        last: false,
+      });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+    const server = publicToolServer();
+    const { registerListTool } = await import("../../../src/tools/harness-list.js");
+    registerListTool(server, registry, client);
+
+    const groups = parseToolResult(await server.call("harness_list", { resource_type: "release_group" }));
+    expect(groups.total).toBe(1);
+    expect(groups.items[0]).toMatchObject({ id: "rg-1", autoExecuteOnSchedule: false });
+    expect(groups.items[0]).not.toHaveProperty("components");
+    expect(request.mock.calls[0]?.[0]).toMatchObject({
+      path: "/gateway/rmg/api/releaseGroup/summary",
+      params: { page: 0, size: 20 },
+    });
+    expect(request.mock.calls[0]?.[0].params).not.toHaveProperty("orgIdentifier");
+    expect(request.mock.calls[0]?.[0].params).not.toHaveProperty("projectIdentifier");
+
+    const freezes = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_freeze",
+      filters: { start_time: 0, end_time: 0 },
+    }));
+    expect(freezes).not.toHaveProperty("total");
+    expect(freezes.pagination).toMatchObject({ next_cursor: "next-cursor", last: false });
+    expect(request.mock.calls[1]?.[0]).toMatchObject({
+      path: "/gateway/rmg/api/freeze/list",
+      params: { startTime: 0, endTime: 0, limit: 20 },
+    });
+    expect(request.mock.calls[1]?.[0].params).not.toHaveProperty("orgIdentifier");
+    expect(request.mock.calls[1]?.[0].params).not.toHaveProperty("projectIdentifier");
+  });
+
+  it("shows the requested auto-execution value in each public approval prompt", async () => {
+    const request = vi.fn();
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = publicToolServer("none");
+    const { registerExecuteTool } = await import("../../../src/tools/harness-execute.js");
+    registerExecuteTool(server, registry, client, config);
+
+    for (const value of [false, true]) {
+      const prompt = await server.call("harness_execute", {
+        resource_type: "release_group",
+        action: "set_auto_execute_on_schedule",
+        resource_id: "rg-1",
+        body: { autoExecuteOnSchedule: value },
+      });
+      expect(confirmationMessage(prompt)).toContain(`autoExecuteOnSchedule=${value}`);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("preserves process references during public YAML patches and keeps org-only writes at org scope", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({
+        yaml: "releaseGroup:\n  identifier: weekly\n  name: Weekly\n",
+        processIdentifier: "deploy",
+        processInputIdentifier: "prod-input",
+        processGitBranch: "release/1",
+      })
+      .mockResolvedValueOnce({ id: "rg-1" });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = publicToolServer();
+    const { registerUpdateTool } = await import("../../../src/tools/harness-update.js");
+    registerUpdateTool(server, registry, client, config);
+
+    const result = await server.call("harness_update", {
+      resource_type: "release_group",
+      resource_id: "rg-1",
+      org_id: "org1",
+      confirm: true,
+      patches: [{ op: "set", target: "root", field: "name", value: "Renamed" }],
+    });
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const call of request.mock.calls) {
+      expect(call[0].params).toEqual({ orgIdentifier: "org1" });
+    }
+    const update = request.mock.calls[1]?.[0];
+    expect(update.method).toBe("PUT");
+    expect(update.path).toBe("/gateway/rmg/api/releaseGroup/rg-1");
+    expect(update.body.yaml).toContain("name: Renamed");
+    expect(update.body).toMatchObject({
+      processIdentifier: "deploy",
+      processInputIdentifier: "prod-input",
+    });
+    expect(update.body).not.toHaveProperty("processGitBranch");
+  });
+
+  it("returns a public tool error instead of deleted=true when release-group deletion returns false", async () => {
+    const request = vi.fn().mockResolvedValue({ data: false });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = publicToolServer();
+    const { registerDeleteTool } = await import("../../../src/tools/harness-delete.js");
+    registerDeleteTool(server, registry, client, config);
+
+    const result = await server.call("harness_delete", {
+      resource_type: "release_group",
+      resource_id: "rg-1",
+      confirm: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(parseToolResult(result).error).toContain("data=false");
+    expect(result.content[0]?.text).not.toContain('"deleted":true');
+    expect(request.mock.calls[0]?.[0].path).toBe("/gateway/rmg/api/releaseGroup/rg-1");
   });
 });
 

@@ -2533,13 +2533,15 @@ export function releaseFreezeListExtract(raw: unknown, input?: Record<string, un
   const r = rmgAsRecord(raw);
   const nextRequest = rmgAsRecord(r.nextRequest);
   const items = Array.isArray(r.freezes) ? r.freezes : [];
+  const hasCursor = typeof input?.cursor === "string" && input.cursor.length > 0;
+  const last = typeof r.last === "boolean" ? r.last : undefined;
   return {
     items,
-    total: items.length,
+    total: last === true && !hasCursor ? items.length : undefined,
     pagination: {
       cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-      next_cursor: typeof nextRequest.cursor === "string" ? nextRequest.cursor : undefined,
-      last: typeof r.last === "boolean" ? r.last : undefined,
+      next_cursor: last === true || typeof nextRequest.cursor !== "string" ? undefined : nextRequest.cursor,
+      last,
     },
   };
 }
@@ -2708,6 +2710,14 @@ export function rmgYamlEntityDeleteExtract(raw: unknown): unknown {
   if (typeof raw.identifier === "string") out.identifier = raw.identifier;
   if (raw.status !== undefined) out.status = raw.status;
   return out;
+}
+
+/** Release group deletion reports an explicit boolean result. */
+export function releaseGroupDeleteExtract(raw: unknown): unknown {
+  if (isRecord(raw) && raw.data === false) {
+    throw new Error("Release group delete returned data=false");
+  }
+  return rmgYamlEntityDeleteExtract(raw);
 }
 
 export function yamlWriteBody(input: Record<string, unknown>): Record<string, unknown> {
