@@ -2417,6 +2417,7 @@ export async function releaseListPreflight(ctx: PreflightContext): Promise<void>
   if (releaseGroupIds) input.release_group_ids = releaseGroupIds;
 
   const timeRange = typeof input.time_range === "string" ? input.time_range.trim() : "";
+  if (timeRange) input.time_range = timeRange;
   if (timeRange && timeRange !== "CUSTOM") {
     delete input.start_ts;
     delete input.end_ts;

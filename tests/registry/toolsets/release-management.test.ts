@@ -241,8 +241,9 @@ describe("release-management execution resources", () => {
   });
 
   it("release list preflight requires both CUSTOM timestamps and preserves zero", async () => {
-    const input: Record<string, unknown> = { time_range: "CUSTOM", start_ts: 0, end_ts: 2 };
+    const input: Record<string, unknown> = { time_range: " CUSTOM ", start_ts: 0, end_ts: 2 };
     await releaseListPreflight({ client: {} as never, input, registry: {} as never });
+    expect(input.time_range).toBe("CUSTOM");
     expect(input.start_ts).toBe(0);
     expect(input.end_ts).toBe(2);
 
@@ -681,7 +682,7 @@ describe("release-management harness_list public contracts", () => {
         page: 0,
         size: 25,
         filters: {
-          time_range: "custom",
+          time_range: " custom ",
           start_ts: 0,
           end_ts: 2_000,
           status: "running, InputWaiting",
