@@ -8,6 +8,7 @@ import type { AuditManager } from "../audit/manager.js";
 import type { AuditContext, AuditEvent, AuditOutcome } from "../audit/types.js";
 import { createLogger } from "../utils/logger.js";
 import { buildDeepLink, appendStoreType, appendAgentTypeQuery, LIST_ARRAY_KEYS } from "../utils/deep-links.js";
+import { resolveOperationRisk } from "./types.js";
 import { applyHeaderPagination } from "./pagination.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { canonicalizeListFilterEnums } from "./enum-utils.js";
@@ -60,6 +61,7 @@ import { aicrToolset } from "./toolsets/aicr.js";
 import { semanticLayerToolset } from "./toolsets/semantic-layer.js";
 import { ansibleToolset } from "./toolsets/ansible.js";
 import { incidentsToolset } from "./toolsets/incidents.js";
+import { investigationsToolset } from "./toolsets/investigations.js";
 import { alertsToolset } from "./toolsets/alerts.js";
 import { deploysToolset } from "./toolsets/deploys.js";
 import { timelinesToolset } from "./toolsets/timelines.js";
@@ -67,6 +69,7 @@ import { runbooksToolset } from "./toolsets/runbooks.js";
 import { releaseManagementToolset } from "./toolsets/release-management.js";
 import { vibeToolset } from "./toolsets/vibe.js";
 import { appsecToolset } from "./toolsets/appsec.js";
+import { tiToolset } from "./toolsets/ti.js";
 
 const log = createLogger("registry");
 
@@ -114,7 +117,7 @@ export const TOOLSET_ALIASES: Readonly<Record<string, string>> = {
 export const TOOLSET_GROUP_ALIASES: Readonly<Record<string, readonly string[]>> = {
   artifacts: ["registries", "registries-v3", "registries-firewall", "registries-lifecycle"],
   evals: ["ai-evals", "observability-evaluations"],
-  sre: ["incidents", "alerts", "deploys", "runbooks", "timelines"],
+  sre: ["incidents", "investigations", "alerts", "deploys", "runbooks", "timelines"],
   "worker-agents": ["autonomous_work", "agents"],
   kg: ["knowledge-graph", "semantic-layer"],
   access: ["access_control", "audit"],
@@ -230,6 +233,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   aicrToolset,
   ansibleToolset,
   incidentsToolset,
+  investigationsToolset,
   alertsToolset,
   deploysToolset,
   timelinesToolset,
@@ -237,6 +241,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   releaseManagementToolset,
   vibeToolset,
   appsecToolset,
+  tiToolset,
 ];
 
 /** All available toolset names — used by docs generation to discover opt-in toolsets. */
@@ -310,8 +315,12 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_experiment_settings: "flag_experiment_settings",
   fme_experiment_alerting: "flag_experiment_alerting",
   fme_experiment_result: "flag_experiment_result",
+  fme_change_request: "flag_change_request",
   fme_event_type: "event_type",
+  fme_impression: "flag_impression",
+  fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
+  fme_sdk_api_key: "sdk_api_key",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
   iacm_variable_set: "variable_set",
@@ -407,24 +416,60 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   chaos_image_registry: "resilience_image_registry",
 };
 
+/** Invert legacy → preferred names without silently dropping a duplicate preferred name. */
+export function invertResourceTypeAliases(
+  preferredNames: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const inverted: Record<string, string> = {};
+  for (const [legacy, preferred] of Object.entries(preferredNames)) {
+    const existing = inverted[preferred];
+    if (existing && existing !== legacy) {
+      throw new Error(`Resource alias "${preferred}" maps to both "${existing}" and "${legacy}".`);
+    }
+    inverted[preferred] = legacy;
+  }
+  return inverted;
+}
+
+/** Compose alias maps without allowing a later spread to redirect an existing alias silently. */
+export function mergeResourceTypeAliases(
+  sources: readonly (readonly [string, Readonly<Record<string, string>>])[],
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const [sourceName, aliases] of sources) {
+    for (const [alias, target] of Object.entries(aliases)) {
+      const existing = merged[alias];
+      if (existing && existing !== target) {
+        throw new Error(
+          `Resource alias "${alias}" from ${sourceName} targets "${target}", but it already targets "${existing}".`,
+        );
+      }
+      merged[alias] = target;
+    }
+  }
+  return merged;
+}
+
 /** Reverse map: clean `harness-nav-config.yaml` domain name → registered resourceType. */
-export const NAV_DOMAIN_RESOURCE_ALIASES: Readonly<Record<string, string>> = Object.fromEntries(
-  Object.entries(PREFERRED_RESOURCE_TYPE_NAMES).map(([legacy, preferred]) => [preferred, legacy]),
+export const NAV_DOMAIN_RESOURCE_ALIASES: Readonly<Record<string, string>> = invertResourceTypeAliases(
+  PREFERRED_RESOURCE_TYPE_NAMES,
 );
 
 /** Common abbreviations, nav-aligned domain names, and deprecated aliases. */
-const RESOURCE_TYPE_ALIASES: Record<string, string> = {
-  repo: "repository",
-  git_repo: "repository",
-  pr: "pull_request",
-  exec: "execution",
-  pipeline_execution: "execution",
-  env: "environment",
-  svc: "service",
-  inputset: "input_set",
-  ...DEPRECATED_RESOURCE_TYPE_ALIASES,
-  ...NAV_DOMAIN_RESOURCE_ALIASES,
-};
+const RESOURCE_TYPE_ALIASES: Record<string, string> = mergeResourceTypeAliases([
+  ["common aliases", {
+    repo: "repository",
+    git_repo: "repository",
+    pr: "pull_request",
+    exec: "execution",
+    pipeline_execution: "execution",
+    env: "environment",
+    svc: "service",
+    inputset: "input_set",
+  }],
+  ["deprecated aliases", DEPRECATED_RESOURCE_TYPE_ALIASES],
+  ["preferred domain aliases", NAV_DOMAIN_RESOURCE_ALIASES],
+]);
 
 const warnedDeprecatedAliases = new Set<string>();
 
@@ -437,6 +482,53 @@ export const LEGACY_EXECUTE_REDIRECTS: Readonly<Record<string, { resourceType: s
   work_item_approve: { resourceType: "work_item", action: "approve" },
   budget_grant: { resourceType: "budget", action: "grant" },
 };
+
+function validateResourceAliases(
+  enabledResources: ReadonlyMap<string, ResourceDefinition>,
+  allToolsets: readonly ToolsetDefinition[],
+): void {
+  const allResources = new Map<string, ResourceDefinition>();
+  for (const toolset of allToolsets) {
+    for (const resource of toolset.resources) {
+      if (!allResources.has(resource.resourceType)) allResources.set(resource.resourceType, resource);
+    }
+  }
+
+  for (const [alias, target] of Object.entries(RESOURCE_TYPE_ALIASES)) {
+    if (!allResources.has(target)) {
+      throw new Error(`Resource alias "${alias}" targets unknown resource_type "${target}".`);
+    }
+    const canonical = enabledResources.get(alias);
+    if (canonical) {
+      throw new Error(
+        `Resource alias "${alias}" conflicts with an enabled canonical resource from toolset "${canonical.toolset}"; the alias targets "${target}".`,
+      );
+    }
+  }
+
+  for (const [legacy, redirect] of Object.entries(LEGACY_EXECUTE_REDIRECTS)) {
+    const target = allResources.get(redirect.resourceType);
+    if (!target) {
+      throw new Error(`Legacy execute alias "${legacy}" targets unknown resource_type "${redirect.resourceType}".`);
+    }
+    if (!target.executeActions?.[redirect.action]) {
+      throw new Error(
+        `Legacy execute alias "${legacy}" targets missing action "${redirect.resourceType}.${redirect.action}".`,
+      );
+    }
+    const canonical = enabledResources.get(legacy);
+    if (canonical) {
+      throw new Error(
+        `Legacy execute alias "${legacy}" conflicts with an enabled canonical resource from toolset "${canonical.toolset}".`,
+      );
+    }
+  }
+}
+
+/** A required filter that is undefined, null, or an empty/whitespace string is missing. */
+function isBlankFilterValue(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+}
 
 export class Registry {
   private resourceMap: Map<string, ResourceDefinition> = new Map();
@@ -455,9 +547,16 @@ export class Registry {
 
     for (const toolset of this.toolsets) {
       for (const resource of toolset.resources) {
+        const existing = this.resourceMap.get(resource.resourceType);
+        if (existing) {
+          throw new Error(
+            `Duplicate resource_type "${resource.resourceType}" registered by toolsets "${existing.toolset}" and "${toolset.name}". Resource types must be unique across enabled toolsets.`,
+          );
+        }
         this.resourceMap.set(resource.resourceType, resource);
       }
     }
+    validateResourceAliases(this.resourceMap, allToolsets);
 
     log.info(`Registry loaded: ${this.resourceMap.size} resource types from ${this.toolsets.length} toolsets`, {
       defaultPipelineVersion: this.config.HARNESS_PIPELINE_VERSION ?? "0",
@@ -561,6 +660,7 @@ export class Registry {
 
   get orgId(): string | undefined { return this.config.HARNESS_ORG; }
   get projectId(): string | undefined { return this.config.HARNESS_PROJECT; }
+  get baseUrl(): string { return this.config.HARNESS_BASE_URL; }
   /** True when tool schemas should not inline the resource_type enum. */
   get compactSchemas(): boolean { return this.config.HARNESS_SCHEMA_MODE !== "full"; }
   get mcpAppsEnabled(): boolean { return this.config.HARNESS_MCP_APPS === "auto"; }
@@ -717,7 +817,7 @@ export class Registry {
       );
       if (def.listFilterFields) {
         const missing = def.listFilterFields
-          .filter(f => f.required && input[f.name] === undefined)
+          .filter(f => f.required && isBlankFilterValue(input[f.name]))
           .map(f => f.name);
         if (missing.length > 0) {
           throw new Error(
@@ -761,7 +861,7 @@ export class Registry {
       throw new Error(`Resource "${resourceType}" has no execute action "${action}". Available: ${available}`);
     }
 
-    if (this.config.HARNESS_READ_ONLY && actionSpec.operationPolicy.risk !== "read") {
+    if (this.config.HARNESS_READ_ONLY && resolveOperationRisk(actionSpec.operationPolicy, input) !== "read") {
       throw new Error(`Read-only mode is enabled (HARNESS_READ_ONLY=true). Execute action "${action}" is not allowed.`);
     }
 
@@ -864,7 +964,10 @@ export class Registry {
     let safeSpec = spec;
     if (spec.pathBuilder) {
       try {
-        spec.pathBuilder(input, { HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG, HARNESS_PROJECT: this.config.HARNESS_PROJECT });
+        spec.pathBuilder(input, {
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
+          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+        });
       } catch {
         safeSpec = { ...spec, pathBuilder: undefined };
       }
@@ -894,7 +997,10 @@ export class Registry {
 
     // Resolve path using pathBuilder if present, otherwise use static path
     const resolvedPath = spec.pathBuilder
-      ? spec.pathBuilder(input, { HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG, HARNESS_PROJECT: this.config.HARNESS_PROJECT })
+      ? spec.pathBuilder(input, {
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
+          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+        })
       : spec.path;
 
     const event: AuditEvent = {
@@ -920,7 +1026,7 @@ export class Registry {
           ? undefined
           : (input.project_id as string | undefined) ?? (def.scopeOptional && !spec.scope ? undefined : this.config.HARNESS_PROJECT),
       account_id: this.getAccountId(),
-      risk: spec.operationPolicy?.risk ?? "read",
+      risk: resolveOperationRisk(spec.operationPolicy, input),
       confirmation: auditCtx?.confirmation,
       outcome,
       duration_ms: durationMs,
@@ -940,6 +1046,7 @@ export class Registry {
     input: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    spec.validateInput?.(input);
     const resolvedAccountId = this.getAccountId();
     const resolvedConfig: Config = { ...this.config, HARNESS_ACCOUNT_ID: resolvedAccountId };
     const effectiveDefScope = spec.scope ?? def.scope;
@@ -1180,6 +1287,7 @@ export class Registry {
       ...(baseUrl ? { baseUrl } : {}),
       ...(Object.keys(productHeaders).length > 0 ? { headers: productHeaders } : {}),
       ...(spec.responseType ? { responseType: spec.responseType } : {}),
+      ...(spec.maxResponseBytes != null ? { maxResponseBytes: spec.maxResponseBytes } : {}),
       ...(spec.sseLimits ? { sseLimits: spec.sseLimits } : {}),
       ...(product !== "harness" ? { product } : {}),
       ...(spec.headerBasedScoping || def.headerBasedScoping ? { headerBasedScoping: true } : {}),
@@ -1265,7 +1373,7 @@ export class Registry {
     }
 
     // Attach deep link if available
-    if (def.deepLinkTemplate && typeof result === "object" && result !== null) {
+    if (def.deepLinkTemplate && !spec.skipDeepLink && typeof result === "object" && result !== null) {
       const resultRecord = result as Record<string, unknown>;
       const baseLinkParams: Record<string, string> = {
         orgIdentifier: (params.orgIdentifier as string) ?? (params.organizationIdentifier as string) ?? "",

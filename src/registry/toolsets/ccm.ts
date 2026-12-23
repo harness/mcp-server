@@ -7,6 +7,7 @@ import {
   COST_CATEGORY_RULES_ITEM_TYPE,
   normalizeCostCategoryBody,
 } from "./ccm-cost-category.js";
+import { ccmAutostoppingResources } from "./ccm-autostopping.js";
 import { ccmGovernanceResources } from "./ccm-governance.js";
 import {
   ngExtract,
@@ -882,6 +883,17 @@ export const ccmToolset: ToolsetDefinition = {
       toolset: "ccm",
       scope: "account",
       identifierFields: ["perspective_id"],
+      codeSpec: {
+        format: "json",
+        writeShape: "root_object",
+        collections: [
+          {
+            segment: "data_source",
+            path: "dataSources",
+            keyFields: ["dataSourceType", "name", "id"],
+          },
+        ],
+      },
       reviewCard: {
         version: 1,
         label: "View",
@@ -2860,5 +2872,10 @@ Requires CCM_UNIT_COST_METRICS feature flag.`,
     // Cloud asset governance (Cloud Custodian) — cost_governance_* (see ccm-governance.ts)
     // ------------------------------------------------------------------
     ...ccmGovernanceResources,
+
+    // ------------------------------------------------------------------
+    // AutoStopping — autostopping_* (see ccm-autostopping.ts)
+    // ------------------------------------------------------------------
+    ...ccmAutostoppingResources,
   ],
 };

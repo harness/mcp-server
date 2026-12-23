@@ -96,6 +96,16 @@ describe("clientSupportsElicitation", () => {
     const server = { getClientCapabilities: () => ({ elicitation: { form: {} } }) } as any;
     expect(clientSupportsElicitation(server)).toBe(true);
   });
+
+  it("returns false for a URL-only declaration", () => {
+    const server = { getClientCapabilities: () => ({ elicitation: { url: {} } }) } as any;
+    expect(clientSupportsElicitation(server)).toBe(false);
+  });
+
+  it("returns true when both form and url are declared", () => {
+    const server = { getClientCapabilities: () => ({ elicitation: { form: {}, url: {} } }) } as any;
+    expect(clientSupportsElicitation(server)).toBe(true);
+  });
 });
 
 describe("confirmViaElicitation", () => {

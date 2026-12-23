@@ -127,6 +127,38 @@ describe("chaos_loadtest_run list", () => {
     expect(slim.resolvedVariables).toBeUndefined();
     expect(slim.logStreamId).toBeUndefined();
   });
+
+  it("canonicalizes status filter 'preparinginfra' -> 'PreparingInfra' and retains managedInfra/infraPreparation/errorCode in compactItem", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ items: [], pagination: { totalItems: 0 } });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatch(client, "chaos_loadtest_run", "list", {
+      org_id: "o", project_id: "p", loadtest_id: "lt-1", status: "preparinginfra",
+    });
+    expect(mockRequest.mock.calls[0][0].params.status).toBe("PreparingInfra");
+
+    const compactFn = registry.getResource("chaos_loadtest_run").compactItem;
+    const [slim] = compactItems(
+      [
+        {
+          run_id: "run-m",
+          identity: "run-m",
+          status: "PreparingInfra",
+          managedInfra: true,
+          infraPreparation: { state: "PROVISIONING", stage: "DELEGATE_PENDING" },
+          errorCode: "E2019: MANAGED_INFRA_LIMIT_REACHED",
+          errorMessage: "limit exceeded",
+          resolvedVariables: { SECRET: "x" },
+        },
+      ],
+      compactFn,
+    );
+    expect(slim.managedInfra).toBe(true);
+    expect(slim.infraPreparation).toEqual({ state: "PROVISIONING", stage: "DELEGATE_PENDING" });
+    expect(slim.errorCode).toBe("E2019: MANAGED_INFRA_LIMIT_REACHED");
+    expect(slim.errorMessage).toBe("limit exceeded");
+    expect(slim.resolvedVariables).toBeUndefined();
+  });
 });
 
 describe("chaos_loadtest_run get", () => {

@@ -7,14 +7,43 @@ import { projectRelatedActivity } from "../toolsets/related-activities.js";
 
 const ALERT_LIST_DESCRIPTION_MAX = 400;
 const INCIDENT_LIST_SUMMARY_MAX = 400;
+const LATEST_KEY_EVENT_DETAILS_MAX = 200;
 
 function projectKeyEvent(e: unknown): unknown {
   if (!isRecord(e)) return e;
   const out: Record<string, unknown> = {};
+  if (typeof e.id === "string") out.id = e.id;
   if (typeof e.timestamp === "number") out.timestamp = e.timestamp;
-  if (typeof e.status === "string") out.status = e.status;
   if (typeof e.details === "string") out.details = e.details;
+  if (typeof e.aiGenerated === "boolean") out.aiGenerated = e.aiGenerated;
   return out;
+}
+
+function projectActionItem(item: unknown): unknown {
+  if (!isRecord(item)) return item;
+  const out: Record<string, unknown> = {};
+  if (typeof item.id === "string") out.id = item.id;
+  if (typeof item.value === "string") out.value = item.value;
+  if (typeof item.details === "string") out.details = item.details;
+  if (typeof item.complete === "boolean") out.complete = item.complete;
+  if (isRecord(item.assignee)) {
+    const assignee: Record<string, unknown> = {};
+    for (const key of ["userId", "displayName", "email"]) {
+      if (typeof item.assignee[key] === "string") assignee[key] = item.assignee[key];
+    }
+    out.assignee = assignee;
+  }
+  if (typeof item.dueDate === "number") out.dueDate = item.dueDate;
+  if (typeof item.aiGenerated === "boolean") out.aiGenerated = item.aiGenerated;
+  return out;
+}
+
+export function keyEventExtract(raw: unknown): unknown {
+  return projectKeyEvent(raw);
+}
+
+export function actionItemExtract(raw: unknown): unknown {
+  return projectActionItem(raw);
 }
 
 export function projectAlert(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
@@ -146,6 +175,7 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   if (raw.reporter !== undefined) slim.reporter = raw.reporter;
   if (raw.commander !== undefined) slim.commander = raw.commander;
   if (typeof raw.videoConferenceLink === "string") slim.videoConferenceLink = raw.videoConferenceLink;
+  if (typeof raw.cosmosSessionId === "string") slim.cosmosSessionId = raw.cosmosSessionId;
   if (Array.isArray(raw.commsLinks)) slim.commsLinks = raw.commsLinks;
   for (const key of [
     "reportedAtTimestamp",
@@ -160,6 +190,22 @@ export function projectIncident(raw: Record<string, unknown>, verbose: boolean):
   }
   if (Array.isArray(raw.keyEvents)) {
     slim.keyEvents = verbose ? raw.keyEvents.map(projectKeyEvent) : raw.keyEvents.length;
+    // The list keeps only a count of key events; the latest one says where the incident stands.
+    if (!verbose && raw.keyEvents.length > 0) {
+      const latest = projectKeyEvent(
+        raw.keyEvents.reduce((latest, e) =>
+          isRecord(e) && isRecord(latest) && Number(e.timestamp) > Number(latest.timestamp) ? e : latest,
+        ),
+      );
+      if (isRecord(latest) && typeof latest.details === "string" && latest.details.length > LATEST_KEY_EVENT_DETAILS_MAX) {
+        latest.details =
+          `${latest.details.slice(0, LATEST_KEY_EVENT_DETAILS_MAX)}… [truncated — use harness_get for the full key event]`;
+      }
+      slim.latestKeyEvent = latest;
+    }
+  }
+  if (Array.isArray(raw.actionItems)) {
+    slim.actionItems = verbose ? raw.actionItems.map(projectActionItem) : raw.actionItems.length;
   }
   if (Array.isArray(raw.rootCauseTheories)) {
     slim.rootCauseTheories = verbose
@@ -194,6 +240,72 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
     const issues = raw[key];
     if (Array.isArray(issues) && issues.length > 0) out[key] = issues.map(projectRelatedActivityIssue);
   }
+  return out;
+}
+
+// ── Investigations ──────────────────────────────────────────────────────────
+
+const INVESTIGATION_LIST_TEXT_MAX = 400;
+
+function projectSlackThread(t: unknown): unknown {
+  if (!isRecord(t)) return t;
+  const out: Record<string, unknown> = {};
+  for (const key of ["teamId", "channelId", "threadTs", "permalink"]) {
+    if (typeof t[key] === "string") out[key] = t[key];
+  }
+  return out;
+}
+
+/**
+ * An investigation (AdhocInvestigationResponse). The list view drops the question, which
+ * `title` already abbreviates, truncates the summary, and keeps findings, the Slack thread,
+ * hypotheses and next actions to the detail view.
+ */
+export function projectInvestigation(raw: Record<string, unknown>, verbose: boolean): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of ["publicId", "projectId", "url", "title", "status", "cosmosSessionId"]) {
+    if (typeof raw[key] === "string") slim[key] = raw[key];
+  }
+  if (verbose && typeof raw.question === "string") slim.question = raw.question;
+  if (typeof raw.summary === "string") {
+    slim.summary = verbose || raw.summary.length <= INVESTIGATION_LIST_TEXT_MAX
+      ? raw.summary
+      : `${raw.summary.slice(0, INVESTIGATION_LIST_TEXT_MAX)}… [truncated — use harness_get for the full summary]`;
+  }
+  if (verbose) {
+    if (typeof raw.findings === "string") slim.findings = raw.findings;
+    if (isRecord(raw.slackThread)) slim.slackThread = projectSlackThread(raw.slackThread);
+    if (Array.isArray(raw.hypotheses)) slim.hypotheses = raw.hypotheses.map(projectRootCauseTheory);
+    if (typeof raw.hypothesesSha === "string") slim.hypothesesSha = raw.hypothesesSha;
+    if (Array.isArray(raw.nextActions)) slim.nextActions = raw.nextActions.map(projectActionItem);
+  }
+  for (const key of ["hypothesisCount", "nextActionCount", "createdAt"]) {
+    if (typeof raw[key] === "number") slim[key] = raw[key];
+  }
+  // Start returns whether it created the record or found the Slack thread's existing one.
+  if (typeof raw.created === "boolean") slim.created = raw.created;
+  return slim;
+}
+
+export function investigationGetExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  return projectInvestigation(raw, true);
+}
+
+export function slackThreadReplyExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  if (typeof raw.ts === "string") out.ts = raw.ts;
+  if (typeof raw.permalink === "string") out.permalink = raw.permalink;
+  if (typeof raw.truncated === "boolean") out.truncated = raw.truncated;
+  return out;
+}
+
+export function sessionSubscriptionExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  if (typeof raw.webhookId === "string") out.webhookId = raw.webhookId;
+  if (isRecord(raw.filter)) out.filter = raw.filter;
   return out;
 }
 

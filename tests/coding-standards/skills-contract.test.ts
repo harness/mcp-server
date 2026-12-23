@@ -64,7 +64,7 @@ describe("Coding standards — MCP Skills contract (6-layer linter)", () => {
   it("materializes at least one foundational domain-router skill within budget", () => {
     const skillRoots = Object.keys(materialized).filter((k) => k.endsWith("/SKILL.md"));
     expect(skillRoots.length).toBeGreaterThanOrEqual(1);
-    expect(skillRoots.length).toBeLessThanOrEqual(SKILL_BUDGETS.MAX_SKILLS);
+    expect(skillRoots.length).toBeLessThanOrEqual(SKILL_BUDGETS.MAX_BUNDLED_SKILLS);
   });
 
   it("passes all 6 deterministic skill linter layers with zero findings", async () => {

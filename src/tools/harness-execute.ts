@@ -3,6 +3,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { LEGACY_EXECUTE_REDIRECTS, type Registry } from "../registry/index.js";
 import type { HarnessClient } from "../client/harness-client.js";
+import { resolveOperationRisk } from "../registry/types.js";
 import type { Config } from "../config.js";
 import { jsonResult, errorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.js";
@@ -14,6 +15,7 @@ import { asRecord, asString, coerceRecord } from "../utils/type-guards.js";
 import { isFlatKeyValueInputs, isResolvableInputs, flattenInputs, resolveRuntimeInputs, resolveRuntimeInputsWithBaseYaml, type ResolutionResult } from "../utils/runtime-input-resolver.js";
 import { applyInputExpansions } from "../utils/input-expander.js";
 import { materializeInputSetsToRuntimeYaml, mergeRuntimePipelineFragments } from "../utils/materialize-input-sets.js";
+import { readStageSelection } from "../utils/pipeline-stage-selection.js";
 import { normalizeV1PipelineRunInputs } from "../utils/pipeline-v1-runtime-inputs.js";
 import { orgIdField, projectIdField, resourceScopeField, resourceTypeSchema } from "./input-schemas.js";
 import { fieldCopy } from "./field-copy.js";
@@ -103,15 +105,33 @@ function applyExecuteActionTargetRemap(
 
   if (actionTargetField) {
     input[actionTargetField] = resourceId;
-  } else {
-    const existing = input[primaryField];
-    const primaryAlreadySet = existing !== undefined && existing !== "" && existing !== resourceId;
-    if (primaryAlreadySet && def.identifierFields.length > 1) {
-      const childField = def.identifierFields[def.identifierFields.length - 1]!;
-      input[childField] = resourceId;
-    } else {
-      input[primaryField] = resourceId;
+    return input;
+  }
+
+  // discovered_service's id is the agent, but list_dependencies, get_fault_params
+  // and list_buckets also take one child path id. resource_id fills that child
+  // instead of replacing an explicit agent. Other resources keep the remap below.
+  if (primaryField === "agent_identity") {
+    const childFields = Object.keys(actionSpec?.pathParams ?? {}).filter((field) => field !== primaryField);
+    if (childFields.length === 1) {
+      const childField = childFields[0]!;
+      const empty = (value: unknown) => value === undefined || value === "";
+      if (empty(input[childField])) {
+        input[childField] = resourceId;
+      } else if (empty(input[primaryField])) {
+        input[primaryField] = resourceId;
+      }
+      return input;
     }
+  }
+
+  const existing = input[primaryField];
+  const primaryAlreadySet = existing !== undefined && existing !== "" && existing !== resourceId;
+  if (primaryAlreadySet && def.identifierFields.length > 1) {
+    const childField = def.identifierFields[def.identifierFields.length - 1]!;
+    input[childField] = resourceId;
+  } else {
+    input[primaryField] = resourceId;
   }
   return input;
 }
@@ -227,17 +247,21 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
 
         // Validate resource_type and action before asking user to confirm
         const def = registry.getResource(resourceType);
-        if (!def.executeActions?.[args.action]) {
+        const actionSpec = def.executeActions?.[args.action];
+        if (!actionSpec) {
           const available = def.executeActions ? Object.keys(def.executeActions).join(", ") : "none";
           return errorResult(`Resource "${resourceType}" has no execute action "${args.action}". Available: ${available}`);
         }
 
-        const actionSpec = def.executeActions?.[args.action];
+        const isPipelineRun = resourceType === "pipeline" && args.action === "run";
+        if (input.stage_identifiers !== undefined && !isPipelineRun) {
+          return errorResult("params.stage_identifiers is supported only for resource_type='pipeline' with action='run'.");
+        }
+
         if (resourceType === "pipeline_v1" && args.action === "run") {
           const normalizationError = normalizeV1PipelineRunInputs(input);
           if (normalizationError) return errorResult(normalizationError);
         }
-        const risk = actionSpec?.operationPolicy.risk ?? "low_write";
 
         // Resolve the execute action's path identifier BEFORE any
         // pre-dispatch audit emission. Without this, blocked rows for
@@ -261,6 +285,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
         // mode. For everything else we don't ask the user to approve a
         // write that can never run, AND we capture the rejection as a
         // pre-dispatch "blocked" audit row.
+        const risk = resolveOperationRisk(actionSpec.operationPolicy, input);
         if (config.HARNESS_READ_ONLY && risk !== "read") {
           const reason = `Read-only mode is enabled (HARNESS_READ_ONLY=true). Execute action "${args.action}" is not allowed.`;
           registry.auditBlockedAttempt(
@@ -273,6 +298,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           return errorResult(reason);
         }
 
+        actionSpec.validateInput?.(input);
         const elicit = await confirmViaElicitation({
           server,
           ctx,
@@ -353,7 +379,8 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           input.input_set_ids = [...args.input_set_ids];
         }
 
-        if (resourceType === "pipeline" && args.action === "run") {
+        const stageIdentifiers = isPipelineRun ? readStageSelection(input) : undefined;
+        if (isPipelineRun) {
           normalizeRemotePipelineRunParams(input);
         }
 
@@ -469,6 +496,10 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
               orgId: asString(input.org_id) || registry.orgId,
               projectId: asString(input.project_id) || registry.projectId,
               branch: asString(input.pipeline_branch) ?? asString(input.branch),
+              repoName: asString(input.repo_name),
+              connectorRef: asString(input.connector_ref),
+              storeType: asString(input.store_type),
+              stageIdentifiers,
             };
             resolved = materializedInputSetYaml
               ? await resolveRuntimeInputsWithBaseYaml(client, inputsToResolve, resolveOptions, materializedInputSetYaml)
@@ -528,6 +559,11 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
         const envelope: Record<string, unknown> = {};
 
         result = await registry.dispatchExecute(client, resourceType, args.action, input, auditCtx);
+
+        if (stageIdentifiers) {
+          envelope.stage_identifiers = stageIdentifiers;
+          envelope.execution_id = extractExecutionId(result, resourceType);
+        }
 
         if (resolved) {
           envelope._inputResolution = {

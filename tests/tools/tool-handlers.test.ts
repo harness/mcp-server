@@ -130,6 +130,55 @@ describe("harness_list", () => {
     expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("Unknown resource_type") });
   });
 
+  it("rejects the same key in params and filters with different values", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { pipeline_id: "a" },
+      filters: { pipeline_id: "b" },
+    });
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({
+      error: expect.stringContaining('"pipeline_id" is set in both params and filters'),
+    });
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("allows the same key in params and filters when the values match", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { search_term: "a" },
+      filters: { search_term: "a" },
+    });
+    expect(result.isError).toBeUndefined();
+  });
+
+  it("allows equal array and object values in params and filters", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { tags: ["backend", "api"], meta: { team: { name: "a" } } },
+      filters: { tags: ["backend", "api"], meta: { team: { name: "a" } } },
+    });
+    expect(result.isError).toBeUndefined();
+  });
+
+  it("rejects differing array and object values in params and filters", async () => {
+    for (const [fromParams, fromFilters] of [
+      [["backend"], ["frontend"]],
+      [["backend"], ["backend", "api"]],
+      [{ team: "a" }, { team: "b" }],
+    ]) {
+      const result = await server.call("harness_list", {
+        resource_type: "pipeline",
+        params: { tags: fromParams },
+        filters: { tags: fromFilters },
+      });
+      expect(result.isError).toBe(true);
+      expect(parseResult(result)).toMatchObject({
+        error: expect.stringContaining('"tags" is set in both params and filters'),
+      });
+    }
+  });
+
   it("returns results for valid resource_type", async () => {
     const result = await server.call("harness_list", { resource_type: "pipeline" });
     expect(result.isError).toBeUndefined();
@@ -200,6 +249,341 @@ describe("harness_list", () => {
   it("throws for infrastructure API errors", async () => {
     mockRequest.mockRejectedValueOnce(new HarnessApiError("Server error", 500));
     await expect(server.call("harness_list", { resource_type: "pipeline" })).rejects.toThrow();
+  });
+
+  it("preserves Harness-native fme_feature_flag collection totals across pages and compact modes over MCP tools/call", async () => {
+    const { McpServer, createMcpHandler, CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } =
+      await import("@modelcontextprotocol/server");
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+
+    const catalog = Array.from({ length: 33 }, (_, idx) => ({
+      type: "FEATURE_FLAG",
+      id: `00000000-0000-0000-0000-${String(idx).padStart(12, "0")}`,
+      name: `flag_${idx}`,
+      description: `Flag ${idx}`,
+      trafficType: { id: `tt-${idx}`, type: "TRAFFIC_TYPE", name: "user" },
+      rolloutStatus: { id: "rs-1", name: "Active" },
+    }));
+
+    let mode: "paged" | "zero" | "explicit_total" | "absent_total" | "legacy" = "paged";
+    const fmeRequest = vi.fn(async (opts: { path: string; params?: Record<string, unknown> }) => {
+      if (mode === "legacy") {
+        return {
+          objects: [{ id: "split-1", name: "legacy_flag", trafficType: { id: "tt-legacy", name: "user" }, rolloutStatus: { id: "rs-1" } }],
+          offset: 0,
+          limit: 20,
+        };
+      }
+      if (mode === "zero") {
+        return { data: [], totalCount: 0, offset: 0, limit: 10 };
+      }
+      if (mode === "explicit_total") {
+        return { data: [catalog[0]!], total: 17 };
+      }
+      if (mode === "absent_total") {
+        return { data: catalog.slice(0, 4) };
+      }
+      const offset = Number(opts.params?.offset ?? 0);
+      const limit = Number(opts.params?.limit ?? 20);
+      return {
+        data: catalog.slice(offset, offset + limit),
+        totalCount: 33,
+        offset,
+        limit,
+      };
+    });
+
+    const fmeRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const fmeClient = makeClient(fmeRequest);
+    const mcpHandler = createMcpHandler(() => {
+      const mcpServer = new McpServer({ name: "fme-list-test", version: "1.0.0" });
+      registerListTool(mcpServer, fmeRegistry, fmeClient);
+      return mcpServer;
+    }, { legacy: "reject" });
+
+    let nextId = 1;
+    const callList = async (args: Record<string, unknown>) => {
+      const res = await mcpHandler.fetch(
+        new Request("http://mcp.local/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "harness_list",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: nextId++,
+            method: "tools/call",
+            params: {
+              name: "harness_list",
+              arguments: args,
+              _meta: {
+                [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+                [CLIENT_INFO_META_KEY]: { name: "test", version: "1.0.0" },
+                [CLIENT_CAPABILITIES_META_KEY]: {},
+              },
+            },
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const rpcBody = (await res.json()) as {
+        result: { content: Array<{ text: string }>; structuredContent: Record<string, unknown>; isError?: boolean };
+      };
+      expect(rpcBody.result.isError).toBeUndefined();
+      expect(listOutputSchema.safeParse(rpcBody.result.structuredContent).success).toBe(true);
+      return rpcBody.result;
+    };
+
+    const pageSpecs = [
+      { offset: 0, size: 10, count: 10 },
+      { offset: 10, size: 10, count: 10 },
+      { offset: 0, size: 5, count: 5 },
+      { offset: 30, size: 10, count: 3 },
+      { offset: 33, size: 10, count: 0 },
+    ] as const;
+
+    for (const compact of [true, false]) {
+      const seenFirstIds: string[] = [];
+      for (const spec of pageSpecs) {
+        const out = await callList({
+          resource_type: "fme_feature_flag",
+          org_id: "acme",
+          project_id: "web",
+          size: spec.size,
+          filters: { offset: spec.offset },
+          compact,
+        });
+        const sc = out.structuredContent as { items: Array<Record<string, unknown>>; total: number; data?: unknown };
+        expect(sc.total).toBe(33);
+        expect(sc.items).toHaveLength(spec.count);
+        expect(sc.data).toBeUndefined();
+        expect(JSON.parse(out.content[0]!.text)).toEqual(sc);
+        if (spec.count > 0) {
+          seenFirstIds.push(String(sc.items[0]!.id));
+          expect(sc.items[0]!.trafficTypeId).toBe(`tt-${spec.offset}`);
+          if (compact) {
+            expect(sc.items[0]!.rolloutStatus).toBeUndefined();
+            expect(sc.items[0]!.trafficType).toBeUndefined();
+          } else {
+            expect(sc.items[0]!.rolloutStatus).toEqual({ id: "rs-1", name: "Active" });
+            expect(sc.items[0]!.trafficType).toEqual({ id: `tt-${spec.offset}`, type: "TRAFFIC_TYPE", name: "user" });
+          }
+        }
+      }
+      expect(seenFirstIds[0]).not.toBe(seenFirstIds[1]);
+      expect(seenFirstIds[1]).not.toBe(seenFirstIds[3]);
+    }
+
+    mode = "zero";
+    expect((await callList({ resource_type: "fme_feature_flag", org_id: "acme", project_id: "web" })).structuredContent).toEqual({
+      items: [],
+      total: 0,
+    });
+
+    mode = "explicit_total";
+    const explicitOut = (await callList({ resource_type: "fme_feature_flag", org_id: "acme", project_id: "web" })).structuredContent as {
+      items: unknown[];
+      total: number;
+    };
+    expect(explicitOut.total).toBe(17);
+    expect(explicitOut.items).toHaveLength(1);
+
+    mode = "absent_total";
+    const absentOut = (await callList({ resource_type: "fme_feature_flag", org_id: "acme", project_id: "web" })).structuredContent as {
+      items: unknown[];
+      total: number;
+    };
+    expect(absentOut.total).toBe(4);
+    expect(absentOut.items).toHaveLength(4);
+
+    mode = "legacy";
+    for (const compact of [true, false]) {
+      const legacyOut = (await callList({
+        resource_type: "fme_feature_flag",
+        filters: { workspace_id: "ws-legacy" },
+        compact,
+      })).structuredContent as { items: Array<Record<string, unknown>>; objects: Array<Record<string, unknown>>; total: number };
+      expect(legacyOut.total).toBe(1);
+      expect(legacyOut.items).toHaveLength(1);
+      expect(legacyOut.items[0]!.trafficTypeId).toBe("tt-legacy");
+      expect(legacyOut.objects).toHaveLength(1);
+    }
+  });
+
+  it("preserves collection totals, drops raw data, and keeps domain summary fields on fme_feature_flag_definition, fme_segment, and fme_segment_definition", async () => {
+    const { McpServer, createMcpHandler, CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } =
+      await import("@modelcontextprotocol/server");
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    const prerequisites = { featureFlags: [{ flagName: "parent", acceptedTreatments: ["on"] }] };
+    const fmeRequest = vi.fn(async (opts: { path: string; params?: Record<string, unknown> }) => {
+      if (opts.path === "/fme/api/v4/feature-flag-definitions") {
+        return {
+          data: [
+            {
+              id: "def-1",
+              featureFlag: { id: "ff-1", name: "checkout" },
+              environment: { id: "env-prod", name: "Prod" },
+              defaultTreatment: "off",
+              trafficAllocation: 100,
+              isKilled: true,
+              prerequisites,
+              treatments: [{ name: "on" }, { name: "off" }],
+              rules: [{ condition: { combiners: "AND" }, buckets: [{ treatment: "on", size: 100 }] }],
+              defaultRule: [{ treatment: "on", size: 100 }],
+              openInHarness: "https://app.harness.io/flag/checkout",
+            },
+          ],
+          totalCount: 12,
+          offset: Number(opts.params?.offset ?? 0),
+          limit: Number(opts.params?.limit ?? 20),
+        };
+      }
+      if (opts.path === "/fme/api/v4/segments") {
+        return {
+          data: [
+            {
+              id: "seg-1",
+              name: "beta_users",
+              segmentType: "STANDARD",
+              trafficType: { id: "tt-user", name: "user" },
+              status: "ACTIVE",
+              owners: [{ id: "u1", type: "USER" }],
+              extraInternalField: "dropped-when-compact",
+            },
+          ],
+          totalCount: 9,
+          offset: 0,
+          limit: 20,
+        };
+      }
+      if (opts.path === "/fme/api/v4/segment-definitions") {
+        return {
+          data: [
+            {
+              id: "sd-1",
+              segment: { id: "seg-1", name: "beta_users" },
+              environment: { id: "env-prod", name: "Prod" },
+              segmentType: "STANDARD",
+              status: "ACTIVE",
+              extraInternalField: "dropped-when-compact",
+            },
+          ],
+          totalCount: 7,
+          offset: 0,
+          limit: 20,
+        };
+      }
+      throw new Error(`Unexpected path: ${opts.path}`);
+    });
+
+    const fmeRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const fmeClient = makeClient(fmeRequest);
+    const mcpHandler = createMcpHandler(() => {
+      const mcpServer = new McpServer({ name: "fme-dep-list-test", version: "1.0.0" });
+      registerListTool(mcpServer, fmeRegistry, fmeClient);
+      return mcpServer;
+    }, { legacy: "reject" });
+
+    let nextId = 1;
+    const callList = async (args: Record<string, unknown>) => {
+      const res = await mcpHandler.fetch(
+        new Request("http://mcp.local/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "harness_list",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: nextId++,
+            method: "tools/call",
+            params: {
+              name: "harness_list",
+              arguments: { org_id: "acme", project_id: "web", ...args },
+              _meta: {
+                [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+                [CLIENT_INFO_META_KEY]: { name: "test", version: "1.0.0" },
+                [CLIENT_CAPABILITIES_META_KEY]: {},
+              },
+            },
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { result: { structuredContent: Record<string, unknown>; isError?: boolean } };
+      expect(body.result.isError).toBeUndefined();
+      return body.result.structuredContent as { items: Array<Record<string, unknown>>; total: number; data?: unknown };
+    };
+
+    const defCompact = await callList({
+      resource_type: "fme_feature_flag_definition",
+      size: 1,
+      filters: { feature_flag_name: "checkout" },
+      compact: true,
+    });
+    expect(defCompact.total).toBe(12);
+    expect(defCompact.data).toBeUndefined();
+    expect(defCompact.items[0]).toMatchObject({
+      id: "def-1",
+      environment: { id: "env-prod", name: "Prod" },
+      defaultTreatment: "off",
+      isKilled: true,
+      prerequisites,
+      openInHarness: "https://app.harness.io/flag/checkout",
+    });
+    expect(defCompact.items[0]!.rules).toBeUndefined();
+    expect(defCompact.items[0]!.treatments).toBeUndefined();
+
+    const defFull = await callList({
+      resource_type: "fme_feature_flag_definition",
+      size: 1,
+      filters: { feature_flag_name: "checkout" },
+      compact: false,
+    });
+    expect(defFull.total).toBe(12);
+    expect(defFull.data).toBeUndefined();
+    expect(defFull.items[0]!.prerequisites).toEqual(prerequisites);
+    expect(defFull.items[0]!.rules).toBeDefined();
+    expect(defFull.items[0]!.treatments).toBeDefined();
+
+    const segCompact = await callList({
+      resource_type: "fme_segment",
+      filters: { segment_type: "STANDARD" },
+      compact: true,
+    });
+    expect(segCompact.total).toBe(9);
+    expect(segCompact.data).toBeUndefined();
+    expect(segCompact.items[0]).toMatchObject({
+      id: "seg-1",
+      name: "beta_users",
+      segmentType: "STANDARD",
+      trafficType: { id: "tt-user", name: "user" },
+      status: "ACTIVE",
+    });
+    expect(segCompact.items[0]!.extraInternalField).toBeUndefined();
+
+    const segDefCompact = await callList({
+      resource_type: "fme_segment_definition",
+      filters: { environment_id: "env-prod" },
+      compact: true,
+    });
+    expect(segDefCompact.total).toBe(7);
+    expect(segDefCompact.data).toBeUndefined();
+    expect(segDefCompact.items[0]).toMatchObject({
+      id: "sd-1",
+      segment: { id: "seg-1", name: "beta_users" },
+      environment: { id: "env-prod", name: "Prod" },
+      segmentType: "STANDARD",
+      status: "ACTIVE",
+    });
+    expect(segDefCompact.items[0]!.extraInternalField).toBeUndefined();
   });
 });
 
@@ -1312,6 +1696,116 @@ describe("iacm_provider create/update via MCP tools", () => {
     expect(callArgs.body).toEqual({ description: "AWS provider" });
   });
 
+  it("harness_create creates a managed_infra chaos_loadtest through the real MCP tool-entry path", async () => {
+    const created = { identity: "k6managed", name: "k6-managed", managedInfra: true, targetType: "kubernetes" };
+    const cfg = makeConfig({ HARNESS_TOOLSETS: "chaos" });
+    const registry = new Registry(cfg);
+    const mockRequest = vi.fn().mockResolvedValue(created);
+    const client = makeClient(mockRequest);
+    const server = makeMcpServer("accept");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    registerCreateTool(server, registry, client, cfg);
+
+    const result = await server.call("harness_create", {
+      resource_type: "chaos_loadtest",
+      body: {
+        name: "k6-managed",
+        tool_type: "K6",
+        managed_infra: true,
+        target_url: "https://api.example.com",
+        script: "export default function () {}",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(parseResult(result)).toMatchObject({ identity: "k6managed", managedInfra: true });
+    const callArgs = mockRequest.mock.calls[0]![0] as { method: string; path: string; body: Record<string, unknown> };
+    expect(callArgs.method).toBe("POST");
+    expect(callArgs.path).toBe("/loadTest/manager/api/v1/load-tests");
+    expect(callArgs.body.managedInfra).toBe(true);
+    expect(callArgs.body.targetType).toBe("kubernetes");
+    expect(callArgs.body.environmentIdentifier).toBeUndefined();
+    expect(callArgs.body.infraIdentifier).toBeUndefined();
+  });
+
+  it("harness_list retains managedInfra on chaos_loadtest default compact responses and harness_update names cleared infra in the approval prompt", async () => {
+    const cfg = makeConfig({ HARNESS_TOOLSETS: "chaos" });
+    const registry = new Registry(cfg);
+    const mockRequest = vi.fn().mockImplementation(async (opts: { method: string; path: string }) => {
+      if (opts.method === "GET" && opts.path === "/loadTest/manager/api/v1/load-tests") {
+        return {
+          items: [
+            {
+              identity: "lt-1",
+              name: "Managed K6",
+              toolType: "K6",
+              targetType: "kubernetes",
+              managedInfra: true,
+              yaml: "a2luZDogTG9hZFRlc3Q=",
+              toolConfig: { k6: { mode: "script" } },
+            },
+          ],
+          pagination: { totalItems: 1 },
+        };
+      }
+      if (opts.method === "GET" && opts.path === "/loadTest/manager/api/v1/load-tests/lt-owned") {
+        return {
+          identity: "lt-owned",
+          name: "Owned Locust",
+          toolType: "Locust",
+          targetType: "machine-chaos-linux",
+          managedInfra: false,
+          environmentIdentifier: "env91x",
+          infraIdentifier: "infra91x",
+          serviceReferences: ["svc-checkout"],
+        };
+      }
+      return {};
+    });
+    const client = makeClient(mockRequest);
+
+    const listServer = makeMcpServer("accept");
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(listServer, registry, client);
+    const listOut = parseResult(await listServer.call("harness_list", {
+      resource_type: "chaos_loadtest",
+      org_id: "o",
+      project_id: "p",
+    })) as { items: Array<Record<string, unknown>> };
+    expect(listOut.items[0]!.managedInfra).toBe(true);
+    expect(listOut.items[0]!.yaml).toBeUndefined();
+    expect(listOut.items[0]!.toolConfig).toBeUndefined();
+
+    const promptServer = makeMcpServer("none");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    registerUpdateTool(promptServer, registry, client, cfg);
+    const prompt = await promptServer.call("harness_update", {
+      resource_type: "chaos_loadtest",
+      resource_id: "lt-owned",
+      org_id: "o",
+      project_id: "p",
+      body: { managed_infra: true },
+    });
+    const msg = confirmationMessage(prompt);
+    expect(msg).toContain("Switches to Harness-managed Kubernetes infrastructure");
+    expect(msg).toContain("environment_id=env91x");
+    expect(msg).toContain("infra_id=infra91x");
+    expect(msg).toContain("service_references=[svc-checkout]");
+    expect(msg).toContain("target_type=machine-chaos-linux -> kubernetes");
+
+    // Non-managed updates keep the byte-for-byte standard prompt with zero prefetch GETs.
+    mockRequest.mockClear();
+    const normalPrompt = await promptServer.call("harness_update", {
+      resource_type: "chaos_loadtest",
+      resource_id: "lt-owned",
+      org_id: "o",
+      project_id: "p",
+      body: { description: "new desc" },
+    });
+    expect(confirmationMessage(normalPrompt)).toBe('Update chaos_loadtest "lt-owned"?\n\n{\n  "description": "new desc"\n}');
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
   it("harness_update creates a provider version when params.version is omitted", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "iacm" }));
     const mockRequest = vi.fn().mockResolvedValue({ status: "SUCCESS", message: "No content" });
@@ -2014,6 +2508,72 @@ describe("harness_delete", () => {
       method: "DELETE",
       path: "/code/api/v1/repos/r/branches/feature/foo",
     }));
+  });
+});
+
+describe("harness_execute — segment membership risk", () => {
+  const args = {
+    resource_type: "fme_segment_definition", action: "add_keys", org_id: "o", project_id: "p",
+    params: { segment_name: "beta", environment_id: "env" }, body: { keys: ["new-member"] },
+  };
+
+  async function setup(readOnly = false) {
+    const config = makeConfig({ HARNESS_TOOLSETS: "feature-flags", HARNESS_AUTO_APPROVE_RISK: "high_write", HARNESS_READ_ONLY: readOnly });
+    const emit = vi.fn();
+    const registry = new Registry(config, { auditManager: { emit } as never });
+    const request = vi.fn().mockResolvedValue({});
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    const server = makeMcpServer("none");
+    registerExecuteTool(server, registry, makeClient(request), config);
+    return { server, request, emit };
+  }
+
+  it.each([true, "true"])("requires destructive approval for replace=%j, including an empty set", async (replace) => {
+    const { server, request, emit } = await setup();
+    const call = { ...args, params: { ...args.params, replace }, body: { keys: [] } };
+    expect(confirmationMessage(await server.call("harness_execute", call))).toContain("Replace the entire segment membership");
+    expect(request).not.toHaveBeenCalled();
+    await server.call("harness_execute", call, toolHandlerContext(undefined, ACCEPTED_CONFIRMATION));
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ params: expect.objectContaining({ replace }), body: { keys: [] } }));
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "destructive", outcome: "success" }));
+  });
+
+  it.each([false, "false", undefined])("preserves the append policy for replace=%j", async (replace) => {
+    const { server, request, emit } = await setup();
+    await server.call("harness_execute", { ...args, params: { ...args.params, replace } });
+    expect(request).toHaveBeenCalledOnce();
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "medium_write", outcome: "success" }));
+  });
+
+  it.each([
+    ["add_keys", true, ["first", "second"]],
+    ["add_keys", true, Array.from({ length: 10_000 }, (_, i) => String(i))],
+  ] as const)("requests destructive confirmation for %s with nonempty replacement %#", async (action, replace, keys) => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, action, params: { ...args.params, replace }, body: { keys } });
+    expect(confirmationMessage(result)).toContain("Replace the entire segment membership");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["add_keys", false, []], ["remove_keys", true, []], ["add_keys", true, [1]],
+    ["add_keys", true, Array(10_001).fill("key")], ["remove_keys", false, Array(10_001).fill("key")],
+  ])("rejects invalid %s keys before prompting or writing %#", async (action, replace, keys) => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, action, params: { ...args.params, replace }, body: { keys } });
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("body.keys") });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous replace values and audits read-only blocks at effective risk", async () => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", { ...args, params: { ...args.params, replace: "yes" } });
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("params.replace") });
+    expect(request).not.toHaveBeenCalled();
+    const ro = await setup(true);
+    await ro.server.call("harness_execute", { ...args, params: { ...args.params, replace: true } });
+    expect(ro.request).not.toHaveBeenCalled();
+    expect(ro.emit).toHaveBeenCalledWith(expect.objectContaining({ risk: "destructive", outcome: "blocked" }));
   });
 });
 
@@ -2746,6 +3306,146 @@ pipeline:
     },
   );
 
+  describe("selected pipeline stages", () => {
+    const yamlPipeline = `pipeline:
+  identifier: stages_pipe
+  stages:
+    - parallel:
+        - stage:
+            identifier: Build
+        - stage:
+            identifier: Deploy
+`;
+    const selectedRun = {
+      resource_type: "pipeline",
+      action: "run",
+      resource_id: "stages_pipe",
+      org_id: "example_org",
+      project_id: "example_project",
+      params: { stage_identifiers: ["Build"] },
+    };
+
+    it("validates the pipeline definition and returns an execution ID without waiting", async () => {
+      mockRequest
+        .mockResolvedValueOnce({ data: { yamlPipeline } })
+        .mockResolvedValueOnce({ data: { planExecution: { uuid: "selected-exec" } } });
+
+      const result = await server.call("harness_execute", selectedRun);
+
+      expect(result.isError).toBeUndefined();
+      expect(parseResult(result)).toMatchObject({ execution_id: "selected-exec", stage_identifiers: ["Build"] });
+      expect(mockRequest).toHaveBeenCalledTimes(2);
+      expect(mockRequest.mock.calls[0]![0]).toMatchObject({
+        method: "GET",
+        path: "/pipeline/api/pipelines/stages_pipe",
+        params: { orgIdentifier: "example_org", projectIdentifier: "example_project" },
+      });
+      expect(mockRequest.mock.calls[1]![0]).toMatchObject({
+        method: "POST",
+        path: "/pipeline/api/pipeline/execute/stages_pipe/stages",
+        headers: { "Content-Type": "application/json" },
+        params: { orgIdentifier: "example_org", projectIdentifier: "example_project" },
+      });
+      expect(mockRequest.mock.calls[1]![0].body).toEqual({ stageIdentifiers: ["Build"], runtimeInputYaml: "" });
+    });
+
+    it("rejects unknown stage identifiers before posting an execution", async () => {
+      mockRequest.mockResolvedValueOnce({ data: { yamlPipeline } });
+
+      const result = await server.call("harness_execute", {
+        ...selectedRun, params: { stage_identifiers: ["Build", "Missing"] },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(parseResult(result)).toMatchObject({ error: 'Unknown stage identifiers for pipeline "stages_pipe": Missing.' });
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects empty stage selection before making a request", async () => {
+      const result = await server.call("harness_execute", {
+        ...selectedRun, params: { stage_identifiers: [] },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0]?.text).toContain("non-empty array");
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it("inlines input sets and resolves overrides against only the selected stages, then waits", async () => {
+      const inputSetYaml = `inputSet:
+  pipeline:
+    identifier: stages_pipe
+    variables:
+      - name: shared
+        value: from_set
+      - name: version
+        value: from_set
+`;
+      const inputSetTemplateYaml = `pipeline:
+  identifier: stages_pipe
+  variables:
+    - name: version
+      value: <+input>
+  stages:
+    - parallel:
+        - stage:
+            identifier: Build
+            spec:
+              buildTarget: <+input>
+        - stage:
+            identifier: Deploy
+            spec:
+              deployTarget: <+input>
+`;
+      mockRequest
+        .mockResolvedValueOnce({ data: { inputSetYaml } })
+        .mockResolvedValueOnce({ data: { inputSetTemplateYaml } })
+        .mockResolvedValueOnce({ data: { yamlPipeline } })
+        .mockResolvedValueOnce({ data: { planExecution: { uuid: "selected-wait" } } })
+        .mockResolvedValueOnce({
+          data: { pipelineExecutionSummary: { planExecutionId: "selected-wait", status: "Success" } },
+        });
+
+      const result = await server.call("harness_execute", {
+        ...selectedRun,
+        params: { ...selectedRun.params, pipeline_branch: "feature/build", repo_name: "repo", store_type: "REMOTE", connector_ref: "git" },
+        input_set_ids: ["saved_set"],
+        inputs: { version: "inline", buildTarget: "app" },
+        wait: true,
+        wait_timeout_seconds: 10,
+      });
+
+      expect(result.isError).toBeUndefined();
+      expect(parseResult(result)).toMatchObject({
+        execution_id: "selected-wait",
+        stage_identifiers: ["Build"],
+        execution_status: "Success",
+        execution_terminal: true,
+      });
+      expect(mockRequest).toHaveBeenCalledTimes(5);
+      for (const [call] of mockRequest.mock.calls.slice(0, 4)) {
+        expect(call.params).toMatchObject({
+          branch: "feature/build", repoName: "repo", storeType: "REMOTE", connectorRef: "git",
+        });
+      }
+      const run = mockRequest.mock.calls[3]![0];
+      expect(run.path).toBe("/pipeline/api/pipeline/execute/stages_pipe/stages");
+      expect(run.params).not.toHaveProperty("inputSetIdentifiers");
+      expect(run.body).toEqual({ stageIdentifiers: ["Build"], runtimeInputYaml: expect.any(String) });
+      expect(YAML.parse(run.body.runtimeInputYaml)).toMatchObject({
+        pipeline: {
+          variables: [
+            { name: "shared", value: "from_set" },
+            { name: "version", value: "inline" },
+          ],
+          stages: [{ parallel: [{ stage: { identifier: "Build", spec: { buildTarget: "app" } } }] }],
+        },
+      });
+      expect(run.body.runtimeInputYaml).not.toContain("Deploy");
+      expect(mockRequest.mock.calls[4]![0].path).toBe("/pipeline/api/pipelines/execution/v2/selected-wait");
+    });
+  });
+
   it("materializes input_set_ids by GETting each input set then POSTing merged pipeline YAML", async () => {
     const inputSetYaml = `inputSet:\n  pipeline:\n    identifier: mat_pipe\n    variables:\n      - name: x\n        type: String\n        value: "1"\n`;
     mockRequest
@@ -3406,6 +4106,9 @@ pipeline:
     expect(templateCall.method).toBe("POST");
     expect(templateCall.path).toBe("/pipeline/api/inputSets/template");
     expect(templateCall.params?.branch).toBe("feature/x");
+    expect(templateCall.params?.repoName).toBe("my-repo");
+    expect(templateCall.params?.connectorRef).toBe("gh_conn");
+    expect(templateCall.params?.storeType).toBe("REMOTE");
 
     const runCall = mockRequest.mock.calls[2]![0] as {
       method?: string;
@@ -3420,6 +4123,47 @@ pipeline:
     expect(runCall.params?.branch).toBe("feature/x");
     expect(runCall.params).not.toHaveProperty("pipelineBranchName");
     expect(runCall.params?.inputSetIdentifiers).toBeUndefined();
+  });
+
+  it("forwards remote Git context during flat-input runtime template resolution without input_set_ids", async () => {
+    const templateWithRequired = `pipeline:
+  identifier: "remote_flat_pipe"
+  variables:
+    - name: "environment"
+      type: "String"
+      value: "<+input>"
+`;
+    mockRequest
+      .mockResolvedValueOnce({ status: "SUCCESS", data: { inputSetTemplateYaml: templateWithRequired } })
+      .mockResolvedValueOnce({ data: { planExecutionId: "exec-remote-flat" } });
+
+    const result = await server.call("harness_execute", {
+      resource_type: "pipeline",
+      action: "run",
+      resource_id: "remote_flat_pipe",
+      inputs: { environment: "staging" },
+      params: {
+        store_type: "REMOTE",
+        connector_ref: "gh_conn",
+        repo_name: "my-repo",
+        pipeline_branch: "feature/x",
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(mockRequest).toHaveBeenCalledTimes(2);
+
+    const templateCall = mockRequest.mock.calls[0]![0] as {
+      method?: string;
+      path?: string;
+      params?: Record<string, string | undefined>;
+    };
+    expect(templateCall.method).toBe("POST");
+    expect(templateCall.path).toBe("/pipeline/api/inputSets/template");
+    expect(templateCall.params?.branch).toBe("feature/x");
+    expect(templateCall.params?.repoName).toBe("my-repo");
+    expect(templateCall.params?.connectorRef).toBe("gh_conn");
+    expect(templateCall.params?.storeType).toBe("REMOTE");
   });
 
   it("merges input_set_ids into a full pipeline YAML STRING passed as inputs", async () => {
@@ -3717,6 +4461,68 @@ pipeline:
     expect(roRequest).toHaveBeenCalledTimes(1);
   });
 
+  it("policy dry_run runs in read-only mode without a confirmation prompt and maps resource_id to identifier", async () => {
+    const roServer = makeMcpServer("decline");
+    const roRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance", HARNESS_READ_ONLY: true }));
+    const roRequest = vi.fn().mockResolvedValue({ summary: { total: 1, passed: 1, failed: 0, errors: 0 }, results: [] });
+    const roClient = makeClient(roRequest);
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerExecuteTool(roServer, roRegistry, roClient, makeConfig({ HARNESS_READ_ONLY: true }));
+
+    const result = await roServer.call("harness_execute", {
+      resource_type: "policy",
+      action: "dry_run",
+      resource_id: "my_policy",
+      body: { rego: "package x", type: "pipeline" },
+    });
+
+    expect(result.isError).toBeUndefined();
+    const call = roRequest.mock.calls[0]![0] as { method: string; path: string; body: unknown };
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/pm/api/v1/policies/dry-run");
+    expect(call.body).toEqual({ rego: "package x", type: "pipeline", identifier: "my_policy" });
+    expect(parseResult(result)).toMatchObject({ summary: { total: 1, passed: 1 } });
+  });
+
+  describe("policy dry_run scope", () => {
+    async function dryRun(args: Record<string, unknown>) {
+      const govServer = makeMcpServer("none");
+      const govRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" }));
+      const govRequest = vi.fn().mockResolvedValue({ summary: { total: 0, passed: 0, failed: 0, errors: 0 }, results: [] });
+      const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+      registerExecuteTool(govServer, govRegistry, makeClient(govRequest), makeConfig());
+      const result = await govServer.call("harness_execute", {
+        action: "dry_run",
+        body: { rego: "package x", type: "pipeline" },
+        ...args,
+      });
+      expect(result.isError, JSON.stringify(parseResult(result))).toBeUndefined();
+      return govRequest.mock.calls[0]![0] as { path: string; params: Record<string, unknown>; body: Record<string, unknown> };
+    }
+
+    it.each([
+      ["account", { resource_scope: "account" }, {}],
+      ["org", { resource_scope: "org", org_id: "o1" }, { orgIdentifier: "o1" }],
+      ["project", { org_id: "o1", project_id: "p1" }, { orgIdentifier: "o1", projectIdentifier: "p1" }],
+    ])("sends %s scope query params for explicit scope", async (_name, args, wantScope) => {
+      const call = await dryRun({ resource_type: "policy", ...args });
+      expect(call.path).toBe("/pm/api/v1/policies/dry-run");
+      expect({ orgIdentifier: call.params.orgIdentifier, projectIdentifier: call.params.projectIdentifier })
+        .toEqual({ orgIdentifier: undefined, projectIdentifier: undefined, ...wantScope });
+    });
+
+    it.each([
+      ["account", "https://app.harness.io/ng/account/test-account/settings/governance/policies/edit/my_policy", {}],
+      ["org", "https://app.harness.io/ng/account/test-account/settings/organizations/o1/setup/governance/policies/edit/my_policy", { orgIdentifier: "o1" }],
+      ["project", "https://app.harness.io/ng/account/test-account/all/orgs/o1/projects/p1/settings/governance/policies/edit/my_policy", { orgIdentifier: "o1", projectIdentifier: "p1" }],
+    ])("derives %s scope and the edited policy from a policy URL", async (_name, url, wantScope) => {
+      const call = await dryRun({ url });
+      expect({ orgIdentifier: call.params.orgIdentifier, projectIdentifier: call.params.projectIdentifier })
+        .toEqual({ orgIdentifier: undefined, projectIdentifier: undefined, ...wantScope });
+      expect(call.body).toEqual({ rego: "package x", type: "pipeline", identifier: "my_policy" });
+    });
+  });
+
   it("batch HQL validate fans out and returns a per-query summary when allowed", async () => {
     const kgServer = makeMcpServer("accept");
     const kgRegistry = new Registry(makeConfig({ HARNESS_TOOLSETS: "knowledge-graph" }));
@@ -3785,6 +4591,22 @@ pipeline:
       const req = postCall![0] as { path: string; body: unknown; params?: Record<string, unknown> };
       expect(req.path).toBe("/v1/orgs/myorg/projects/myproj/pipelines/Deploy_Web_Application/execute/dynamic");
       expect(req.body).toEqual({ yaml: "pipeline:\n  identifier: dynamic\n" });
+    });
+
+    it("rejects stage selection before invoking the dynamic execution endpoint", async () => {
+      const result = await server.call("harness_execute", {
+        resource_type: "pipeline_dynamic_execution",
+        action: "run",
+        resource_id: "p1",
+        body: { yaml: "pipeline: {}\n" },
+        params: { stage_identifiers: ["Build"] },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(parseResult(result)).toMatchObject({
+        error: "params.stage_identifiers is supported only for resource_type='pipeline' with action='run'.",
+      });
+      expect(mockRequest).not.toHaveBeenCalled();
     });
 
     it("end-to-end: passes module_type / notes / notify_only_user via params", async () => {
@@ -3947,6 +4769,37 @@ describe("harness_describe", () => {
     );
   });
 
+  it("exposes the policy dry_run action and rego_version enums", async () => {
+    const govServer = makeMcpServer();
+    const { registerDescribeTool } = await import("../../src/tools/harness-describe.js");
+    registerDescribeTool(govServer, new Registry(makeConfig({ HARNESS_TOOLSETS: "governance" })));
+
+    const result = await govServer.call("harness_describe", { resource_type: "policy" });
+
+    expect(result.isError).toBeUndefined();
+    type Field = { name: string; required: boolean; enum?: string[] };
+    const data = parseResult(result) as {
+      operations: Array<{ operation: string; bodySchema?: { fields: Field[] } }>;
+      executeActions: Array<{ action: string; method: string; bodySchema?: { fields: Field[] } }>;
+    };
+    const dryRun = data.executeActions.find((a) => a.action === "dry_run");
+    expect(dryRun?.method).toBe("POST");
+    expect(dryRun?.bodySchema?.fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "rego", required: true }),
+        expect.objectContaining({ name: "type", required: true }),
+        expect.objectContaining({ name: "identifier", required: false }),
+        expect.objectContaining({ name: "rego_version", required: false, enum: ["v0", "v1"] }),
+      ]),
+    );
+    for (const op of ["create", "update"]) {
+      const fields = data.operations.find((o) => o.operation === op)?.bodySchema?.fields;
+      expect(fields, op).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "rego_version", required: false, enum: ["v0", "v1"] })]),
+      );
+    }
+  });
+
   it("exposes File Store list_children shorthands as paramsSchema and only FileStoreNode fields as bodySchema", async () => {
     registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "file_store" }));
     const fileStoreServer = makeMcpServer();
@@ -4099,7 +4952,8 @@ describe("harness_search", () => {
     expect(mockRequest).toHaveBeenCalledTimes(data.searched_types);
     const paths = mockRequest.mock.calls.map((call) => (call[0] as { path: string }).path);
     expect(paths).toContain("/ng/api/connectors/listV2");
-    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(false);
+    // pipeline now supports account scope (PIPE_ACCOUNT_ORG_LEVEL_PIPELINES), so it's included.
+    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(true);
   });
 
   it("uses account resource_scope from account-level URLs during search", async () => {
@@ -4147,7 +5001,8 @@ describe("harness_search", () => {
     expect(mockRequest).toHaveBeenCalledTimes(data.searched_types);
     const paths = mockRequest.mock.calls.map((call) => (call[0] as { path: string }).path);
     expect(paths).toContain("/ng/api/connectors/listV2");
-    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(false);
+    // pipeline now supports account scope (PIPE_ACCOUNT_ORG_LEVEL_PIPELINES), so it's included.
+    expect(paths.some((path) => path.startsWith("/pipeline/api"))).toBe(true);
   });
 
   it("gracefully handles search failures for individual types", async () => {
@@ -4641,7 +5496,7 @@ describe("approval prompt notes (confirmNote)", () => {
     return confirmationMessage(result);
   }
 
-  it("only the AI Code Review, Cost Governance, metadata, lifecycle rule, Terraform rollback and Artifact Registry maintenance writes set a note, across every toolset", async () => {
+  it("only the expected writes set a confirmation note across all toolsets", async () => {
     const { ALL_TOOLSET_NAMES } = await import("../../src/registry/index.js");
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: ALL_TOOLSET_NAMES.join(",") }));
     const withNote: string[] = [];
@@ -4657,17 +5512,53 @@ describe("approval prompt notes (confirmNote)", () => {
       "aicr_repository.disable", "aicr_repository.enable", "aicr_review.request_review",
       "aicr_rule.create", "aicr_rule.delete", "aicr_rule.override", "aicr_rule.update",
       "aicr_setting.set",
+      "autostopping_load_balancer.delete", "autostopping_rule.create", "autostopping_rule.delete",
+      "autostopping_rule.disable_dry_run", "autostopping_rule.enable_dry_run", "autostopping_rule.update",
+      "autostopping_schedule.create", "autostopping_schedule.update",
+      "chaos_loadtest.update",
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
+      "fme_change_request.approve", "fme_change_request.create",
+      "fme_sdk_api_key.delete",
+      "fme_segment_definition.add_keys",
+      "incident.remove_action_item", "incident.remove_key_event", "incident.remove_root_cause_theory",
+      "investigation.remove_hypothesis", "investigation.remove_next_action",
       "lifecycle_rule.delete", "lifecycle_rule.disable", "lifecycle_rule.enable",
       "package.rebuild_index",
       "package_metadata.create", "package_metadata.delete", "package_metadata.replace",
       "package_version.copy", "package_version.terraform_rollback",
+      "pipeline.run",
       "registry.rebuild_index", "registry.rebuild_metadata",
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
+  });
+
+  it("FME change request submit names the operation, flag and environment it will touch", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const prompt = await promptFor(registry, "harness_create", {
+      resource_type: "fme_change_request",
+      org_id: "o1",
+      project_id: "p1",
+      params: { environment_id: "prod-env" },
+      body: { operationType: "DELETE", resourceName: "checkout-flag" },
+    });
+    expect(prompt).toContain("Submits a DELETE change request");
+    expect(prompt).toContain('"checkout-flag"');
+    expect(prompt).toContain("prod-env");
+  });
+
+  it("FME change request approve names the request id, including when it comes from params", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const prompt = await promptFor(registry, "harness_execute", {
+      resource_type: "fme_change_request",
+      action: "approve",
+      org_id: "o1",
+      project_id: "p1",
+      params: { change_request_id: "cr-from-params" },
+    });
+    expect(prompt).toContain('change request "cr-from-params"');
   });
 
   it("operations without a note keep the same prompt, byte for byte", async () => {
@@ -4680,6 +5571,38 @@ describe("approval prompt notes (confirmNote)", () => {
       .toBe('Execute "run" on pipeline "my-pipe"?');
     expect(await promptFor(registry, "harness_delete", { resource_type: "pipeline", resource_id: "my-pipe" }))
       .toBe('Delete pipeline "my-pipe"?\n\nThis is destructive and cannot be undone.');
+  });
+
+  it("environment and infrastructure delete titles keep the generic format", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "environments,infrastructure" }));
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "environment", resource_id: "env-1", resource_scope: "account", params: { environment_id: "env-1" },
+    })).toBe('Delete environment "env-1"?\n\nThis is destructive and cannot be undone.');
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "infrastructure", resource_id: "infra-1", resource_scope: "org", params: { environment_id: "env-1" },
+    })).toBe('Delete infrastructure "infra-1"?\n\nThis is destructive and cannot be undone.');
+  });
+
+  it("SDK-key delete notes honor project scope and omit config defaults when scope is absent", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", resource_scope: "project", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in org "default", project "test-project", environment "env-1". This is destructive and cannot be undone.',
+    );
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", resource_scope: "project", org_id: "o1", project_id: "p1", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in org "o1", project "p1", environment "env-1". This is destructive and cannot be undone.',
+    );
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in environment "env-1". This is destructive and cannot be undone.',
+    );
   });
 
   it("Artifact Registry maintenance actions name what they rebuild or copy", async () => {
@@ -4755,5 +5678,332 @@ describe("approval prompt notes (confirmNote)", () => {
       'Delete aicr_rule "5"?\nRule on the account: ' +
         "archives it (not erased), so reviews stop using it. Set status active to restore.",
     );
+  });
+});
+
+describe("AutoStopping through the public harness_* handlers", () => {
+  const LW = "/lw/api/accounts/test-account";
+  const RULE = { name: "web", kind: "instance", cloud_account_id: "conn1", idle_time_mins: 15, routing: { instance: {} } };
+  const LB = { name: "lb", cloud_account_id: "conn1", region: "us-east-1", vpc: "vpc-1", type: "aws", kind: "alb" };
+
+  async function setup(elicit: "accept" | "none", response: unknown = {}) {
+    const server = makeMcpServer(elicit);
+    const request = vi.fn().mockResolvedValue({ ts: 1, success: true, errors: null, response });
+    const client = makeClient(request);
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "ccm" }));
+    const config = makeConfig();
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    const { registerDeleteTool } = await import("../../src/tools/harness-delete.js");
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerGetTool(server, registry, client);
+    for (const register of [registerCreateTool, registerUpdateTool, registerDeleteTool, registerExecuteTool]) {
+      register(server, registry, client, config);
+    }
+    return { server, request };
+  }
+
+  const writes = (request: ReturnType<typeof vi.fn>) => request.mock.calls.filter(([o]) => o.method !== "GET");
+
+  it("harness_get maps resource_id to the rule id", async () => {
+    const { server, request } = await setup("accept", { service: { name: "web" }, deps: [] });
+    const result = await server.call("harness_get", { resource_type: "autostopping_rule", resource_id: "42" });
+    expect(result.isError).toBeUndefined();
+    expect(request.mock.calls[0]![0]).toMatchObject({ method: "GET", path: `${LW}/autostopping/v2/rules/42` });
+    expect(parseResult(result)).toMatchObject({ service: { name: "web" } });
+  });
+
+  it("harness_update of a load balancer sends the confirmed resource_id and refuses a different body.id", async () => {
+    const { server, request } = await setup("accept");
+    const ok = await server.call("harness_update", { resource_type: "autostopping_load_balancer", resource_id: "lb1", body: { ...LB, id: "lb1" } });
+    expect(ok.isError).toBeUndefined();
+    expect(writes(request)[0]![0]).toMatchObject({ method: "PUT", path: `${LW}/autostopping/loadbalancers`, body: { ...LB, id: "lb1" } });
+
+    const before = writes(request).length;
+    const bad = await server.call("harness_update", { resource_type: "autostopping_load_balancer", resource_id: "lb1", body: { ...LB, id: "lb2" } });
+    expect(bad.isError).toBe(true);
+    expect(parseResult(bad)).toMatchObject({ error: expect.stringContaining("does not match resource_id") });
+    expect(writes(request)).toHaveLength(before);
+  });
+
+  it("harness_update of a rule without opts.dry_run is refused before anything is sent", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_update", { resource_type: "autostopping_rule", resource_id: "42", body: { service: RULE } });
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("dry_run is required") });
+    expect(writes(request)).toHaveLength(0);
+  });
+
+  it("harness_update never forwards an access_token or a proxy api-key", async () => {
+    const { server, request } = await setup("accept");
+    await server.call("harness_update", {
+      resource_type: "autostopping_load_balancer", resource_id: "lb1",
+      body: { ...LB, access_token: "tok-secret", metadata: { a: 1, "api-key": "sat.secret" } },
+    });
+    expect(JSON.stringify(writes(request))).not.toMatch(/tok-secret|sat\.secret/);
+  });
+
+  it("the approval prompt says whether a rule is dry-run or LIVE, and a declined prompt sends nothing", async () => {
+    const { server, request } = await setup("none");
+    const live = await server.call("harness_create", { resource_type: "autostopping_rule", body: { service: { ...RULE, opts: { dry_run: false } } } });
+    expect(live).toMatchObject({ resultType: "input_required" });
+    expect(confirmationMessage(live)).toMatch(/LIVE rule "web".*STOP/);
+    const dry = await server.call("harness_create", { resource_type: "autostopping_rule", body: { service: RULE } });
+    expect(confirmationMessage(dry)).toMatch(/Dry-run rule "web"/);
+    const exec = await server.call("harness_execute", { resource_type: "autostopping_rule", action: "disable_dry_run", resource_id: "42" });
+    expect(confirmationMessage(exec)).toMatch(/LIVE/);
+    expect(writes(request)).toHaveLength(0);
+  });
+
+  it("harness_execute maps resource_id to rule_id and returns an object for list and null results", async () => {
+    const rows = [{ id: 1 }, { id: 2 }];
+    const list = await setup("accept", rows);
+    const items = await list.server.call("harness_execute", { resource_type: "autostopping_rule", action: "resources", resource_id: "42" });
+    expect(items.isError).toBeUndefined();
+    expect(list.request.mock.calls[0]![0]).toMatchObject({ method: "GET", path: `${LW}/autostopping/rules/42/resources` });
+    expect(items.structuredContent).toEqual({ items: rows, total: 2 });
+
+    const empty = await setup("accept", null);
+    const none = await empty.server.call("harness_execute", { resource_type: "autostopping_rule", action: "diagnostics", resource_id: "42" });
+    expect(none.isError).toBeUndefined();
+    expect(none.structuredContent).toEqual({ result: null });
+  });
+
+  it("harness_execute import never forwards an access_token", async () => {
+    const { server, request } = await setup("accept");
+    await server.call("harness_execute", {
+      resource_type: "autostopping_rule", action: "import",
+      body: { cloud_account_id: "aws1", region: "us-east-1", rule_ids: ["r1"], access_token: "tok-secret" },
+    });
+    expect(writes(request).length).toBeGreaterThan(0);
+    expect(JSON.stringify(writes(request))).not.toContain("tok-secret");
+  });
+
+  it("harness_delete of a load balancer sends the resource_id as ids", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_delete", { resource_type: "autostopping_load_balancer", resource_id: "lb1" });
+    expect(result.isError).toBeUndefined();
+    expect(writes(request)[0]![0]).toMatchObject({ method: "DELETE", path: `${LW}/autostopping/loadbalancers`, body: { ids: ["lb1"] } });
+  });
+
+  it("harness_create is not offered for load balancers", async () => {
+    const { server, request } = await setup("accept");
+    const result = await server.call("harness_create", { resource_type: "autostopping_load_balancer", body: LB });
+    expect(result.isError).toBe(true);
+    expect(writes(request)).toHaveLength(0);
+  });
+});
+
+describe("harness_list FME raw data", () => {
+  it("sends filters, explicit limit, and the default size as limit through harness_list and returns uncompacted rows with hasMore and the window", async () => {
+    const server = makeMcpServer();
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    const row = {
+      key: "user-1", bucketingKey: null, treatment: "on", label: "default rule", changeNumber: 1765480000000,
+      evaluatedAt: "2026-12-11T20:12:44.928Z", receivedAt: "2026-12-11T20:12:45.100Z",
+      sdk: "java", sdkVersion: "4.13.0", machineName: "host-1", machineIp: "10.0.0.1", properties: "{\"plan\":\"pro\"}",
+    };
+    const request = vi.fn().mockResolvedValue({
+      data: [row], limit: 200, hasMore: true, startAt: "2026-12-11T19:12:00Z", endAt: "2026-12-11T20:12:00Z",
+    });
+    const { registerListTool } = await import("../../src/tools/harness-list.js");
+    registerListTool(server, registry, makeClient(request));
+
+    const result = await server.call("harness_list", {
+      resource_type: "fme_impression",
+      org_id: "o1",
+      project_id: "p1",
+      size: 20,
+      filters: { feature_flag_name: "checkout", environment_id: "env-1", treatment: ["on", "off"], limit: 200 },
+    });
+
+    expect(result.isError).toBeUndefined();
+    const call = request.mock.calls[0]![0] as { path?: string; params?: Record<string, unknown> };
+    expect(call.path).toBe("/fme/api/v4/impressions");
+    expect(call.params).toMatchObject({
+      organization_identifier: "o1", project_identifier: "p1",
+      feature_flag_name: "checkout", environment_id: "env-1", treatment: ["on", "off"], limit: 200,
+    });
+    expect(parseResult(result)).toMatchObject({
+      items: [row], total: 1, hasMore: true, limit: 200, startAt: "2026-12-11T19:12:00Z", endAt: "2026-12-11T20:12:00Z",
+    });
+
+    request.mockClear();
+    const inputSchema = (server._tools.get("harness_list").schema as { inputSchema: { parse(value: unknown): unknown } }).inputSchema;
+    const eventArgs = inputSchema.parse({
+      resource_type: "fme_event",
+      org_id: "o1",
+      project_id: "p1",
+      filters: { event_type_id: "purchase", environment_id: "env-1" },
+    }) as Record<string, unknown>;
+    expect(eventArgs.size).toBe(20);
+    await server.call("harness_list", eventArgs);
+    const eventCall = request.mock.calls[0]![0] as { path?: string; params?: Record<string, unknown> };
+    expect(eventCall.path).toBe("/fme/api/v4/events");
+    expect(eventCall.params).toMatchObject({ event_type_id: "purchase", environment_id: "env-1", limit: 20 });
+  });
+});
+
+describe("harness_execute fme_experiment_result summary", () => {
+  const input = {
+    resource_type: "fme_experiment_result",
+    action: "summary",
+    org_id: "o1",
+    project_id: "p1",
+    resource_id: "e1",
+  };
+  let server: ReturnType<typeof makeMcpServer>;
+  let mockRequest: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    server = makeMcpServer("accept");
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    mockRequest = vi.fn();
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerExecuteTool(server, registry, makeClient(mockRequest), makeConfig());
+  });
+
+  it("reads the experiment GET and returns only {sampleCounts, calculatedAt}", async () => {
+    const summary = {
+      sampleCounts: [
+        { treatment: "off", count: 10, srmState: null },
+        { treatment: "on", count: 12, srmState: "BALANCED" },
+      ],
+      calculatedAt: "2025-06-10T08:00:00Z",
+    };
+    mockRequest.mockResolvedValueOnce({ id: "e1", name: "exp", summary });
+
+    const result = await server.call("harness_execute", input);
+
+    expect(result.isError).toBeUndefined();
+    expect(parseResult(result)).toEqual(summary);
+    const req = mockRequest.mock.calls[0]![0] as { method: string; path: string };
+    expect(req.method).toBe("GET");
+    expect(req.path).toBe("/fme/api/v4/experiments/e1");
+  });
+
+  it.each([400, 404])("returns a tool error for API %i", async (status) => {
+    mockRequest.mockRejectedValueOnce(new HarnessApiError("api said no", status));
+    const result = await server.call("harness_execute", input);
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("api said no") });
+  });
+
+  it("throws for API 403, which is not user-fixable", async () => {
+    mockRequest.mockRejectedValueOnce(new HarnessApiError("forbidden", 403));
+    await expect(server.call("harness_execute", input)).rejects.toThrow();
+  });
+
+  it("returns a tool error naming the backend gap when the response has no summary", async () => {
+    mockRequest.mockResolvedValueOnce({ id: "e1", name: "exp" });
+    const result = await server.call("harness_execute", input);
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("backend may not return summary") });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pipeline_v1 account/org scope through the public handlers (PIPE_ACCOUNT_ORG_LEVEL_PIPELINES)
+// ---------------------------------------------------------------------------
+describe("pipeline_v1 scope via public handlers", () => {
+  const V1_YAML = "version: 1\nstages: []\n";
+  const body = { identifier: "p1", name: "p1", pipeline_yaml: V1_YAML };
+
+  async function setup(configOverrides: Record<string, unknown> = {}) {
+    const config = makeConfig({ HARNESS_TOOLSETS: "pipelines", ...configOverrides });
+    const registry = new Registry(config);
+    const request = vi.fn().mockResolvedValue({ identifier: "p1" });
+    const client = makeClient(request);
+    const server = makeMcpServer("accept");
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    const { registerDeleteTool } = await import("../../src/tools/harness-delete.js");
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerGetTool(server, registry, client);
+    registerCreateTool(server, registry, client, config);
+    registerUpdateTool(server, registry, client, config);
+    registerDeleteTool(server, registry, client, config);
+    registerExecuteTool(server, registry, client, config);
+    const last = () => request.mock.calls.at(-1)![0] as { method: string; path: string };
+    return { server, request, last };
+  }
+
+  it.each([
+    ["account", {}, "/v1/pipelines"],
+    ["org", { org_id: "myorg" }, "/v1/orgs/myorg/pipelines"],
+    ["project", { org_id: "myorg", project_id: "myproj" }, "/v1/orgs/myorg/projects/myproj/pipelines"],
+  ])("create at %s scope posts to %s", async (scope, ids, expected) => {
+    const { server, last } = await setup();
+    const result = await server.call("harness_create", { resource_type: "pipeline_v1", resource_scope: scope, body, ...ids });
+    expect(result.isError).toBeUndefined();
+    expect(last().method).toBe("POST");
+    expect(last().path).toBe(expected);
+  });
+
+  it.each([
+    ["account", {}, "/v1/pipelines/p1"],
+    ["org", { org_id: "myorg" }, "/v1/orgs/myorg/pipelines/p1"],
+  ])("get, update and delete at %s scope use %s", async (scope, ids, expected) => {
+    const { server, last } = await setup();
+    const common = { resource_type: "pipeline_v1", resource_id: "p1", resource_scope: scope, ...ids };
+
+    await server.call("harness_get", common);
+    expect(last()).toMatchObject({ method: "GET", path: expected });
+
+    await server.call("harness_update", { ...common, body });
+    expect(last()).toMatchObject({ method: "PUT", path: expected });
+
+    await server.call("harness_delete", common);
+    expect(last()).toMatchObject({ method: "DELETE", path: expected });
+  });
+
+  it("omitted scope with configured defaults writes at project scope", async () => {
+    const { server, last } = await setup();
+    await server.call("harness_create", { resource_type: "pipeline_v1", body });
+    expect(last().path).toBe("/v1/orgs/default/projects/test-project/pipelines");
+
+    await server.call("harness_update", { resource_type: "pipeline_v1", resource_id: "p1", body });
+    expect(last()).toMatchObject({ method: "PUT", path: "/v1/orgs/default/projects/test-project/pipelines/p1" });
+
+    await server.call("harness_delete", { resource_type: "pipeline_v1", resource_id: "p1" });
+    expect(last()).toMatchObject({ method: "DELETE", path: "/v1/orgs/default/projects/test-project/pipelines/p1" });
+  });
+
+  it("omitted scope without org/project defaults fails writes instead of widening scope", async () => {
+    const { server, request } = await setup({ HARNESS_ORG: undefined, HARNESS_PROJECT: undefined });
+    for (const [tool, args] of [
+      ["harness_create", { resource_type: "pipeline_v1", body }],
+      ["harness_update", { resource_type: "pipeline_v1", resource_id: "p1", body }],
+      ["harness_delete", { resource_type: "pipeline_v1", resource_id: "p1" }],
+    ] as const) {
+      const result = await server.call(tool, args);
+      expect(result.isError).toBe(true);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(["account", "org"])("harness_execute run is project-only: rejects resource_scope=%s", async (scope) => {
+    const { server, request } = await setup();
+    const result = await server.call("harness_execute", {
+      resource_type: "pipeline_v1",
+      action: "run",
+      resource_id: "p1",
+      resource_scope: scope,
+      org_id: "myorg",
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("project-scope only");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("v0 pipeline writes reject account scope through the public handlers", async () => {
+    const { server, request } = await setup();
+    const create = await server.call("harness_create", { resource_type: "pipeline", resource_scope: "account", body: { yaml: "pipeline:\n  identifier: p\n" } });
+    const del = await server.call("harness_delete", { resource_type: "pipeline", resource_scope: "account", resource_id: "p1" });
+    expect(create.isError).toBe(true);
+    expect(del.isError).toBe(true);
+    expect(request).not.toHaveBeenCalled();
   });
 });

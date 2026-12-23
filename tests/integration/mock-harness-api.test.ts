@@ -857,4 +857,79 @@ describe("Integration: Registry → HarnessClient → fetch", () => {
       expect(result).toEqual({ status: "SUCCESS", message: "No content" });
     });
   });
+
+  describe("fme_feature_flag_definition prerequisites wire", () => {
+    it("native update sends a merge-patch PATCH with prerequisites forwarded byte-for-byte", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        mockFetchResponse({ id: "d1", treatments: [{ name: "on" }], prerequisites: { featureFlags: [] } }),
+      );
+
+      const config = makeConfig();
+      const client = new HarnessClient(config);
+      const registry = new Registry(config);
+
+      await registry.dispatch(client, "fme_feature_flag_definition", "update", {
+        org_id: "o1",
+        project_id: "p1",
+        feature_flag_name: "child",
+        environment_id: "e1",
+        body: { prerequisites: { featureFlags: [] } },
+      });
+
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      const [url, options] = fetchSpy.mock.calls[0]!;
+      const urlStr = url instanceof URL ? url.toString() : String(url);
+      const init = options as RequestInit;
+      const headers = init.headers as Record<string, string>;
+
+      expect(urlStr).toContain("/fme/api/v4/feature-flag-definitions/child");
+      expect(urlStr).toContain("environment_id=e1");
+      expect(init.method?.toUpperCase()).toBe("PATCH");
+      expect(headers["Content-Type"]).toBe("application/merge-patch+json");
+      expect(init.body).toBe(JSON.stringify({ prerequisites: { featureFlags: [] } }));
+    });
+
+    it.each([
+      {
+        detail: "One or more fields failed validation",
+        errors: [{
+          errorType: "requiredField",
+          title: "Required field missing",
+          detail: "Field 'flagName' is required",
+          field: "flagName",
+        }],
+        flagName: "",
+        expected: "One or more fields failed validation — Required field missing: Field 'flagName' is required",
+      },
+      {
+        detail: "Prerequisite feature flag 'parent_a' does not exist in environment: production",
+        errors: undefined,
+        flagName: "parent_a",
+        expected: "Prerequisite feature flag 'parent_a' does not exist in environment: production",
+      },
+    ])("preserves v4 validation detail for prerequisite '$flagName'", async ({ detail, errors, flagName, expected }) => {
+      const problem = {
+        type: "https://developer.harness.io/docs/api-reference/errors#validation-error",
+        status: 400,
+        title: "Validation Error",
+        errorType: "validationError",
+        detail,
+        errors,
+      };
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify(problem), {
+        status: 400,
+        headers: { "Content-Type": "application/problem+json" },
+      }));
+
+      const config = makeConfig();
+      const registry = new Registry(config);
+      await expect(registry.dispatch(new HarnessClient(config), "fme_feature_flag_definition", "update", {
+        org_id: "o1",
+        project_id: "p1",
+        feature_flag_name: "child",
+        environment_id: "production",
+        body: { prerequisites: { featureFlags: [{ flagName, acceptedTreatments: ["on"] }] } },
+      })).rejects.toMatchObject({ statusCode: 400, message: expected });
+    });
+  });
 });

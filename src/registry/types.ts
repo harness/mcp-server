@@ -3,6 +3,17 @@
  */
 
 import type { RequestOptions } from "../client/types.js";
+import type { ResourceCodeSpec } from "../code-engine/types.js";
+
+export type {
+  AddressableCollectionSpec,
+  CodeFormat,
+  DynamicExpressionFlavor,
+  ResourceCodeSpec,
+  YamlChildContainerRule,
+  YamlNodeVariantRule,
+  YamlTreeGrammarSpec,
+} from "../code-engine/types.js";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -25,6 +36,14 @@ export type RetryPolicy =
 export interface OperationPolicy {
   risk: RiskLevel;
   retryPolicy: RetryPolicy;
+  /** Boolean parameter that escalates this write to destructive when enabled. */
+  destructiveWhen?: string;
+}
+
+export function resolveOperationRisk(policy: OperationPolicy, input: Readonly<Record<string, unknown>>): RiskLevel {
+  if (!policy.destructiveWhen) return policy.risk;
+  const value = input[policy.destructiveWhen];
+  return value === undefined || value === false || value === "false" ? policy.risk : "destructive";
 }
 
 /**
@@ -100,6 +119,7 @@ export interface RegistryDispatchInterface {
   readonly orgId: string | undefined;
   /** Default project identifier from config, when set. */
   readonly projectId: string | undefined;
+  readonly baseUrl: string;
 }
 
 /**
@@ -179,6 +199,7 @@ export type ToolsetName =
   | "ai-evals"
   | "observability-evaluations"
   | "incidents"
+  | "investigations"
   | "alerts"
   | "deploys"
   | "timelines"
@@ -186,6 +207,7 @@ export type ToolsetName =
   | "release-management"
   | "vibe"
   | "appsec"
+  | "ti"
   | "knowledge-graph"
   | "semantic-layer"
   | "unified-search"
@@ -213,6 +235,8 @@ export interface BodyFieldSpec {
   fields?: BodyFieldSpec[];
   /** For "array" type: item type description */
   itemType?: string;
+  /** Allowed values for a constrained "string" field. Advisory, surfaced by harness_describe. */
+  enum?: string[];
 }
 
 /**
@@ -374,6 +398,8 @@ export interface EndpointSpec {
   responseExtractor?: (raw: unknown, input?: Record<string, unknown>) => unknown;
   /** Request JSON, binary, or a bounded JSON SSE batch. */
   responseType?: "json" | "buffer" | "sse";
+  /** Maximum response size in bytes when responseType is buffer. */
+  maxResponseBytes?: number;
   /** Required with responseType=sse; explicitly declares this endpoint's batch policy. */
   sseLimits?: RequestOptions["sseLimits"];
   /** Description shown in harness_describe output */
@@ -404,6 +430,11 @@ export interface EndpointSpec {
    */
   skipScopeBodyInjection?: boolean;
   /**
+   * When true, do not attach `openInHarness` to this endpoint's result. Use for
+   * actions whose response is not the resource itself (e.g. policy dry_run).
+   */
+  skipDeepLink?: boolean;
+  /**
    * HTTP statuses this endpoint documents as caused by the request itself (e.g. 405 for an unsupported
    * package type, 409 for a conflict). They return as a tool error the agent can act on, not a protocol
    * InternalError. 400 and 404 already do.
@@ -411,6 +442,8 @@ export interface EndpointSpec {
   userFixableStatuses?: number[];
   /** Override HARNESS_API_TIMEOUT_MS for this endpoint only (milliseconds). */
   timeoutMs?: number;
+  /** Pure check on merged input before confirmation and again at dispatch, before any preflight I/O. */
+  validateInput?: (input: Readonly<Record<string, unknown>>) => void;
   /** Declares the risk level and retry behavior for this operation. */
   operationPolicy: OperationPolicy;
   /**
@@ -602,6 +635,13 @@ export interface ResourceDefinition {
    * consumed outside this process via `harness_describe(resource_type=...)`.
    */
   reviewCard?: ReviewCardSpec;
+  /**
+   * Optional declarative Resource-as-Code metadata configuring scoped inspection
+   * (`harness_get` `view='outline'` / `select`) and structured patching
+   * (`harness_update` `patches` / `dry_run` / `preview_token`).
+   * Pure JSON data (no functions) — surfaced via `harness_describe`.
+   */
+  codeSpec?: ResourceCodeSpec;
   /** Execution guidance for LLMs. Describes how to discover and provide runtime inputs. */
   executeHint?: string;
   /** CRUD endpoint mappings */

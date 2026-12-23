@@ -3426,85 +3426,48 @@ const schema: Record<string, any> = {
           },
           "ServiceV1": {
             "title": "ServiceV1",
-            "description": "Service configuration for CD stages. Supports multiple formats.",
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "Service identifier reference."
-              },
-              {
-                "type": "object",
-                "required": [
-                  "id"
-                ],
-                "properties": {
-                  "type": {
-                    "description": "Service swimlane hint for the single service.",
-                    "$ref": "#/definitions/pipeline_v1/stages/unified/ServiceType"
-                  },
-                  "id": {
-                    "description": "Service identifier.",
-                    "type": "string"
-                  },
-                  "ref": {
-                    "description": "Git branch for the service configuration.",
-                    "type": "string"
-                  },
-                  "with": {
-                    "description": "Service input overrides.",
-                    "$ref": "#/definitions/pipeline_v1/common/WithInputs"
-                  },
-                  "on-failure": {
-                    "description": "Failure strategy for this service. Overrides the stage-level failure strategy.",
-                    "$ref": "#/definitions/pipeline_v1/common/OnFailure"
-                  }
-                },
-                "additionalProperties": false
-              },
-              {
-                "type": "object",
-                "required": [
-                  "items"
-                ],
-                "properties": {
-                  "type": {
-                    "description": "Service swimlane hint applied to the multi-service group.",
-                    "$ref": "#/definitions/pipeline_v1/stages/unified/ServiceType"
-                  },
-                  "items": {
-                    "description": "List of services for multi-service deployment. Can be a fixed list or a single runtime input for the whole list.",
-                    "oneOf": [
-                      {
-                        "type": "array",
-                        "items": {
-                          "$ref": "#/definitions/pipeline_v1/stages/unified/ServiceItem"
-                        }
-                      },
-                      {
-                        "$ref": "#/definitions/pipeline_v1/common/Expression"
-                      }
-                    ]
-                  },
-                  "parallel": {
-                    "description": "Execute services in parallel (all at once). Defaults to false, so services run one at a time (serially) unless set to true.",
-                    "oneOf": [
-                      {
-                        "type": "boolean",
-                        "default": false
-                      },
-                      {
-                        "$ref": "#/definitions/pipeline_v1/common/Expression"
-                      }
-                    ]
-                  },
-                  "on-failure": {
-                    "description": "Failure strategy for this service group. Overrides the stage-level failure strategy.",
-                    "$ref": "#/definitions/pipeline_v1/common/OnFailure"
-                  }
-                },
-                "additionalProperties": false
-              }
+            "description": "Service configuration for CD stages. Always uses the items form, for single and multi service alike: a fixed list of services (each an identifier, an expression, or an object with id and optional input overrides), or a single runtime input for the whole list.",
+            "type": "object",
+            "required": [
+              "items"
             ],
+            "properties": {
+              "type": {
+                "description": "Service swimlane hint applied to the multi-service group.",
+                "$ref": "#/definitions/pipeline_v1/stages/unified/ServiceType"
+              },
+              "items": {
+                "description": "List of services, for single and multi service deployment alike. Can be a fixed list or a single runtime input for the whole list.",
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/pipeline_v1/stages/unified/ServiceItem"
+                    }
+                  },
+                  {
+                    "$ref": "#/definitions/pipeline_v1/common/Expression"
+                  }
+                ]
+              },
+              "parallel": {
+                "description": "Execute services in parallel (all at once). Defaults to false, so services run one at a time (serially) unless set to true.",
+                "oneOf": [
+                  {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  {
+                    "$ref": "#/definitions/pipeline_v1/common/Expression"
+                  }
+                ]
+              },
+              "on-failure": {
+                "description": "Failure strategy for this service group. Overrides the stage-level failure strategy.",
+                "$ref": "#/definitions/pipeline_v1/common/OnFailure"
+              }
+            },
+            "additionalProperties": false,
             "$schema": "http://json-schema.org/draft-07/schema#"
           },
           "ServiceType": {
@@ -3562,48 +3525,8 @@ const schema: Record<string, any> = {
           },
           "EnvironmentV1": {
             "title": "EnvironmentV1",
-            "description": "Environment configuration for CD stages.",
+            "description": "Environment configuration for CD stages. Single and multi environment selection always uses the items form; environment groups use the group form and filtered selections use the filters form.",
             "oneOf": [
-              {
-                "description": "Harness expression that resolves to the environment configuration.",
-                "$ref": "#/definitions/pipeline_v1/common/Expression"
-              },
-              {
-                "type": "object",
-                "required": [
-                  "id"
-                ],
-                "properties": {
-                  "id": {
-                    "description": "Environment identifier.",
-                    "type": "string"
-                  },
-                  "all-infra": {
-                    "description": "Deploy to all infrastructures in the environment. With a `deploy-to` runtime input sibling, every infrastructure is preselected in the run form; with no `deploy-to` sibling, deploys to all without prompting.",
-                    "oneOf": [
-                      {
-                        "type": "boolean"
-                      },
-                      {
-                        "$ref": "#/definitions/pipeline_v1/common/Expression"
-                      }
-                    ]
-                  },
-                  "deploy-to": {
-                    "description": "Infrastructure(s) to deploy to.",
-                    "$ref": "#/definitions/pipeline_v1/stages/unified/DeployTo"
-                  },
-                  "ref": {
-                    "description": "Git branch for the environment configuration.",
-                    "type": "string"
-                  },
-                  "on-failure": {
-                    "description": "Failure strategy for this environment. Overrides the stage-level failure strategy.",
-                    "$ref": "#/definitions/pipeline_v1/common/OnFailure"
-                  }
-                },
-                "additionalProperties": false
-              },
               {
                 "type": "object",
                 "required": [

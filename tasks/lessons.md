@@ -229,6 +229,26 @@
 - **Rule**: When an API is more lenient than the UI route, a deep link built from caller input is only as good as that input. Resolve the canonical identifier, prefer omitting a link to emitting a known-broken one, and keep the extra lookup off the common path. Registry path encoding must use `encodePathSegment` (path-security test enforces it).
 - **Note**: Code list operations return bare arrays, so the registry attaches no per-item `openInHarness` for them (a property on the array is dropped when serialized). The resolver skips array results to avoid a pointless lookup.
 
+## Resource-as-Code Previews Must Bind Effective Scope End-to-End
+- **Issue**: Preview-token verification accepted `resourceScope` but did not compare it, and scope was absent from idempotency keys. Normalizing only one side would also make an omitted default scope differ from an explicit equivalent scope.
+- **Fix**: Resolve the update-effective scope before issuing or verifying a preview, include it in token verification and both receipt lookup/recording, and test cross-scope rejection plus default/explicit-scope replay through `harness_update`.
+- **Rule**: Every field described as binding a signed preview must participate in verification and idempotency. Test the public write path and assert a scope mismatch performs zero writes.
+
+## Optional Execution Engines Must Stay Out of Tool Registration
+- **Issue**: Static imports from ordinary tool modules into the Resource-as-Code orchestrator pulled codecs and generated schemas into unrelated schema-registration tests, exceeding the default timeout.
+- **Fix**: Import lightweight error/token modules directly and dynamically import the orchestrator only on inspect, patch, preview, and detailed-describe paths. Add an import-boundary standards test.
+- **Rule**: Tool registration and startup must not depend on optional execution engines. Do not mask module-graph regressions by only increasing test timeouts.
+
+## Registry and Alias Composition Must Fail Before Dispatch
+- **Issue**: A structural test could report current duplicates, but `Registry` still used last-write-wins map insertion and object spreads for aliases, allowing future definitions or alias sources to redirect calls silently.
+- **Fix**: Reject duplicate enabled canonical names, conflicting alias composition/inversion, alias shadowing, and dangling targets during construction. Keep disabled-toolset duplicates isolated from the active configuration.
+- **Rule**: Structural catalog tests supplement runtime guards; they do not replace them. Every name that can change dispatch routing needs fail-fast collision validation and a public construction-path regression.
+
+## Lazy Loading Must Cover Transitive Imports
+- **Issue**: Moving the code-engine import into `harness_describe` moved schema compilation into a five-second test body, but the engine still statically imported schema barrels through `auto-spec` and `schema-validator`; Node 20 CI timed out. The first import guard missed those engine-internal paths.
+- **Fix**: Use the lightweight catalog for auto-inference and codec capabilities for describe, dynamically load schema bodies only during actual validation, scan engine files with the same import guard, and remove the orphaned entity-schema preloader. Normalize blank `resource_scope` to the same default used by Registry.
+- **Rule**: A lazy boundary is incomplete until transitive imports are inspected and the exact public handler test passes with its original timeout on the slowest supported Node runtime. Do not merely relocate an eager import into a request/test body.
+
 ## Map a Write's Backend Semantics Before Choosing the Tool It Goes Through
 - **Issue**: HAR metadata has a POST upsert, a PUT full replace and one account-wide `DELETE /metadata/{id}`. The first draft put the upsert on `update`, which `structural-validation.test.ts` rejects (update must be PUT or PATCH), and registered the shared delete on four resource types, which `registry-contract.test.ts` rejects as a duplicate static endpoint. Mapping the PUT to `harness_update` instead would have let "set env=prod" wipe every other manual key.
 - **Fix**: Upsert is `create` (POST), full replace is an explicit `replace` action, and the shared delete is allowlisted with a reason: each owner resource registers it so the preflight can check the entry belongs to the entity named and is not system-generated (the backend deletes any id in the account and silently no-ops on AUTO entries).
@@ -238,3 +258,22 @@
 - **Issue**: `@modelcontextprotocol/core/ext/skills` enforces the Agent Skills rule that `frontmatter.metadata` maps strings to strings (`Record<string, string>`), so YAML arrays (`toolsets: [...]`) or booleans (`requires_write: true`) inside `metadata` fail strict `SkillCatalog.load()`. In addition, `2026-07-28` HTTP `resources/read` requests require `"Mcp-Name": uri` per SEP-2243 (`MCP_NAME_HEADER_SOURCE["resources/read"] = "uri"`), and bundled NG entity schemas contain nested `"$schema"` keys inside `definitions` that break Ajv v8 unless nested `"$schema"` keys are stripped before `ajv.compile()`.
 - **Fix**: Encode list/boolean skill governance metadata as strings (`toolsets: "pipelines,..."`, `requires-write: "true"`) parsed via `parseMetadataCsv`, include `"Mcp-Name": uri` on `2026-07-28` `resources/read` conformance tests, strip non-root `"$schema"` keys in `tests/helpers/skill-linter.ts`, and include `scripts/build-skills.mjs` in `Dockerfile`'s pre-build `COPY` list.
 - **Rule**: Always run `SkillCatalog.load(..., { strict: true })` during `pnpm build` (`scripts/build-skills.mjs`) and check `Dockerfile` stage `COPY` lists whenever adding a script invoked by `pnpm build`.
+
+## Verify the Release Target of Stacked PRs
+- **Issue**: A child PR merged into a feature branch after its parent landed, so the default branch and published package did not contain the child changes.
+- **Rule**: Check the actual merge target, default-branch tree and published package contents before reporting a change as shipped. A merged PR is not release evidence.
+
+## Validate skill calls, not just names
+- **Issue**: Valid FME resource names hid missing filters and an unsupported get argument. A destructive replacement was described only in Markdown.
+- **Rule**: Check example arguments against registered inputs and required registry fields. Exercise policy and evidence retrieval through MCP without relying on skill discovery.
+
+## Profile cold schema compilation in the skills linter
+- **Issue**: Compiling the annotated pipeline examples exceeded the five-second contract test timeout on Node 20 CI.
+- **Rule**: For schemas used by only a few examples, favor fast compilation over generated-code optimization. Check both valid and invalid examples on the oldest supported Node version before changing a timeout.
+
+- When an optional selector narrows a pipeline run, reject it on unsupported actions before approval. Verify the selected-run JSON body by exact equality so generic scope injection cannot add undocumented fields.
+
+## Describe Backend Behavior Only After Seeing It Live
+- **Issue**: Investigation and incident action descriptions promised a `created` flag on start, `truncated=true` on long Slack replies, and template-only action-item restrictions. Unit tests passed because the mocked responses were written from the same descriptions, but the live backend sent no `created`, never set `truncated`, and no product flow creates template action items.
+- **Fix**: Exercised every new action against a dev backend, fixed the backend for `created` and `truncated`, and removed the template action-item language.
+- **Rule**: Before describing a response field or restriction, see it in a live response or trace it to the backend handler. Write test fixtures from real responses rather than from the description. Leave out rules for states the product can't reach.

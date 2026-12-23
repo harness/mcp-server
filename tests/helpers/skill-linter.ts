@@ -19,7 +19,7 @@ import {
   DEPRECATED_RESOURCE_TYPE_ALIASES,
   Registry,
 } from "../../src/registry/index.js";
-import type { OperationName } from "../../src/registry/types.js";
+import { lintSkillCalls, registeredInputs } from "./skill-calls.js";
 import { SCHEMAS, VALID_SCHEMAS } from "../../src/data/schemas/index.js";
 import { ENTITY_BUNDLED_SCHEMAS } from "../../src/data/schemas/entities/index.js";
 import {
@@ -41,6 +41,7 @@ export type SkillLintRuleCode =
   | "L2_DEPRECATED_ALIAS"
   | "L2_RESOURCE_TYPE"
   | "L2_OPERATION"
+  | "L2_ARGUMENTS"
   | "L2_SCHEMA_URI"
   | "L3_CODE_SYNTAX"
   | "L3_SCHEMA_VALIDATION"
@@ -67,20 +68,6 @@ export interface SkillLintOptions {
   registry?: Registry;
 }
 
-export const ALLOWED_MCP_TOOLS = new Set([
-  "harness_list",
-  "harness_get",
-  "harness_create",
-  "harness_update",
-  "harness_delete",
-  "harness_execute",
-  "harness_diagnose",
-  "harness_search",
-  "harness_describe",
-  "harness_status",
-  "harness_schema",
-]);
-
 const VALID_TOOLSETS = new Set<string>(ALL_TOOLSET_NAMES);
 const VALID_SCHEMA_URI_NAMES = new Set<string>(VALID_SCHEMAS);
 const ALL_BUNDLED_SCHEMAS: Record<string, Record<string, unknown>> = {
@@ -94,8 +81,8 @@ const STOPWORDS = new Set([
   "harness", "create", "update", "manage", "configure", "requested", "asked",
 ]);
 
-function createDefaultFullRegistry(): Registry {
-  return new Registry({
+function fullConfig(): ConstructorParameters<typeof Registry>[0] {
+  return {
     HARNESS_API_KEY: "pat.lint.testtoken.testsecret",
     HARNESS_ACCOUNT_ID: "lint",
     HARNESS_BASE_URL: "https://app.harness.io",
@@ -103,13 +90,13 @@ function createDefaultFullRegistry(): Registry {
     HARNESS_API_TIMEOUT_MS: 30_000,
     HARNESS_MAX_RETRIES: 3,
     LOG_LEVEL: "error",
-  } as ConstructorParameters<typeof Registry>[0]);
+  } as ConstructorParameters<typeof Registry>[0];
 }
 
 let cachedDefaultRegistry: Registry | undefined;
 function getFullRegistry(): Registry {
   if (!cachedDefaultRegistry) {
-    cachedDefaultRegistry = createDefaultFullRegistry();
+    cachedDefaultRegistry = new Registry(fullConfig());
   }
   return cachedDefaultRegistry;
 }
@@ -160,7 +147,13 @@ function validateAgainstBundledSchema(
 
   let validator = compiledSchemaValidators.get(schemaKey);
   if (!validator) {
-    const ajv = new Ajv({ strict: false, validateSchema: false, allErrors: true });
+    const ajv = new Ajv({
+      strict: false,
+      validateSchema: false,
+      allErrors: true,
+      inlineRefs: false,
+      code: { optimize: false },
+    });
     addFormats(ajv);
     const cleaned = cleanSchemaForAjv(rawSchema, true) as Record<string, unknown>;
     const validateFn = ajv.compile(cleaned);
@@ -277,6 +270,7 @@ export async function lintSkillFiles(
   const findings: SkillLintFinding[] = [];
   const registry = options?.registry ?? getFullRegistry();
   const canonicalResourceTypes = new Set(registry.getAllResourceTypes());
+  const inputs = registeredInputs(registry, fullConfig());
   const encoder = new TextEncoder();
 
   // Group files by top-level skill folder
@@ -313,6 +307,7 @@ export async function lintSkillFiles(
   const resourceOwners = new Map<string, string>();
 
   // Layer 1 (file/module hygiene, frontmatter, per-skill budgets, relative links)
+  let catalogBytes = 0;
   for (const [skillName, skillFiles] of bySkill) {
     if (skillFiles.size > SKILL_BUDGETS.MAX_FILES_PER_SKILL) {
       findings.push({
@@ -344,11 +339,12 @@ export async function lintSkillFiles(
           message: "Skill file must end with a trailing newline ('\\n')",
         });
       }
-      if (byteLen > SKILL_BUDGETS.MAX_FILE_BYTES) {
+      const fileLimit = relPath.startsWith("modules/") ? SKILL_BUDGETS.MAX_MODULE_BYTES : SKILL_BUDGETS.MAX_FILE_BYTES;
+      if (byteLen > fileLimit) {
         findings.push({
           code: "L1_BUDGET",
           path: fullKey,
-          message: `File size ${byteLen} B exceeds ${SKILL_BUDGETS.MAX_FILE_BYTES} B limit`,
+          message: `File size ${byteLen} B exceeds ${fileLimit} B limit`,
         });
       }
 
@@ -400,6 +396,7 @@ export async function lintSkillFiles(
       }
     }
 
+    catalogBytes += skillBytes;
     if (skillBytes > SKILL_BUDGETS.MAX_SKILL_BYTES) {
       findings.push({
         code: "L1_BUDGET",
@@ -473,7 +470,7 @@ export async function lintSkillFiles(
                   : allowedToolsRaw.split(/[\s,]+/).filter(Boolean);
             for (const toolEntry of allowedList) {
               const m = /^mcp__harness__([a-z_]+)$/.exec(toolEntry);
-              if (!m || !ALLOWED_MCP_TOOLS.has(m[1]!)) {
+              if (!m || !inputs.has(m[1]!)) {
                 findings.push({
                   code: "L5_PRIVILEGE_ESCALATION",
                   path: `${skillName}/SKILL.md`,
@@ -575,7 +572,7 @@ export async function lintSkillFiles(
       let tm: RegExpExecArray | null;
       while ((tm = toolMentionRe.exec(parts.body)) !== null) {
         const name = tm[1]!;
-        if (ALLOWED_MCP_TOOLS.has(name) || canonicalResourceTypes.has(name)) continue;
+        if (inputs.has(name) || canonicalResourceTypes.has(name)) continue;
         // Ignore YAML example identifier values on lines like `identifier: harness_...` or `projectIdentifier: ...`
         const before = parts.body.slice(Math.max(0, tm.index - 24), tm.index);
         if (/(?:identifier|name|repo|id)\s*:\s*["']?$/i.test(before)) continue;
@@ -606,44 +603,7 @@ export async function lintSkillFiles(
         }
       }
 
-      const callRe = /\bharness_(list|get|create|update|delete|execute)\s*\(([^)]+)\)/g;
-      let cm: RegExpExecArray | null;
-      while ((cm = callRe.exec(parts.body)) !== null) {
-        const op = cm[1]! as OperationName;
-        const argsText = cm[2]!;
-        const innerRt = /\bresource_type\s*[:=]\s*["'`]([^"'`]+)["'`]/.exec(argsText)?.[1]?.trim();
-        if (!innerRt || (innerRt.startsWith("<") && innerRt.endsWith(">"))) continue;
-        if (!canonicalResourceTypes.has(innerRt)) continue;
-
-        const def = registry.getResource(innerRt);
-        if (op === "execute") {
-          const actions = def.executeActions ? Object.keys(def.executeActions) : [];
-          if (actions.length === 0) {
-            findings.push({
-              code: "L2_OPERATION",
-              path: fullKey,
-              message: `resource_type '${innerRt}' does not support 'harness_execute'`,
-            });
-            continue;
-          }
-          const actionName = /\baction\s*[:=]\s*["'`]([^"'`]+)["'`]/.exec(argsText)?.[1]?.trim();
-          if (actionName && !(actionName.startsWith("<") && actionName.endsWith(">"))) {
-            if (!def.executeActions || !(actionName in def.executeActions)) {
-              findings.push({
-                code: "L2_OPERATION",
-                path: fullKey,
-                message: `resource_type '${innerRt}' has no execute action '${actionName}'`,
-              });
-            }
-          }
-        } else if (!registry.supportsOperation(innerRt, op)) {
-          findings.push({
-            code: "L2_OPERATION",
-            path: fullKey,
-            message: `resource_type '${innerRt}' does not support 'harness_${op}'`,
-          });
-        }
-      }
+      findings.push(...lintSkillCalls(parts.body, fullKey, registry, inputs));
 
       const schemaUriRe = /schema:\/\/\/([A-Za-z0-9._-]+)/g;
       let sum: RegExpExecArray | null;
@@ -787,6 +747,14 @@ export async function lintSkillFiles(
         }
       }
     }
+  }
+
+  if (catalogBytes > SKILL_BUDGETS.MAX_CATALOG_BYTES) {
+    findings.push({
+      code: "L1_BUDGET",
+      path: "skills/catalog",
+      message: `Materialized catalog size ${catalogBytes} B exceeds ${SKILL_BUDGETS.MAX_CATALOG_BYTES} B limit`,
+    });
   }
 
   // Layer 1: Total catalog frontmatter byte budget & strict SDK load

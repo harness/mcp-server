@@ -1,6 +1,6 @@
 {
   "name": "harness-mcp-v2",
-  "version": "3.2.44",
+  "version": "3.2.47",
   "description": "Give AI agents full access to the Harness.io platform — manage pipelines, deployments, cloud costs, chaos engineering, feature flags, SEI, and 125+ resource types through 11 MCP tools",
   "type": "module",
   "main": "build/index.js",
@@ -19,6 +19,7 @@
     "build:apps": "vite build --config apps/harness-app/vite.config.ts",
     "smoke:pack": "node scripts/smoke-pack.mjs",
     "skills:baseline": "node scripts/skill-baseline.mjs",
+    "registry:manifest": "node scripts/export-registry-manifest.mjs",
     "dev": "tsc --watch",
     "start": "node build/index.js stdio",
     "start:http": "node build/index.js http",
@@ -106,7 +107,7 @@
     "chart.js": "^4.6.1",
     "preact": "^11.2.0",
     "typescript": "^5.7.3",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^4.1.12"
   },
   "overrides": {
@@ -122,7 +123,7 @@
       "@hono/node-server": ">=2.1.6",
       "express-rate-limit": ">=8.2.2",
       "ip-address": ">=10.7.4",
-      "vite": "^7.3.7",
+      "vite": "^7.3.8",
       "nanoid": "^3.3.18",
       "esbuild": ">=0.28.1",
       "postcss": ">=8.5.18",
@@ -131,7 +132,8 @@
       "body-parser": ">=2.4.0",
       "zod": ">=4.6.6",
       "sharp": ">=0.35.5",
-      "protobufjs": ">=8.6.0",
+      "protobufjs": "^8.8.1",
+      "semver@7": "^7.8.6",
       "adm-zip": ">=0.6.1",
       "@opentelemetry/core": ">=2.8.0",
       "qs": ">=6.16.1",

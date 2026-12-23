@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type { Registry } from "../registry/index.js";
 import type { HarnessClient } from "../client/harness-client.js";
 import { jsonResult, errorResult } from "../utils/response-formatter.js";
-import { SCHEMAS } from "../data/schemas/index.js";
+import { VALID_SCHEMAS, type SchemaName } from "../data/schemas/catalog.js";
 import type { SchemaEntry } from "../data/schemas/types.js";
 import { getExample, searchExamples, getExamplesForResource } from "../data/examples/index.js";
 import { createLogger } from "../utils/logger.js";
@@ -317,6 +317,20 @@ function staticSummaryHint(resourceType: string, sections: string[], kinds?: str
   );
 }
 
+const STATIC_AUTHORING_NOTES: Partial<Record<string, readonly string[]>> = {
+  pipeline: [
+    "Deployment stages (type: Deployment) require failureStrategies on stage alongside spec.",
+    "HarnessApproval steps require timeout and nest minimumCount + disallowPipelineExecutor inside spec.approvers (omit empty approverInputs).",
+    "CI Cloud stages use spec.platform + spec.runtime: { type: Cloud, spec: {} } (not spec.infrastructure); cloneCodebase: true requires pipeline.properties.ci.codebase.",
+    "Use YAML block scalars (|-) whenever command or script values contain ': '.",
+  ],
+  pipeline_v1: [
+    "Root pipeline uses id (never identifier, orgIdentifier, or projectIdentifier) and flat stages[] without stage:/step:/type: wrappers.",
+    "CD stages: use service: { items: [<id>] } and environment: { items: [{ id: <env> }] } even for one target. Put deploy-to on the environment item. An items list can be an expression (${{ ... }} or <+...>); environment also supports group or filters.",
+    "Parallel step items contain only parallel: { steps: [...] } with no sibling id or name; use |- block scalars when scripts contain ': '.",
+  ],
+};
+
 function getStaticSummary(schema: Record<string, unknown>, resourceType: string): Record<string, unknown> {
   const definitions = schema.definitions as Record<string, Record<string, unknown>> | undefined;
   const harnessRootDef = definitions?.[resourceType]?.[resourceType] as Record<string, unknown> | undefined;
@@ -335,6 +349,7 @@ function getStaticSummary(schema: Record<string, unknown>, resourceType: string)
       ? [...kinds, ...definitionKeys.filter((key) => !kinds.includes(key))]
       : definitionKeys;
   const typeEnum = kinds ? collectKindTypeEnums(schema, resourceType, kinds) : [];
+  const authoringNotes = STATIC_AUTHORING_NOTES[resourceType];
 
   return {
     resource_type: resourceType,
@@ -343,6 +358,7 @@ function getStaticSummary(schema: Record<string, unknown>, resourceType: string)
     available_sections: sections,
     ...(kinds && kinds.length > 0 ? { yaml_kinds: kinds } : {}),
     ...(typeEnum.length > 0 ? { type_enum: typeEnum } : {}),
+    ...(authoringNotes ? { authoring_notes: authoringNotes } : {}),
     hint: staticSummaryHint(resourceType, sections, kinds),
   };
 }
@@ -366,25 +382,21 @@ export function registerSchemaTool(
 ): void {
   if (additionalSchemas) {
     for (const key of Object.keys(additionalSchemas)) {
-      if (key in SCHEMAS || key === GRAPHQL_SCHEMA_RESOURCE_TYPE) {
+      if ((VALID_SCHEMAS as string[]).includes(key) || key === GRAPHQL_SCHEMA_RESOURCE_TYPE) {
         throw new Error(`additionalSchemas key '${key}' conflicts with a built-in schema name`);
       }
     }
   }
-
-  const allSchemas: Record<string, Record<string, unknown>> = additionalSchemas
-    ? {
-        ...SCHEMAS,
-        ...Object.fromEntries(Object.entries(additionalSchemas).map(([k, v]) => [k, v.schema])),
-      }
-    : { ...SCHEMAS };
 
   const liveFetcher = client ? createLiveSchemaFetcher(client) : undefined;
   // The CCM GraphQL schema is read over the API, so it needs a client and the ccm toolset.
   const ccmEnabled = !_registry || _registry.getAllToolsets().some((t) => t.name === GRAPHQL_SCHEMA_TOOLSET);
   const graphqlFetcher = client && ccmEnabled ? createGraphqlSchemaFetcher(client) : undefined;
   const availableSchemas = [
-    ...listAvailableSchemaNames(Object.keys(allSchemas), liveFetcher),
+    ...listAvailableSchemaNames(
+      [...VALID_SCHEMAS, ...Object.keys(additionalSchemas ?? {})],
+      liveFetcher,
+    ),
     ...(graphqlFetcher ? [GRAPHQL_SCHEMA_RESOURCE_TYPE] : []),
   ];
   const hasLiveEntities = liveFetcher !== undefined;
@@ -398,7 +410,7 @@ export function registerSchemaTool(
         "secret, and infrastructure schemas are fetched live from NG /yaml-schema (pass scope, org_id, project_id). " +
         "release_process and release_activity schemas are fetched live from /gateway/rmg/api/yamlSchema. " +
         (graphqlFetcher
-          ? `${GRAPHQL_SCHEMA_RESOURCE_TYPE} is the CCM GraphQL schema: no path lists queries, path=<query, type or Type.field> expands one. `
+          ? `${GRAPHQL_SCHEMA_RESOURCE_TYPE}: no path lists queries; path expands one. `
           : "") +
         "Use without path for a summary of fields and available sections. " +
         "Use with path to drill into a specific section. " +
@@ -566,7 +578,8 @@ export function registerSchemaTool(
           });
         }
 
-        const schema = allSchemas[args.resource_type];
+        const schema = additionalSchemas?.[args.resource_type]?.schema
+          ?? (await import("../data/schemas/index.js")).SCHEMAS[args.resource_type as SchemaName];
         if (!schema) {
           return errorResult(`Unknown schema: ${args.resource_type}`);
         }

@@ -5,6 +5,7 @@ import { RateLimiter } from "../../src/utils/rate-limiter.js";
 import { HarnessApiError } from "../../src/utils/errors.js";
 import type { Config } from "../../src/config.js";
 import { getVersion } from "../../src/utils/cli.js";
+import { setLogLevel } from "../../src/utils/logger.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -34,6 +35,7 @@ describe("HarnessClient", () => {
   });
 
   afterEach(() => {
+    setLogLevel("info");
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -117,6 +119,30 @@ describe("HarnessClient", () => {
         "beta:pat.beta.token.secret",
       ]));
       expect(client.account).toBe("test-account");
+    });
+  });
+
+  describe("response debug logging", () => {
+    it("redacts nested SDK-key credentials without changing the returned create response", async () => {
+      setLogLevel("debug");
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      const response = { entity: { name: "checkout", key: "created-key-value", foreign_key: "env-1" } };
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify(response), { status: 200 }));
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+
+      const result = await client.request<typeof response>({
+        path: "/fme/api/v4/sdk-api-keys",
+        method: "POST",
+        body: { name: "checkout", type: "CLIENT_SIDE" },
+      });
+
+      expect(result).toEqual(response);
+      const entries = stderr.mock.calls.map(([line]) => JSON.parse(String(line)) as { msg?: string; body?: string });
+      const responseLog = entries.find((entry) => entry.msg === "Response body");
+      expect(responseLog).toBeDefined();
+      expect(JSON.parse(responseLog!.body!)).toEqual({
+        entity: { name: "checkout", key: "[REDACTED]", foreign_key: "env-1" },
+      });
     });
   });
 
@@ -1007,6 +1033,71 @@ describe("HarnessClient", () => {
       }
     });
 
+    it.each([400, 402, 409])("surfaces clean FME v4 problem+json detail for SDK-key %i errors", async status => {
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+      for (const method of ["request", "requestStream"] as const) {
+        fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+          type: "https://developer.harness.io/docs/api-reference/errors#sdk-api-key",
+          status,
+          title: "SDK key request failed",
+          errorType: "sdkApiKeyError",
+          detail: `SDK-key backend detail for ${status}`,
+        }), {
+          status,
+          headers: { "content-type": "application/problem+json" },
+        }));
+
+        await expect(client[method]({
+          path: "/fme/api/v4/sdk-api-keys",
+          method: "POST",
+          body: { name: "checkout", type: "SERVER_SIDE" },
+        })).rejects.toMatchObject({
+          message: `HTTP ${status} sdkApiKeyError: SDK-key backend detail for ${status}`,
+          statusCode: status,
+        });
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps raw generic 400 handling on a non-SDK-key path", async () => {
+      const body = { status: 400, title: "Bad Request", detail: "Backend detail" };
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify(body), { status: 400 }));
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+
+      await expect(client.request({ path: "/fme/api/v4/feature-flags", method: "POST", body: {} }))
+        .rejects.toMatchObject({ message: `HTTP 400: ${JSON.stringify(body)}`, statusCode: 400 });
+    });
+
+    it("preserves HTTP 403 guidance on the SDK-key path", async () => {
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify({
+        status: 403,
+        title: "Upstream title",
+        detail: "Upstream detail must not replace the guidance",
+      }), { status: 403 }));
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+
+      const error = await client.request({ path: "/fme/api/v4/sdk-api-keys" })
+        .then(() => { throw new Error("Expected failure"); }, err => err as HarnessApiError);
+      expect(error.message).toContain("HTTP 403 Forbidden");
+      expect(error.message).not.toContain("Upstream detail");
+      expect(error.message).not.toContain("Upstream title");
+    });
+
+    it.each([401, 403, 404])("preserves non-FME HTTP %i guidance", async status => {
+      fetchSpy.mockResolvedValue(new Response(JSON.stringify({
+        status,
+        title: "Upstream title",
+        detail: "Upstream detail must not replace the guidance",
+      }), { status }));
+      const client = new HarnessClient(makeConfig({ HARNESS_MAX_RETRIES: 0 }));
+
+      const error = await client.request({ path: "/ng/api/connectors" })
+        .then(() => { throw new Error("Expected failure"); }, err => err as HarnessApiError);
+      expect(error.message).toContain(`HTTP ${status}`);
+      expect(error.message).not.toContain("Upstream detail");
+      expect(error.message).not.toContain("Upstream title");
+    });
+
     describe("FME 422 problem+json errors (error-parsers.ts)", () => {
       const reject = async (body: unknown, status = 422, init: { path?: string; errorPath?: string; stream?: boolean } = {}) => {
         fetchSpy.mockResolvedValue(new Response(JSON.stringify(body), {
@@ -1085,6 +1176,20 @@ describe("HarnessClient", () => {
       it("handles an empty errors array", async () => {
         const err = await reject(governance([]));
         expect(err.message).toBe("Governance error");
+      });
+
+      it.each([
+        [403, "forbidden", "Only a listed approver can approve change request cr1"],
+        [404, "notFound", "Change request cr1 not found"],
+        [409, "invalidState", "Change request cr1 is PUBLISHED; only a REQUESTED change request can be approved"],
+      ])("change request %i keeps the API's errorType and detail", async (status, errorType, detail) => {
+        const err = await reject(
+          { title: "t", status, errorType, detail },
+          status,
+          { path: "/fme/api/v4/change-requests/cr1/approve" },
+        );
+        expect(err.statusCode).toBe(status);
+        expect(err.message).toBe(`HTTP ${status} ${errorType}: ${detail}`);
       });
 
       it("falls back to title when detail is missing", async () => {
