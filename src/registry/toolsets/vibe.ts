@@ -207,6 +207,12 @@ function vibeHasExpressionOrControl(value: unknown): boolean {
   return false;
 }
 
+function vibeHasUnsafeInteger(value: unknown): boolean {
+  if (typeof value === "number") return Number.isInteger(value) && !Number.isSafeInteger(value);
+  if (Array.isArray(value)) return value.some(vibeHasUnsafeInteger);
+  return isRecord(value) && Object.values(value).some(vibeHasUnsafeInteger);
+}
+
 function validateVibeConfigs(value: unknown): void {
   if (!isRecord(value)) throw new Error("configs must be an object keyed by default, preview, or production.");
   for (const [env, rawBlocks] of Object.entries(value)) {
@@ -234,6 +240,7 @@ function validateVibeConfigs(value: unknown): void {
           if (typeof child !== "number" || !Number.isSafeInteger(child) || child < 0) throw new Error(`${path} must be a non-negative whole number.`);
         } else if (!isRecord(child)) throw new Error(`${path} must be an object.`);
         if (vibeHasExpressionOrControl(child)) throw new Error(`${path} must not contain control characters or Harness expressions.`);
+        if (vibeHasUnsafeInteger(child)) throw new Error(`${path} contains an integer too large to send exactly; use at most ${Number.MAX_SAFE_INTEGER}.`);
       }
     }
     const runtimeConfigs = rawBlocks.runtimeConfigs;

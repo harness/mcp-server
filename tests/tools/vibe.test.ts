@@ -532,6 +532,34 @@ describe("Vibe Mode v2 phase-two public tool writes", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { hpa: { maxReplicas: 9007199254740992 } },
+    { resources: { limits: [{ cpu: 1 }, { cpu: 9007199254740992 }] } },
+    { workloads: { web: { ports: { offset: -9007199254740992 } } } },
+  ])("rejects nested integers that JSON cannot carry exactly before any request: %j", async appConfigs => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const result = await setup().call("harness_create", {
+      resource_type: "vibe_onboarding",
+      params: { space_id: spaceId, app_id: v2AppId, source_version_id: sourceVersionId },
+      body: { configs: { default: { appConfigs } } },
+    });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain(`configs.default.appConfigs.${Object.keys(appConfigs)[0]} contains an integer too large`);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("sends the largest safe integers and fractions in appConfigs unchanged", async () => {
+    const configs = { default: { appConfigs: { hpa: { max: Number.MAX_SAFE_INTEGER, min: Number.MIN_SAFE_INTEGER }, resources: { cpu: [0.5, 0] } } } };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(phase2Onboarding));
+    await setup().call("harness_create", {
+      resource_type: "vibe_onboarding",
+      params: { space_id: spaceId, app_id: v2AppId, source_version_id: sourceVersionId },
+      body: { configs },
+    });
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+    expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body)).configs).toEqual(configs);
+  });
+
   it("polls READY, ambiguous, and FAILED framework states without a write or prompt", async () => {
     const testCase = v2ToolCases.find(testCase => testCase.args.action === "framework_status")!;
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" });
