@@ -5593,6 +5593,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
       "release.action", "release.delete", "release.start", "release.trigger_subprocess",
       "release_group.set_auto_execute_on_schedule",
+      "release_process_input.create", "release_process_input.delete", "release_process_input.update",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
   });
