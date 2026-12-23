@@ -227,19 +227,15 @@ const ERROR_FIELD_ENRICHMENTS: Array<{ pathPrefix: string; field: string }> = [
 
 const MAX_ERROR_DETAIL_CHARS = 400;
 
-/** Preserve standard Harness errors; adapt Vibe's nested BFF envelope only on Vibe paths. */
 function parseApiError(body: string, path: string): Record<string, unknown> & { message?: string; code?: string | number; correlationId?: string } {
   let raw: unknown;
   try { raw = JSON.parse(body); } catch { return {}; }
   if (!isRecord(raw)) return {};
-  const nested = path.startsWith("/vibe/v1/") && isRecord(raw.error) ? raw.error : {};
-  const message = typeof raw.message === "string" ? raw.message : nested.message;
-  const code = raw.code ?? nested.code;
   return {
     ...raw,
-    message: typeof message === "string" ? message : undefined,
-    code: typeof code === "string" || typeof code === "number" ? code : undefined,
-    details: raw.details ?? (isRecord(nested.details) ? JSON.stringify(redactSensitiveFields(nested.details)) : nested.details),
+    message: typeof raw.message === "string" ? raw.message : undefined,
+    code: typeof raw.code === "string" || typeof raw.code === "number" ? raw.code : undefined,
+    details: raw.details,
     correlationId: typeof raw.correlationId === "string" ? raw.correlationId : undefined,
   };
 }
