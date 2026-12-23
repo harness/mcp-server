@@ -136,6 +136,25 @@ export const fmeChangeRequestErrorParser: ErrorParser = {
   },
 };
 
+const FME_ATTRIBUTE_PATH = /^\/fme\/api\/v4\/attributes(?:\/[^/]+)?$/;
+const FME_ATTRIBUTE_ERROR_STATUSES = new Set([400, 402, 403, 404, 409, 415]);
+
+/**
+ * FME attribute errors are problem+json with `detail`, `errorType`, and field-level `errors[]` but no
+ * `message`. Duplicate creates return only the generic "Resource already exists", so the errorType is kept.
+ */
+export const fmeAttributeErrorParser: ErrorParser = {
+  name: "fme-attribute",
+  match: ({ path, status }) => FME_ATTRIBUTE_ERROR_STATUSES.has(status) && FME_ATTRIBUTE_PATH.test(path),
+  parse(body, ctx) {
+    const parsed = parseFmeProblem(body, true);
+    const errorType = nonEmptyString(body.errorType);
+    if (!parsed?.message && !errorType) return parsed;
+    const base = parsed?.message ? `: ${parsed.message}` : "";
+    return { ...parsed, message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}${base}` };
+  },
+};
+
 const UNIFIED_SEARCH_HINTS: Record<number, { message: string; detail: string }> = {
   401: {
     message: "Unified search returned 401 Unauthorized",
@@ -189,6 +208,7 @@ export const ERROR_PARSERS: readonly ErrorParser[] = [
   fmeFlagDefinitionErrorParser,
   fmeSdkApiKeyErrorParser,
   fmeChangeRequestErrorParser,
+  fmeAttributeErrorParser,
   unifiedSearchErrorParser,
 ];
 
