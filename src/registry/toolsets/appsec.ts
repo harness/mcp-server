@@ -1,4 +1,5 @@
 import type { ToolsetDefinition, FilterFieldSpec } from "../types.js";
+import { HQL_EXECUTE_PATH } from "../query-service.js";
 import {
   appsecEntitiesListExtract,
   appsecEntityGetExtract,
@@ -427,7 +428,8 @@ export const appsecToolset: ToolsetDefinition = {
       displayName: "AppSec Security Event & Explorer",
       description:
         "Security event explorer (`explore` query) for DOMAIN_EVENT (security events & APIs under threat), " +
-        "PROTECTION_SPAN (threat requests), APPLICATION_ASSET (AI asset distribution), and SPAN (AI/GenAI traffic).",
+        "DETECTION_EVENT (fraud detections), PROTECTION_SPAN (threat requests), " +
+        "APPLICATION_ASSET (AI asset distribution), and SPAN (AI/GenAI traffic).",
       toolset: "appsec",
       scope: "account",
       product: "appsec",
@@ -438,7 +440,7 @@ export const appsecToolset: ToolsetDefinition = {
         {
           name: "scope",
           description: "Explorer scope (default: DOMAIN_EVENT)",
-          enum: ["DOMAIN_EVENT", "PROTECTION_SPAN", "APPLICATION_ASSET", "SPAN"],
+          enum: ["DOMAIN_EVENT", "DETECTION_EVENT", "PROTECTION_SPAN", "APPLICATION_ASSET", "SPAN"],
         },
         {
           name: "mode",
@@ -458,10 +460,16 @@ export const appsecToolset: ToolsetDefinition = {
         list: {
           method: "POST",
           path: GRAPHQL_PATH,
+          routeResolver: (input) => {
+            const scope = typeof input.scope === "string" ? input.scope.trim().toUpperCase() : "DOMAIN_EVENT";
+            return scope === "DETECTION_EVENT"
+              ? { path: HQL_EXECUTE_PATH, product: "harness" }
+              : { path: GRAPHQL_PATH, product: "appsec" };
+          },
           bodyBuilder: buildExploreListBody,
           responseExtractor: appsecExploreListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          description: "Explore security events, APIs under threat, AI asset distributions, or GenAI traffic spans",
+          description: "Explore security events, fraud detections, APIs under threat, AI asset distributions, or GenAI traffic spans",
         },
       },
     },

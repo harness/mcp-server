@@ -15,6 +15,7 @@ import {
   buildEntitiesQuery,
 } from "./queries.js";
 import { setAppSecDispatchContext } from "./extractors.js";
+import { buildDetectionEventHql, type HqlQuery } from "./hql.js";
 
 function toIsoMillisUtc(ms: number): string {
   return new Date(ms).toISOString();
@@ -147,6 +148,12 @@ function formatGraphqlLiteral(val: unknown): string {
     return String(val);
   }
   return JSON.stringify(val);
+}
+
+/** Request body for query-service. The extractor needs the column order to read the rows. */
+function hqlBody(input: Record<string, unknown>, { query, columns, offset }: HqlQuery): Record<string, unknown> {
+  setAppSecDispatchContext(input, { hqlResult: { columns, offset } });
+  return { query_string: query };
 }
 
 // ---------------------------------------------------------------------------
@@ -945,7 +952,7 @@ export function buildExploreListBody(input: Record<string, unknown>, config: Pat
         : "DOMAIN_EVENT";
   setAppSecDispatchContext(input, { exploreScope: scope });
 
-  const { startTime, endTime } = resolveAppSecTimeWindow(input, ONE_DAY_MS);
+  const { startTime, endTime, startMs, endMs } = resolveAppSecTimeWindow(input, ONE_DAY_MS);
   const { limit, offset } = resolveLimitAndOffset(input, 10);
 
   const filters: Array<Record<string, unknown>> = [];
@@ -962,17 +969,28 @@ export function buildExploreListBody(input: Record<string, unknown>, config: Pat
   if (typeof input.environment === "string" && input.environment.trim() !== "") {
     filters.push(attrFilter("environment", "IN", splitCsvOrArray(input.environment)));
   }
-  if (typeof input.service_name === "string" && input.service_name.trim() !== "") {
-    filters.push(attrFilter("serviceName", "IN", splitCsvOrArray(input.service_name)));
+  if (scope === "DETECTION_EVENT") {
+    for (const unsupported of ["service_name", "actor_id", "ip_address"]) {
+      if (typeof input[unsupported] === "string" && input[unsupported].trim() !== "") {
+        throw new Error(`${unsupported} is not supported for DETECTION_EVENT scope`);
+      }
+    }
+  } else {
+    if (typeof input.service_name === "string" && input.service_name.trim() !== "") {
+      filters.push(attrFilter("serviceName", "IN", splitCsvOrArray(input.service_name)));
+    }
+    if (typeof input.actor_id === "string" && input.actor_id.trim() !== "") {
+      filters.push(attrFilter("actorId", "IN", splitCsvOrArray(input.actor_id)));
+    }
+    if (typeof input.ip_address === "string" && input.ip_address.trim() !== "") {
+      filters.push(attrFilter("ipAddress", "IN", splitCsvOrArray(input.ip_address)));
+    }
   }
   if (typeof input.api_id === "string" && input.api_id.trim() !== "") {
     filters.push(attrFilter("apiId", "IN", splitCsvOrArray(input.api_id)));
-  }
-  if (typeof input.actor_id === "string" && input.actor_id.trim() !== "") {
-    filters.push(attrFilter("actorId", "IN", splitCsvOrArray(input.actor_id)));
-  }
-  if (typeof input.ip_address === "string" && input.ip_address.trim() !== "") {
-    filters.push(attrFilter("ipAddress", "IN", splitCsvOrArray(input.ip_address)));
+    if (scope === "DETECTION_EVENT") {
+      filters.push(attrFilter("endpointType", "EQUALS", "API"));
+    }
   }
 
   setAppSecDispatchContext(input, { appliedFilters: filters });
@@ -983,8 +1001,19 @@ export function buildExploreListBody(input: Record<string, unknown>, config: Pat
       ? ["assetType"]
       : scope === "SPAN"
         ? ["spanKind"]
-        : ["apiId", "apiName", "threatCategory", "eventStatus"];
+        : scope === "DETECTION_EVENT"
+          ? ["fraudPolicyId", "fraudPolicyName", "fraudCategory", "environment"]
+          : ["apiId", "apiName", "threatCategory", "eventStatus"];
   const groupByFields = explicitGroupBy.length > 0 ? explicitGroupBy : defaultGroupBy;
+
+  if (scope === "DETECTION_EVENT") {
+    const detectionFilters = filters.map((filter) => ({
+      key: (filter.keyExpression as { key: string }).key,
+      operator: String(filter.operator),
+      value: filter.value,
+    }));
+    return hqlBody(input, buildDetectionEventHql({ startMs, endMs, filterBy: detectionFilters, groupByFields, limit, offset }));
+  }
 
   const selections = [
     ...groupByFields.map((f) => `${f}: selection(expression: { key: "${f}" }) { value type }`),

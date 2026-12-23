@@ -2,6 +2,7 @@ import { encodePathSegment } from "../../utils/path.js";
 import { isRecord } from "../../utils/type-guards.js";
 import { HarnessApiError } from "../../utils/errors.js";
 import { redactSensitiveFields } from "../../utils/redact.js";
+import { readHqlRows, type HqlRows } from "./hql.js";
 import {
   APPSEC_DATATYPE_MAPPING,
   ONE_DAY_MS,
@@ -21,6 +22,7 @@ export interface AppSecDispatchContext {
   enumKeys?: string[];
   currentCount?: number;
   periodDays?: number;
+  hqlResult?: { columns: string[]; offset?: number };
 }
 
 const dispatchContextMap = new WeakMap<object, AppSecDispatchContext>();
@@ -212,6 +214,11 @@ export function unwrapAppSecGraphql(raw: unknown): Record<string, unknown> {
     throw new HarnessApiError(raw.error, 400);
   }
   return isRecord(raw.data) ? raw.data : raw;
+}
+
+function readHql(raw: unknown, input?: Record<string, unknown>): HqlRows {
+  const { columns, offset } = getAppSecDispatchContext(input).hqlResult ?? { columns: [] };
+  return readHqlRows(raw, columns, offset);
 }
 
 export function flattenAppSecResultRow(row: unknown): Record<string, unknown> {
@@ -515,13 +522,19 @@ export function appsecThreatActivityGetExtract(raw: unknown, input?: Record<stri
 }
 
 export function appsecExploreListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const data = unwrapAppSecGraphql(raw);
-  const explore = isRecord(data.explore) ? data.explore : {};
-  const results = Array.isArray(explore.results) ? explore.results : [];
-  const items = results.map((entry) => flattenAppSecResultRow(entry));
-  const total = typeof explore.total === "number" ? explore.total : items.length;
   const ctx = getAppSecDispatchContext(input);
   const exploreScope = ctx.exploreScope ?? "DOMAIN_EVENT";
+  let items: Record<string, unknown>[];
+  let total: number | undefined;
+  if (exploreScope === "DETECTION_EVENT") {
+    ({ rows: items, total } = readHql(raw, input));
+  } else {
+    const data = unwrapAppSecGraphql(raw);
+    const explore = isRecord(data.explore) ? data.explore : {};
+    const results = Array.isArray(explore.results) ? explore.results : [];
+    items = results.map((entry) => flattenAppSecResultRow(entry));
+    total = typeof explore.total === "number" ? explore.total : items.length;
+  }
   const urlScope = input?.mode === "apis_under_threat" ? "API_UNDER_THREAT" : exploreScope;
   const filterUrl = buildAppSecFilterUrl(urlScope, input);
   return {
