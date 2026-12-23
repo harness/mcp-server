@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import YAML from "yaml";
 import type { Config } from "../../src/config.js";
 import { HarnessClient } from "../../src/client/harness-client.js";
 import { Registry } from "../../src/registry/index.js";
@@ -8,32 +7,13 @@ import { vibeToolset } from "../../src/registry/toolsets/vibe.js";
 import { AuditManager } from "../../src/audit/manager.js";
 import type { AuditEvent } from "../../src/audit/types.js";
 import {
-  vibeLifecycleExtract,
-  vibeLifecycleEventsExtract,
-  vibePrepareExtract,
   vibeOnboardingStatusExtract,
+  vibeAppDeployExtract,
   vibeDeploymentListExtract,
   vibeStageLogsExtract,
   vibeLogsDownloadExtract,
   vibeFrameworkDetectExtract,
 } from "../../src/registry/extractors.js";
-
-const appId = "08aff27b-6108-4589-bc39-eb32f94c8d5e";
-const imported = { id: appId, name: "demo", source_type: "github", source_path: "repo", latest_execution_id: null, created_at: "2026-09-09T00:00:00Z" };
-const upload = {
-  projectId: appId,
-  sourceId: "source-1",
-  upload: { uploadId: "upload-1", expiresAt: "2026-09-09T01:00:00Z", files: [
-    { path: "app.zip", objectPath: "sources/a.zip", uploadUrl: "https://storage.example/a.zip?sig=a%2Bb&expires=123", method: "PUT", headers: { "Content-Type": "application/zip", "x-custom": "signed-value" }, expiresAt: "2026-09-09T01:00:00Z" },
-  ] },
-};
-const execution = { id: "exec-1", project_id: appId, status: "pending", error_message: null, created_at: "2026-09-09T00:00:00Z" };
-const progress = {
-  app: { id: appId, name: "demo", status: "building", approvalStatus: "pending", previewUrl: null, productionUrl: null, isOnboarded: false },
-  execution: { id: "exec-1", appId, type: "import_and_preview", status: "running", startedAt: "2026-09-09T00:00:00Z", triggeredBy: "user", stages: [] },
-  currentStageKey: null, overallPercent: 0, elapsedSeconds: 0, phase: "setting_up",
-};
-const event = { type: "heartbeat", payload: { percent: 0 }, at: "2026-09-09T00:00:00Z" };
 
 function config(overrides: Partial<Config> = {}): Config {
   return {
@@ -47,187 +27,6 @@ function config(overrides: Partial<Config> = {}): Config {
 
 function response(value: unknown): Response { return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } }); }
 
-describe("Vibe OpenAPI coverage", () => {
-  it("maps every operation from the supplied contract exactly once", () => {
-    const api = YAML.parse(readFileSync(new URL("../fixtures/vibe-bff-openapi.yaml", import.meta.url), "utf8"));
-    const expected = Object.entries(api.paths).flatMap(([path, methods]) => Object.keys(methods as object).map(method => `${method.toUpperCase()} ${api.servers[0].url}${path}`));
-    const specs = vibeToolset.resources
-      .filter(r => r.resourceType === "vibe_project" || r.resourceType === "vibe_app_lifecycle")
-      .flatMap(r => [...Object.values(r.operations), ...Object.values(r.executeActions ?? {})]);
-    expect(specs.map(s => `${s.method} ${s.path}`).sort()).toEqual(expected.sort());
-    expect(specs).toHaveLength(5);
-    expect(new Registry(config()).getAllResourceTypes()).toEqual([
-      "vibe_app",
-      "vibe_app_lifecycle",
-      "vibe_deployment",
-      "vibe_onboarding",
-      "vibe_project",
-      "vibe_space",
-    ]);
-  });
-
-  it("supports opt-in discovery and filtering without inventing additional legacy CRUD endpoints", () => {
-    const defaultTypes = new Registry(config({ HARNESS_TOOLSETS: undefined })).getAllResourceTypes();
-    expect(defaultTypes).not.toContain("vibe_project");
-    expect(defaultTypes).not.toContain("vibe_app");
-    expect(defaultTypes).not.toContain("vibe_space");
-    expect(new Registry(config({ HARNESS_TOOLSETS: "-vibe" })).getAllResourceTypes()).not.toContain("vibe_project");
-    const registry = new Registry(config());
-    expect(Object.keys(registry.getResource("vibe_project").operations)).toEqual(["create"]);
-    expect(Object.keys(registry.getResource("vibe_app_lifecycle").operations)).toEqual(["get"]);
-    expect(registry.searchResources("vibe").map(r => r.type)).toEqual(expect.arrayContaining(["vibe_project", "vibe_app_lifecycle"]));
-  });
-});
-
-describe("Vibe wire contracts through the registry and HTTP client", () => {
-  let fetchSpy: ReturnType<typeof vi.spyOn>;
-  beforeEach(() => { fetchSpy = vi.spyOn(globalThis, "fetch"); });
-  afterEach(() => { vi.restoreAllMocks(); });
-
-  const cases = [
-    { resource: "vibe_project", operation: "create", path: "/projects/import", method: "POST", body: { mode: "github_connector", connector_ref: "org.github", repository: "demo", options: { branch: "main", enabled: false } }, out: imported },
-    { resource: "vibe_project", operation: "prepare", path: "/projects/prepare", method: "POST", body: { name: "demo", file: { path: "app.zip", size_bytes: 0, content_type: null, md5: null } }, out: upload },
-    { resource: "vibe_project", operation: "deploy", path: "/projects/deploy", method: "POST", body: { project_id: appId }, out: execution },
-    { resource: "vibe_app_lifecycle", operation: "get", path: `/apps/${appId}/lifecycle`, method: "GET", body: undefined, out: progress },
-    { resource: "vibe_app_lifecycle", operation: "events", path: `/apps/${appId}/lifecycle/events`, method: "GET", body: undefined, out: event },
-  ];
-  it.each(cases)("$operation sends the exact path/body with no ambient scope leakage", async ({ resource, operation, path, method, body, out }) => {
-    fetchSpy.mockResolvedValue(operation === "events" ? new Response(`data: ${JSON.stringify(out)}\n\n`, { headers: { "Content-Type": "text/event-stream; charset=utf-8" } }) : response(out));
-    const cfg = config();
-    const registry = new Registry(cfg);
-    const client = new HarnessClient(cfg);
-    const input = { app_id: appId, body, org_id: "explicit-org", project_id: "harness-project" };
-    const result = operation === "get" || operation === "create"
-      ? await registry.dispatch(client, resource, operation, input)
-      : await registry.dispatchExecute(client, resource, operation, input);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchSpy.mock.calls[0]!;
-    expect(String(url)).toBe(`https://app.harness.io/vibe/v1${path}`);
-    expect(init?.method).toBe(method);
-    expect(init?.body).toBe(body === undefined ? undefined : JSON.stringify(body));
-    expect(init?.headers).toMatchObject({ "Harness-Account": "account", "x-api-key": cfg.HARNESS_API_KEY });
-    if (operation === "events") {
-      expect(init?.headers).toMatchObject({ Accept: "text/event-stream" });
-      expect(result).toEqual({ events: [event], stop_reason: "end" });
-    } else expect(result).toEqual(out);
-  });
-
-  it("forwards per-session OAuth bearer auth on the same Harness connection", async () => {
-    fetchSpy.mockResolvedValue(response(progress));
-    const cfg = config({ HARNESS_MCP_MODE: "oauth", HARNESS_API_KEY: "" });
-    const client = new HarnessClient(cfg);
-    client.setBearerTokenResolver(() => "session-token");
-    await new Registry(cfg).dispatch(client, "vibe_app_lifecycle", "get", { app_id: appId });
-    const headers = fetchSpy.mock.calls[0]![1]?.headers;
-    expect(headers).toMatchObject({ Authorization: "Bearer session-token" });
-    expect(headers).not.toHaveProperty("x-api-key");
-  });
-
-  it("keeps the team-tested PAT connection available when the toolset is opted in", async () => {
-    fetchSpy.mockResolvedValue(response(imported));
-    const cfg = config();
-    await new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_project", "create", { body: { mode: "github_link" } });
-    expect(fetchSpy.mock.calls[0]![1]?.headers).toMatchObject({ "x-api-key": cfg.HARNESS_API_KEY, "Harness-Account": "account" });
-  });
-
-  it("preserves additional prepare properties allowed by the OpenAPI", async () => {
-    fetchSpy.mockResolvedValue(response(upload));
-    const cfg = config();
-    const body = { name: "demo", extra: { enabled: false }, file: { path: "app.zip", size_bytes: 0, content_type: null, extra: { value: 0 } } };
-    await new Registry(cfg).dispatchExecute(new HarnessClient(cfg), "vibe_project", "prepare", { body });
-    expect(JSON.parse(fetchSpy.mock.calls[0]![1]!.body as string)).toEqual(body);
-  });
-
-  it.each([429, 500, 502, 503, 504])("does not retry the initial event connection on HTTP %s", async status => {
-    fetchSpy.mockResolvedValue(new Response(JSON.stringify({ error: { code: "UNAVAILABLE", message: "Try later" } }), { status }));
-    const cfg = config();
-    await expect(new Registry(cfg).dispatchExecute(new HarnessClient(cfg), "vibe_app_lifecycle", "events", { app_id: appId })).rejects.toMatchObject({ statusCode: status });
-    expect(fetchSpy).toHaveBeenCalledOnce();
-  });
-
-  it("does not reconnect after a stream abort, even when HTTP retries are enabled", async () => {
-    const body = new ReadableStream<Uint8Array>({ start(controller) { controller.error(new DOMException("Connection lost", "AbortError")); } });
-    fetchSpy.mockResolvedValue(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
-    const cfg = config();
-    await expect(new Registry(cfg).dispatchExecute(new HarnessClient(cfg), "vibe_app_lifecycle", "events", { app_id: appId }))
-      .rejects.toMatchObject({ statusCode: 502, message: "Event stream read failed" });
-    expect(fetchSpy).toHaveBeenCalledOnce();
-  });
-
-  it.each(["create", "prepare", "deploy"])("does not retry %s on a server error", async operation => {
-    fetchSpy.mockResolvedValue(new Response(JSON.stringify({ error: { code: "VIBE_FAILED", message: "Vibe rejected this operation" } }), { status: 503 }));
-    const cfg = config();
-    const registry = new Registry(cfg);
-    const client = new HarnessClient(cfg);
-    const body = operation === "create" ? { mode: "github_link" } : operation === "prepare" ? { name: "demo", file: { path: "a.zip" } } : { project_id: appId };
-    const call = operation === "create" ? registry.dispatch(client, "vibe_project", "create", { body }) : registry.dispatchExecute(client, "vibe_project", operation, { body });
-    await expect(call).rejects.toMatchObject({ message: "Vibe rejected this operation", harnessCode: "VIBE_FAILED", statusCode: 503 });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it("preserves nested BFF errors from the event endpoint", async () => {
-    fetchSpy.mockResolvedValue(new Response(JSON.stringify({ error: { code: "APP_NOT_FOUND", message: "App was not found" } }), { status: 404 }));
-    const cfg = config();
-    await expect(new Registry(cfg).dispatchExecute(new HarnessClient(cfg), "vibe_app_lifecycle", "events", { app_id: appId })).rejects.toMatchObject({ harnessCode: "APP_NOT_FOUND", statusCode: 404, message: "App was not found" });
-  });
-
-  it("encodes app path identifiers and rejects unsupported resource scopes", async () => {
-    fetchSpy.mockResolvedValue(response(progress));
-    const cfg = config();
-    const registry = new Registry(cfg);
-    const client = new HarnessClient(cfg);
-    await registry.dispatch(client, "vibe_app_lifecycle", "get", { app_id: "app /?#" });
-    expect(String(fetchSpy.mock.calls[0]![0])).toContain("/apps/app%20%2F%3F%23/lifecycle");
-    await expect(registry.dispatch(client, "vibe_app_lifecycle", "get", { app_id: appId, resource_scope: "project" })).rejects.toThrow("does not support project scope");
-  });
-});
-
-describe("Vibe validation and projection", () => {
-  const invalid = [
-    { action: "create", input: {}, error: "body must" },
-    { action: "create", input: { body: { mode: " " } }, error: "body.mode" },
-    { action: "create", input: { body: { mode: 1 } }, error: "body.mode" },
-    { action: "prepare", input: { body: { name: "demo" } }, error: "body.file" },
-    { action: "prepare", input: { body: { name: "demo", file: [] } }, error: "body.file" },
-    { action: "prepare", input: { body: { name: "demo", file: { path: "" } } }, error: "body.file.path" },
-    ...[-1, 1.5, "100", false].map(size => ({ action: "prepare", input: { body: { name: "demo", file: { path: "a.zip", size_bytes: size } } }, error: "size_bytes" })),
-    { action: "deploy", input: { project_id: "ambient-project" }, error: "Vibe app id" },
-    { action: "deploy", input: { body: { projectId: appId } }, error: "body.project_id" },
-    { action: "deploy", input: { app_id: "a", body: { project_id: "b" } }, error: "conflicts" },
-    { action: "deploy", input: { body: { project_id: null } }, error: "body.project_id" },
-  ];
-  it.each(invalid)("rejects invalid $action input before HTTP", async ({ action, input, error }) => {
-    const request = vi.fn();
-    const client = { request } as unknown as HarnessClient;
-    const registry = new Registry(config());
-    const call = action === "create" ? registry.dispatch(client, "vibe_project", "create", input) : registry.dispatchExecute(client, "vibe_project", action, input);
-    await expect(call).rejects.toThrow(error);
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it("keeps signed upload URLs and headers byte-for-byte while removing internal fields", () => {
-    const raw = structuredClone(upload);
-    Object.assign(raw, { internal: "remove" });
-    Object.assign(raw.upload, { debug: true });
-    Object.assign(raw.upload.files[0]!, { secretInternal: "remove" });
-    expect(vibePrepareExtract(raw)).toEqual(upload);
-    expect(raw).toHaveProperty("internal");
-  });
-
-  it("preserves detailed lifecycle failures, empty arrays, zero values and nulls", () => {
-    const failure = { stageKey: "build", summary: "failed", exitCode: 0, logLines: [], attempt: 0, aiReason: { rootCause: "dependency", primaryError: { ref: "line:1", message: "compile" }, suggestedFix: null, fixPrompt: "Fix the compile error", generatedInMs: 0 } };
-    const stage = { id: "stage-1", executionId: "exec-1", appId, stageKey: "build", order: 0, status: "failed", endUserMessage: "failed", adminMessage: "compile", failure, subSteps: [{ key: "compile", label: "Compile", state: "failed", detail: null }], logs: [], artifactRefs: [] };
-    const expected = { ...progress, execution: { ...progress.execution, stages: [stage] }, failure };
-    const raw = structuredClone(expected);
-    Object.assign(raw, { debug: true });
-    Object.assign(raw.app, { internal: true });
-    Object.assign(raw.execution.stages[0]!, { internal: true });
-    Object.assign(raw.failure.aiReason.primaryError, { internal: true });
-    expect(vibeLifecycleExtract(raw)).toEqual(expected);
-    expect(vibeLifecycleEventsExtract({ events: [{ ...event, payload: { arbitrary: { values: [] } }, debug: true }], stop_reason: "duration_limit", internal: true })).toEqual({ events: [{ ...event, payload: { arbitrary: { values: [] } } }], stop_reason: "duration_limit" });
-  });
-});
-
 const spaceId = "s".repeat(22);
 const v2AppId = "a".repeat(22);
 const onboardingId = "o".repeat(22);
@@ -236,6 +35,7 @@ const workflowId = "w".repeat(22);
 const sourceId = "i".repeat(22);
 const sourceVersionId = "j".repeat(22);
 const otherVersionId = "k".repeat(22);
+const workloadVersionId = "v".repeat(22);
 
 const emptyPage = { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 };
 const runStatus = { status: "PENDING", previewReady: false, stages: [] };
@@ -287,7 +87,7 @@ function v2Operation(spec: ReturnType<typeof v2Specs>[number]) {
 
 function v2SuccessSchema(operation: any): any {
   const success = Object.entries(operation.responses).find(([status]) => status.startsWith("2"))?.[1] as any;
-  return success.content["application/json"].schema;
+  return success?.content?.["application/json"]?.schema;
 }
 
 function v2ResolvedSchema(schema: any): any {
@@ -311,7 +111,7 @@ function expectV2BodyFields(body: unknown, schema: any, path: string): void {
 }
 
 describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
-  it("maps every phase-one and phase-two operation from the pinned contract exactly once", () => {
+  it("maps every registered Vibe operation from the pinned contract exactly once", () => {
     expect(v2OpenApi["x-source-sha"]).toBe("06315a1dbd6f07d7b62ea03cf77dc2e1912436bd");
     const expected = Object.entries(v2OpenApi.paths).flatMap(([path, methods]) =>
       Object.keys(methods as object).map(method => `${method.toUpperCase()} ${path}`));
@@ -321,20 +121,36 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
       : [`${spec.method} ${v2WirePath(spec.path)}`]);
     actual.push(`GET /vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}`);
     expect([...new Set(actual)].sort()).toEqual(expected.sort());
-    expect(specs).toHaveLength(27);
+    expect(specs).toHaveLength(36);
     for (const spec of specs) {
       if (spec.method === "GET") expect(spec.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
-      else expect(spec.operationPolicy).toEqual({ risk: expect.stringMatching(/^(low|medium|high)_write$/), retryPolicy: "do_not_retry" });
+      else expect(spec.operationPolicy).toEqual({ risk: expect.stringMatching(/^(low|medium|high)_write$|^destructive$/), retryPolicy: "do_not_retry" });
       expect(spec.userFixableStatuses).toEqual([403, 409]);
     }
   });
 
+  it("keeps the toolset opt-in and removes the legacy resources from registration and search", () => {
+    const registry = new Registry(config());
+    expect(registry.getAllResourceTypes()).toEqual(["vibe_app", "vibe_deployment", "vibe_onboarding", "vibe_space"]);
+    expect(new Registry(config({ HARNESS_TOOLSETS: undefined })).getAllResourceTypes()).not.toContain("vibe_app");
+    expect(() => registry.getResource("vibe_project")).toThrow();
+    expect(() => registry.getResource("vibe_app_lifecycle")).toThrow();
+    expect(registry.searchResources("vibe").map(resource => resource.type)).not.toContain("vibe_project");
+    expect(registry.searchResources("vibe").map(resource => resource.type)).not.toContain("vibe_app_lifecycle");
+    expect(registry.getResource("vibe_app").operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+  });
+
   it("selects only fields present in each operation's pinned response schema", () => {
     const specs = v2Specs();
-    expect(specs).toHaveLength(27);
+    expect(specs).toHaveLength(36);
     for (const spec of specs) {
       const operation = v2Operation(spec);
       const schema = v2SuccessSchema(operation);
+      if (!schema) {
+        expect(operation.operationId).toBe("deleteVibeApp");
+        expect(spec.responseExtractor?.({}, { space_id: spaceId, app_id: v2AppId })).toEqual({ space_id: spaceId, app_id: v2AppId });
+        continue;
+      }
       const schemaName = schema.$ref.split("/").at(-1);
       const raw = v2SchemaValue(v2ResolvedSchema(schema), schemaName);
       if (schemaName === "SourceVersionResponse") raw.status = "READY";
@@ -347,13 +163,14 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
   });
 
   it("builds only request body fields present in each operation's pinned schema", () => {
-    for (const spec of v2Specs().filter(spec => spec.method === "POST")) {
+    for (const spec of v2Specs().filter(spec => spec.method === "POST" || spec.method === "PATCH")) {
       const operation = v2Operation(spec);
       const input: Record<string, unknown> = {
         space_id: spaceId, app_id: v2AppId, source_id: sourceId, source_version_id: sourceVersionId,
-        onboarding_id: onboardingId, gate: "publish",
+        workload_version_id: workloadVersionId, onboarding_id: onboardingId, gate: "publish",
+        size: "small", subdomain: "demo-app",
       };
-      if (operation.operationId === "createVibeApp") input.body = { name: "Demo", description: "" };
+      if (operation.operationId === "createVibeApp" || operation.operationId === "updateVibeApp") input.body = { name: "Demo", description: "" };
       if (operation.operationId === "createVibeOnboarding") input.body = {
         framework: "nextjs", database: "supabase",
         configs: { default: { appConfigs: { hpa: { enabled: false }, replicas: 0 }, runtimeConfigs: { FEATURE: "off" }, runtimeSecrets: { CONFIG: "account.config" } } },
@@ -365,6 +182,8 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
       }
       expectV2BodyFields(body, operation.requestBody.content["application/json"].schema, operation.operationId);
     }
+    const deploy = v2Specs().find(spec => spec.path.endsWith("/versions") && spec.method === "POST")!;
+    expect(deploy.bodyBuilder?.({ space_id: spaceId, app_id: v2AppId }, {})).toBeUndefined();
   });
 });
 
@@ -558,13 +377,25 @@ const v2Source = {
   versions: [v2SourceVersion], scm: null, harnessCode: null, publicGit: null,
   createdBy: "creator", createdAt: "2026-12-23T00:00:00Z", updatedBy: "creator", updatedAt: "2026-12-23T00:00:00Z",
 };
+const v2Deployment = {
+  id: deploymentId, appId: v2AppId, workloadVersionId, versionTag: "v2.0.0", versionNumber: 2,
+  kind: "NEW_VERSION", status: "RUNNING", awaitingDecision: false,
+  createdBy: "creator", createdAt: "2026-12-23T00:00:00Z", failure: null,
+};
+const v2AppVersion = {
+  id: workloadVersionId, versionNumber: 2, status: "PENDING", versionTag: "v2.0.0", live: false, preview: false,
+  commitSha: null, commitMessage: null, createdBy: "creator", deploymentId,
+  deploymentAuthor: "creator", onboardingId: null, createdAt: "2026-12-23T00:00:00Z",
+};
+const v2DeployOutcome = { started: true, deploymentId, version: v2AppVersion };
 
 type V2WriteCase = {
   resource: string;
   operation: string;
-  kind: "create" | "execute";
+  kind: "create" | "update" | "delete" | "execute";
   input: Record<string, unknown>;
   path: string;
+  method?: "POST" | "PATCH" | "DELETE";
   body?: unknown;
   out: unknown;
 };
@@ -572,6 +403,16 @@ type V2WriteCase = {
 const gateInput = { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId };
 const v2WriteCases: V2WriteCase[] = [
   { resource: "vibe_app", operation: "create", kind: "create", input: { space_id: spaceId, body: { name: "Demo app", description: "Example" } }, path: `/vibe-spaces/${spaceId}/apps`, body: { name: "Demo app", description: "Example", includeUpload: true, source: "zip" }, out: v2CreatedApp },
+  { resource: "vibe_app", operation: "update", kind: "update", input: { space_id: spaceId, app_id: v2AppId, body: { name: "Renamed app", description: "" } }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}`, method: "PATCH", body: { name: "Renamed app", description: "" }, out: v2CreatedApp },
+  { resource: "vibe_app", operation: "delete", kind: "delete", input: { space_id: spaceId, app_id: v2AppId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}`, method: "DELETE", out: undefined },
+  { resource: "vibe_app", operation: "deploy", kind: "execute", input: { space_id: spaceId, app_id: v2AppId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/versions`, out: v2DeployOutcome },
+  { resource: "vibe_app", operation: "deploy", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, source_version_id: sourceVersionId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/versions`, body: { sourceVersionId }, out: v2DeployOutcome },
+  { resource: "vibe_app", operation: "rollback", kind: "execute", input: { space_id: spaceId, app_id: v2AppId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/rollback`, out: v2Deployment },
+  { resource: "vibe_app", operation: "pause", kind: "execute", input: { space_id: spaceId, app_id: v2AppId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/pause`, out: { id: workflowId, state: "PAUSED" } },
+  { resource: "vibe_app", operation: "resume", kind: "execute", input: { space_id: spaceId, app_id: v2AppId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/resume`, out: { id: workflowId, state: "RESUMED" } },
+  { resource: "vibe_app", operation: "scale", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, size: "small" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/scale`, body: { size: "SMALL" }, out: { id: workflowId, size: "SMALL" } },
+  { resource: "vibe_app", operation: "set_subdomain", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, subdomain: "demo-app" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/subdomain`, method: "PATCH", body: { subdomain: "demo-app" }, out: { id: workflowId, status: "registered" } },
+  { resource: "vibe_deployment", operation: "create", kind: "create", input: { space_id: spaceId, app_id: v2AppId, workload_version_id: workloadVersionId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments`, body: { workloadVersionId }, out: v2Deployment },
   { resource: "vibe_app", operation: "prepare_upload", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, source_id: sourceId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/sources/${sourceId}/versions`, out: v2SourceVersion },
   { resource: "vibe_app", operation: "complete_upload", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, source_id: sourceId, source_version_id: sourceVersionId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/sources/${sourceId}/versions/${sourceVersionId}/upload-complete`, out: { ...v2SourceVersion, status: "READY", upload: null } },
   { resource: "vibe_app", operation: "detect_framework", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, source_id: sourceId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/sources/${sourceId}/summary`, out: { status: "PENDING", ref: null, commitSha: null, branches: null, content: null, framework: null, db: null, error: null } },
@@ -602,16 +443,16 @@ describe("Vibe Mode v2 write contracts", () => {
     const cfg = config({ HARNESS_MAX_RETRIES: 2 });
     const registry = new Registry(cfg);
     const client = new HarnessClient(cfg);
-    const result = testCase.kind === "create"
-      ? await registry.dispatch(client, testCase.resource, "create", testCase.input)
-      : await registry.dispatchExecute(client, testCase.resource, testCase.operation, testCase.input);
+    const result = testCase.kind === "execute"
+      ? await registry.dispatchExecute(client, testCase.resource, testCase.operation, testCase.input)
+      : await registry.dispatch(client, testCase.resource, testCase.kind, testCase.input);
     expect(result).toBeDefined();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [rawUrl, init] = fetchSpy.mock.calls[0]!;
     const url = new URL(String(rawUrl));
     expect(url.origin + url.pathname).toBe(`https://app.harness.io/vibe-mode/v2${testCase.path}`);
     expect([...url.searchParams.keys()]).toEqual([]);
-    expect(init?.method).toBe("POST");
+    expect(init?.method).toBe(testCase.method ?? "POST");
     expect(init?.body).toBe(testCase.body === undefined ? undefined : JSON.stringify(testCase.body));
     expect(init?.headers).toMatchObject({ "Harness-Account": "account", "x-api-key": "pat.account.id.secret" });
     if (testCase.resource === "vibe_app" && testCase.operation === "create") {
@@ -621,6 +462,10 @@ describe("Vibe Mode v2 write contracts", () => {
     if (testCase.resource === "vibe_onboarding" && testCase.operation === "create") {
       expect(result).toMatchObject({ status: "PENDING_UPLOAD", next: "not started, call create again with the same source_version_id" });
     }
+    if (["pause", "resume", "scale", "set_subdomain"].includes(testCase.operation)) {
+      expect(result).toMatchObject({ workflow_id: workflowId, next: "Poll vibe_app workflow_status with workflow_id." });
+    }
+    if (testCase.operation === "deploy") expect(result).toMatchObject({ started: true, deploymentId, next: expect.stringContaining("vibe_deployment status") });
   });
 
   it("resume_upload reads once and re-signs the newest RECEIVING version once", async () => {
@@ -678,12 +523,12 @@ describe("Vibe Mode v2 write contracts", () => {
       const cfg = config({ HARNESS_MAX_RETRIES: 2, HARNESS_API_TIMEOUT_MS: 5 });
       const registry = new Registry(cfg);
       const client = new HarnessClient(cfg);
-      const call = testCase.kind === "create"
-        ? registry.dispatch(client, testCase.resource, "create", testCase.input)
-        : registry.dispatchExecute(client, testCase.resource, testCase.operation, testCase.input);
+      const call = testCase.kind === "execute"
+        ? registry.dispatchExecute(client, testCase.resource, testCase.operation, testCase.input)
+        : registry.dispatch(client, testCase.resource, testCase.kind, testCase.input);
       if (outcome === "success") await expect(call).resolves.toBeDefined();
       else await expect(call).rejects.toThrow(outcome === "timeout" ? "Request timed out" : "Write did not complete");
-      const writes = fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST");
+      const writes = fetchSpy.mock.calls.filter(([, init]) => ["POST", "PATCH", "DELETE"].includes(String(init?.method)));
       expect(writes, `${testCase.operation} ${outcome}`).toHaveLength(1);
       expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "GET"), `${testCase.operation} ${outcome}`).toHaveLength(testCase.operation === "resume_upload" ? 1 : 0);
     }
@@ -705,6 +550,13 @@ describe("Vibe Mode v2 write contracts", () => {
 });
 
 describe("Vibe Mode v2 response projections", () => {
+  it("follows an existing deployment or the onboarding that built an unchanged version", () => {
+    const existing = vibeAppDeployExtract({ started: false, deploymentId, version: { ...v2AppVersion, onboardingId: null } }, { space_id: spaceId, app_id: v2AppId });
+    expect(existing).toMatchObject({ started: false, deploymentId, next: expect.stringContaining("vibe_deployment status") });
+    const first = vibeAppDeployExtract({ started: false, deploymentId: null, version: { ...v2AppVersion, deploymentId: null, onboardingId } }, { space_id: spaceId, app_id: v2AppId });
+    expect(first).toMatchObject({ started: false, deploymentId: null, onboardingId, next: expect.stringContaining("vibe_onboarding status") });
+  });
+
   it("keeps an empty deployment page empty", () => {
     expect(vibeDeploymentListExtract(emptyPage, { space_id: spaceId, app_id: v2AppId })).toEqual({ space_id: spaceId, app_id: v2AppId, items: [], total: 0, page: 0, size: 20, total_pages: 0 });
   });

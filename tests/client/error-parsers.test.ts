@@ -241,9 +241,22 @@ describe("vibeV2ErrorParser", () => {
     )?.detail).toContain("wait about 30 seconds");
   });
 
+  it.each([
+    ["deploy_in_progress", "wait for the current deployment to finish, then retry"],
+    ["app_workflow_in_progress", "wait for the current app workflow to finish, then retry"],
+    ["app_already_in_state", "no change is needed because the app is already in the requested state"],
+    ["app_paused", "resume the app before deploying"],
+    ["no_rollback_target", "deploy at least two successful versions before rolling back"],
+    ["version_not_deployable", "choose a version that finished building and has a release tag; list app versions to find one"],
+    ["size_exceeds_max", "choose a smaller size or raise the space's max_resource_size setting"],
+    ["source_type_mismatch", "redeploy Git-sourced apps from their Git source; use a zip-sourced app for zip uploads"],
+  ])("maps %s to the CLI recovery guidance", (code, hint) => {
+    expect(vibeV2ErrorParser.parse({ code }, { path: "/vibe-mode/v2/vibe-spaces/space/apps/app", status: 409 })?.detail).toContain(`hint: ${hint}`);
+  });
+
   it("matches only v2 paths and ignores errors without a code", () => {
     expect(vibeV2ErrorParser.match({ path: "/vibe-mode/v2/vibe-spaces", status: 400 })).toBe(true);
-    expect(vibeV2ErrorParser.match({ path: "/vibe/v1/projects/import", status: 400 })).toBe(false);
+    expect(vibeV2ErrorParser.match({ path: "/other-api/apps", status: 400 })).toBe(false);
     expect(vibeV2ErrorParser.parse({ message: "Missing code" }, { path: "/vibe-mode/v2/vibe-spaces", status: 400 })).toBeUndefined();
   });
 });
