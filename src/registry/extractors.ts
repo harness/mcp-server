@@ -2425,8 +2425,8 @@ export async function releaseListPreflight(ctx: PreflightContext): Promise<void>
 
   if (timeRange === "CUSTOM") {
     if (
-      input.start_ts === undefined || input.start_ts === "" ||
-      input.end_ts === undefined || input.end_ts === ""
+      input.start_ts == null || input.start_ts === "" ||
+      input.end_ts == null || input.end_ts === ""
     ) {
       throw new Error("start_ts and end_ts are required when time_range is CUSTOM");
     }

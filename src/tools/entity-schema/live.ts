@@ -56,11 +56,13 @@ export const LIVE_ENTITY_SCHEMAS: Record<string, LiveEntitySchemaDefinition> = {
   release_process_input: {
     entityType: "PROCESS_INPUT",
     api: "rmg",
+    rootProperty: "processInput",
     description: "Release orchestration process input YAML schema from /gateway/rmg/api/yamlSchema",
   },
   release_catalog: {
     entityType: "CATALOG",
     api: "rmg",
+    rootProperty: "catalog",
     description: "Release catalog YAML schema from /gateway/rmg/api/yamlSchema",
   },
 };

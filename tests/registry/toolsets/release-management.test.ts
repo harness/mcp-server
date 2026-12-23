@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { toolHandlerContext } from "../../helpers/request-context.js";
 import { releaseManagementToolset } from "../../../src/registry/toolsets/release-management.js";
 import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
-import type { HarnessClient } from "../../../src/client/harness-client.js";
+import { HarnessClient } from "../../../src/client/harness-client.js";
+import { registerListTool } from "../../../src/tools/harness-list.js";
+import type { ToolResult } from "../../../src/utils/response-formatter.js";
 import {
   releaseGetExtract,
   rmgYamlEntityExtract,
@@ -23,6 +26,24 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     HARNESS_AUTO_APPROVE_RISK: "none",
     ...overrides,
   } as Config;
+}
+
+function makePublicToolServer() {
+  const tools = new Map<string, { handler: (...args: unknown[]) => Promise<ToolResult> }>();
+  return {
+    registerTool: vi.fn((name: string, _schema: unknown, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { handler });
+    }),
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      return tool.handler(args, toolHandlerContext()) as Promise<ToolResult>;
+    },
+  } as any;
+}
+
+function parseToolResult(result: ToolResult): any {
+  return JSON.parse(result.content[0]!.text);
 }
 
 function resource(type: string) {
@@ -229,6 +250,8 @@ describe("release-management execution resources", () => {
       { time_range: "CUSTOM", end_ts: 2 },
       { time_range: "CUSTOM", start_ts: 0 },
       { time_range: "CUSTOM", start_ts: "", end_ts: 2 },
+      { time_range: "CUSTOM", start_ts: null, end_ts: 2 },
+      { time_range: "CUSTOM", start_ts: 0, end_ts: null },
     ]) {
       await expect(releaseListPreflight({ client: {} as never, input: invalid, registry: {} as never }))
         .rejects.toThrow("start_ts and end_ts are required when time_range is CUSTOM");
@@ -624,6 +647,111 @@ describe("release-management public read dispatch contracts", () => {
   it("keeps all changed list operations read-risk and safely retryable", () => {
     for (const resource of [releaseResource, releaseProcessResource, releasePhaseResource, releaseActivityResource]) {
       expect(resource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    }
+  });
+});
+
+describe("release-management harness_list public contracts", () => {
+  function makePublicListServer() {
+    const config = makeConfig({
+      HARNESS_TOOLSETS: "release-management",
+      HARNESS_API_TIMEOUT_MS: 1000,
+      HARNESS_MAX_RETRIES: 0,
+    });
+    const server = makePublicToolServer();
+    registerListTool(server, new Registry(config), new HarnessClient(config));
+    return server;
+  }
+
+  it("maps release filters to the wire and preserves the total with default compaction", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      status: "SUCCESS",
+      data: {
+        content: [{ id: "r1", status: "Running", bulkyDefinition: { phases: [] } }],
+        totalElements: 42,
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    try {
+      const server = makePublicListServer();
+      const result = await server.call("harness_list", {
+        resource_type: "release",
+        org_id: "org1",
+        project_id: "proj1",
+        page: 0,
+        size: 25,
+        filters: {
+          time_range: "custom",
+          start_ts: 0,
+          end_ts: 2_000,
+          status: "running, InputWaiting",
+          source: "adhoc",
+          release_group_ids: "group-a,group-b",
+          type: "orchestration",
+        },
+      });
+
+      expect(result.isError).toBeUndefined();
+      expect(parseToolResult(result)).toEqual({
+        items: [{ id: "r1", status: "Running" }],
+        total: 42,
+      });
+      const [requestUrl, init] = fetchSpy.mock.calls[0]!;
+      const url = new URL(String(requestUrl));
+      expect(url.pathname).toBe("/gateway/rmg/api/release/list");
+      expect(url.searchParams.get("timeRange")).toBe("CUSTOM");
+      expect(url.searchParams.get("startTs")).toBe("0");
+      expect(url.searchParams.get("endTs")).toBe("2000");
+      expect(url.searchParams.getAll("status")).toEqual(["Running", "InputWaiting"]);
+      expect(url.searchParams.getAll("releaseGroupIds")).toEqual(["group-a", "group-b"]);
+      expect(url.searchParams.get("source")).toBe("ADHOC");
+      expect(url.searchParams.get("type")).toBe("Orchestration");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        scopes: [{ orgIdentifier: "org1", projectIdentifier: "proj1" }],
+      });
+
+      for (const filters of [
+        { time_range: "CUSTOM", start_ts: null, end_ts: 2_000 },
+        { time_range: "CUSTOM", start_ts: 0, end_ts: null },
+      ]) {
+        const invalid = await server.call("harness_list", { resource_type: "release", filters });
+        expect(invalid.isError).toBe(true);
+        expect(invalid.content[0]!.text).toContain("start_ts and end_ts are required when time_range is CUSTOM");
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("passes process_identifiers through harness_list as repeated wire keys", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      content: [{ identifier: "proc-a", name: "Process A", yaml: "process: {}" }],
+      totalElements: 1,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    try {
+      const result = await makePublicListServer().call("harness_list", {
+        resource_type: "release_process",
+        org_id: "org1",
+        project_id: "proj1",
+        page: 0,
+        size: 2,
+        filters: { process_identifiers: "account.proc-a,org.proc-b" },
+      });
+
+      expect(result.isError).toBeUndefined();
+      expect(parseToolResult(result)).toEqual({
+        items: [{ identifier: "proc-a", name: "Process A" }],
+        total: 1,
+      });
+      const url = new URL(String(fetchSpy.mock.calls[0]![0]));
+      expect(url.pathname).toBe("/gateway/rmg/api/orchestration/process/summary");
+      expect(url.searchParams.getAll("processIdentifiers")).toEqual(["account.proc-a", "org.proc-b"]);
+      expect(url.searchParams.get("page")).toBe("0");
+      expect(url.searchParams.get("size")).toBe("2");
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 });

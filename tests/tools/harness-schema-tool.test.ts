@@ -379,6 +379,37 @@ describe("harness_schema RMG release definitions", () => {
     expect(parsed.path).toBe("phases");
     expect((parsed.schema as Record<string, unknown>).type).toBe("array");
   });
+
+  it.each([
+    ["release_process_input", "processInput", "phases"],
+    ["release_catalog", "catalog", "entries"],
+  ])("drills into the inline %s YAML wrapper", async (resourceType, rootProperty, field) => {
+    const fieldSchema = { type: "array", items: { type: "string" } };
+    requestMock.mockResolvedValue({
+      type: "object",
+      properties: {
+        [rootProperty]: {
+          type: "object",
+          properties: { [field]: fieldSchema },
+          required: [field],
+        },
+      },
+    });
+
+    const summary = parseResult(await server.call("harness_schema", { resource_type: resourceType })) as {
+      yaml_root: string;
+      fields: Array<{ name: string; required: boolean }>;
+    };
+    expect(summary.yaml_root).toBe(rootProperty);
+    expect(summary.fields).toEqual([expect.objectContaining({ name: field, required: true })]);
+
+    const drilled = parseResult(await server.call("harness_schema", {
+      resource_type: resourceType,
+      path: `${rootProperty}.${field}`,
+    })) as { source: string; schema: unknown };
+    expect(drilled.source).toBe("rmg-yaml-schema");
+    expect(drilled.schema).toEqual(fieldSchema);
+  });
 });
 
 describe("harness_schema static summary hints", () => {
