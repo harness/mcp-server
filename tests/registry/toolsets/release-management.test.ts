@@ -33,6 +33,7 @@ function resource(type: string) {
 
 const releaseResource = resource("release");
 const releaseProcessResource = resource("release_process");
+const releaseProcessInputResource = resource("release_process_input");
 const releaseDefinitionActivityResource = resource("release_activity");
 const releasePhaseResource = resource("release_execution_phase");
 const releaseTaskResource = resource("release_execution_task");
@@ -68,6 +69,7 @@ describe("release-management toolset", () => {
   it("is present when HARNESS_TOOLSETS is unset (all defaults)", () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: undefined }));
     expect(registry.getAllResourceTypes()).toContain("release_process");
+    expect(registry.getAllResourceTypes()).toContain("release_process_input");
     expect(registry.getAllResourceTypes()).toContain("release");
   });
 
@@ -98,11 +100,328 @@ describe("release-management toolset", () => {
   });
 });
 
+describe("release-management orchestration inputs and definition relationships", () => {
+  function setup(response: unknown) {
+    const request = vi.fn().mockResolvedValue(response);
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+    return { request, client, registry };
+  }
+
+  const scope = { org_id: "org1", project_id: "proj1" };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+
+  it("dispatches expanded-process reads with remote git_branch and preserves activity YAML Git pins", async () => {
+    const yaml = [
+      "process:",
+      "  identifier: proc1",
+      "  phases:",
+      "    - id: deploy",
+      "      activities:",
+      "        - id: deploy-app",
+      "          activity: shared.deploy",
+      "          gitBranch: activity-pin",
+      "          origin: blueprint",
+      "          with:",
+      "            enabled: false",
+      "            retries: 0",
+      "            optional: \"\"",
+      "",
+    ].join("\n");
+    const { request, client, registry } = setup({ identifier: "proc1", yaml, cache_response: { ttl_left: 0 } });
+
+    const result = await registry.dispatchExecute(client, "release_process", "get_expanded", {
+      ...scope,
+      process_id: "proc1",
+      git_branch: "process-branch",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/expanded",
+      params: { ...scopeQuery, git_branch: "process-branch" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({ identifier: "proc1", yaml });
+    expect((result as { yaml: string }).yaml).toContain("gitBranch: activity-pin");
+    expect(releaseProcessResource.executeActions?.get_expanded.paramsSchema).toBe(
+      releaseProcessResource.operations.get?.paramsSchema,
+    );
+  });
+
+  it("keeps attached-group filters in the POST body and resource scope in the query", async () => {
+    const { request, client, registry } = setup({
+      content: [{ id: "group-id", identifier: "group1", name: "Group 1" }],
+      totalElements: 1,
+    });
+
+    const result = await registry.dispatchExecute(client, "release_process", "list_attached_release_groups", {
+      ...scope,
+      process_id: "proc1",
+      page: 0,
+      size: 25,
+      sort: ["name", "asc"],
+      search_term: "",
+      body: { filterOrgIdentifier: "", filterProjectIdentifier: "filter-project" },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/attachedReleaseGroups",
+      params: { ...scopeQuery, page: 0, size: 25, sort: ["name", "asc"] },
+      body: { filterOrgIdentifier: "", filterProjectIdentifier: "filter-project" },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ id: "group-id", identifier: "group1", name: "Group 1" }],
+      total: 1,
+    });
+  });
+
+  it("lists process inputs through the version-less nested summary path", async () => {
+    const { request, client, registry } = setup({
+      content: [{ identifier: "input1", name: "Input 1", status: "Configured" }],
+      totalElements: 4,
+    });
+
+    const result = await registry.dispatch(client, "release_process_input", "list", {
+      ...scope,
+      process_id: "proc1",
+      page: 0,
+      size: 20,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/summary",
+      params: { ...scopeQuery, page: 0, size: 20 },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ identifier: "input1", name: "Input 1", status: "Configured" }],
+      total: 4,
+    });
+    expect(releaseProcessInputResource.operations.list?.path).not.toContain("/v1/");
+  });
+
+  it("gets a composite process input with remote git_branch", async () => {
+    const yaml = "processInput:\n  identifier: input1\n";
+    const { request, client, registry } = setup({ identifier: "input1", processIdentifier: "proc1", yaml });
+
+    const result = await registry.dispatch(client, "release_process_input", "get", {
+      ...scope,
+      process_id: "proc1",
+      input_id: "input1",
+      git_branch: "input-branch",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1",
+      params: { ...scopeQuery, git_branch: "input-branch" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({ identifier: "input1", yaml });
+    expect(releaseProcessInputResource.operations.get?.paramsSchema).toBe(
+      releaseProcessResource.operations.get?.paramsSchema,
+    );
+  });
+
+  it("passes every git_details field on process-input create and update, including false and base_branch", async () => {
+    const { request, client, registry } = setup({ identifier: "input1", yaml: "processInput: {}" });
+    const gitDetails = {
+      store_type: "REMOTE",
+      repo: "https://example.com/org/repo.git",
+      path: ".harness/inputs/input1.yaml",
+      connector_ref: "account.gitConnector",
+      branch: "feature/input",
+      commit_msg: "Update process input",
+      is_new_branch: false,
+      base_branch: "main",
+    };
+    const body = { yaml: "processInput:\n  identifier: input1\n", git_details: gitDetails };
+
+    await registry.dispatch(client, "release_process_input", "create", {
+      ...scope,
+      process_id: "proc1",
+      body,
+    });
+    await registry.dispatch(client, "release_process_input", "update", {
+      ...scope,
+      process_id: "proc1",
+      input_id: "input1",
+      body,
+    });
+
+    expect(request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input",
+      params: scopeQuery,
+      body,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1",
+      params: scopeQuery,
+      body,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(releaseProcessInputResource.operations.create?.bodyBuilder).toBe(yamlWriteBody);
+    expect(releaseProcessInputResource.operations.update?.bodySchema).toBe(
+      releaseProcessResource.operations.update?.bodySchema,
+    );
+  });
+
+  it("deletes a composite process input without a request body", async () => {
+    const { request, client, registry } = setup(undefined);
+
+    const result = await registry.dispatch(client, "release_process_input", "delete", {
+      ...scope,
+      process_id: "proc1",
+      input_id: "input1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1",
+      params: scopeQuery,
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual({ deleted: true });
+    expect(releaseProcessInputResource.operations.delete?.operationPolicy).toEqual({
+      risk: "destructive",
+      retryPolicy: "do_not_retry",
+    });
+  });
+
+  it("returns HTTP 200 validation warnings and errors as a report rather than dropping either", async () => {
+    const report = {
+      errors: ["Required activity input 'environment' is not covered"],
+      warnings: ["Unknown activity input 'retries'"],
+    };
+    const { request, client, registry } = setup(report);
+
+    const result = await registry.dispatchExecute(client, "release_process_input", "validate", {
+      ...scope,
+      process_id: "proc1",
+      input_id: "input1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1/validate",
+      params: scopeQuery,
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(report);
+  });
+
+  it("dispatches activity input and process relationship reads with phase and cursor filters", async () => {
+    const activityInputs = { activityInput: "activity:\n  inputs:\n    enabled: false\n    retries: 0\n    empty: \"\"\n" };
+    const activityPage = {
+      activities: [{ identifier: "activity1", yaml: "activity:\n  identifier: activity1\n" }],
+      nextRequest: { cursor: "next-cursor" },
+      last: false,
+    };
+    const { request, client, registry } = setup(activityInputs);
+
+    const inputsResult = await registry.dispatchExecute(client, "release_activity", "get_inputs", {
+      ...scope,
+      activity_id: "activity1",
+    });
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/activity/activity1/inputs",
+      params: scopeQuery,
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(inputsResult).toEqual(activityInputs);
+
+    request.mockResolvedValueOnce(activityPage);
+    const listResult = await registry.dispatchExecute(client, "release_activity", "list_for_process", {
+      ...scope,
+      process_id: "proc1",
+      phase_identifier: "deploy",
+      cursor: "current-cursor",
+      limit: 0,
+    });
+    expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/activity/processIdentifier/proc1",
+      params: { ...scopeQuery, phaseIdentifier: "deploy", cursor: "current-cursor", limit: 0 },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(listResult).toEqual(activityPage);
+  });
+
+  it("compacts process-input metadata without losing actionable falsy or Git fields", () => {
+    const compact = releaseProcessInputResource.compactItem;
+    expect(compact).toBeDefined();
+    expect(compact?.({
+      identifier: "input1",
+      name: "Input 1",
+      description: "",
+      status: "Incomplete",
+      createdAt: 0,
+      lastUpdatedAt: 10,
+      lastUpdatedBy: { name: "Last Editor" },
+      createdBy: { name: "Creator" },
+      git_details: { is_new_branch: false, base_branch: "main" },
+      yaml: "large input YAML",
+      internalField: "drop me",
+    })).toEqual({
+      identifier: "input1",
+      name: "Input 1",
+      description: "",
+      status: "Incomplete",
+      createdAt: 0,
+      lastUpdatedAt: 10,
+      lastUpdatedBy: { name: "Last Editor" },
+      createdBy: { name: "Creator" },
+      git_details: { is_new_branch: false, base_branch: "main" },
+    });
+  });
+
+  it("declares symmetric read/write risk and retry policies for process-input CRUD", () => {
+    for (const operation of ["list", "get"] as const) {
+      expect(releaseProcessInputResource.operations[operation]?.operationPolicy).toEqual({
+        risk: "read",
+        retryPolicy: "safe",
+      });
+    }
+    for (const operation of ["create", "update"] as const) {
+      expect(releaseProcessInputResource.operations[operation]?.operationPolicy).toEqual({
+        risk: "medium_write",
+        retryPolicy: "do_not_retry",
+      });
+    }
+  });
+});
+
 describe("release-management execution resources", () => {
   it("registers definition and execution resource types", () => {
     expect(releaseManagementToolset.resources.map((r) => r.resourceType)).toEqual(
       expect.arrayContaining([
         "release_process",
+        "release_process_input",
         "release_activity",
         "release_execution_phase",
         "release_execution_task",
@@ -127,25 +446,41 @@ describe("release-management execution resources", () => {
     expect(input.project_id).toBe("cfgProject");
   });
 
-  it("release_process and release_activity use gateway paths and header scoping", () => {
+  it("definition resources use gateway paths and header scoping", () => {
     expect(releaseProcessResource.headerBasedScoping).toBe(true);
+    expect(releaseProcessInputResource.headerBasedScoping).toBe(true);
     expect(releaseDefinitionActivityResource.headerBasedScoping).toBe(true);
     expect(releaseProcessResource.operations.create?.path).toBe(
       "/gateway/rmg/api/orchestration/process",
     );
   });
 
-  it("release_process has no execute action", () => {
-    expect(releaseProcessResource.executeActions).toBeUndefined();
+  it("definition resources expose only the scoped read-only relationship actions", () => {
+    expect(Object.keys(releaseProcessResource.executeActions ?? {})).toEqual([
+      "get_expanded",
+      "list_attached_release_groups",
+    ]);
+    expect(Object.keys(releaseProcessInputResource.executeActions ?? {})).toEqual(["validate"]);
+    expect(Object.keys(releaseDefinitionActivityResource.executeActions ?? {})).toEqual([
+      "get_inputs",
+      "list_for_process",
+    ]);
+    for (const definition of [releaseProcessResource, releaseProcessInputResource, releaseDefinitionActivityResource]) {
+      for (const action of Object.values(definition.executeActions ?? {})) {
+        expect(action.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+      }
+    }
     expect(releaseProcessResource.executeHint).toBeUndefined();
   });
 
   it("definition resources use rmgYamlEntityExtract instead of passthrough", () => {
     for (const op of ["get", "create", "update"] as const) {
       expect(releaseProcessResource.operations[op]?.responseExtractor).toBe(rmgYamlEntityExtract);
+      expect(releaseProcessInputResource.operations[op]?.responseExtractor).toBe(rmgYamlEntityExtract);
       expect(releaseDefinitionActivityResource.operations[op]?.responseExtractor).toBe(rmgYamlEntityExtract);
     }
     expect(releaseProcessResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
+    expect(releaseProcessInputResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
     expect(releaseDefinitionActivityResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
   });
 
