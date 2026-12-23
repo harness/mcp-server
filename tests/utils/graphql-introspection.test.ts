@@ -415,3 +415,78 @@ describe("capped entries stay reachable", () => {
     expect(miss.hint).toContain("path=GridRow");
   });
 });
+
+describe("name filters reach entries past every cap", () => {
+  const total = MAX_VIEW_ITEMS + MAX_OMITTED_NAMES + 40;
+  const fieldNames = Array.from({ length: total }, (_, i) => `field${String(i).padStart(4, "0")}`);
+  const m = parseIntrospection(
+    fixture(
+      [
+        {
+          kind: "OBJECT",
+          name: "Vast",
+          fields: fieldNames.map((name) => ({
+            name,
+            args: [{ name: "n", type: nonNull(scalar("Int")) }],
+            type: scalar("Int"),
+          })),
+        },
+        {
+          kind: "ENUM",
+          name: "Kinds",
+          enumValues: [{ name: "AWS_COST" }, { name: "GCP_COST" }, { name: "AWS_USAGE" }],
+        },
+      ],
+      Array.from({ length: total }, (_, i) => ({ name: `query${String(i).padStart(4, "0")}`, args: [], type: scalar("Int") })),
+    ),
+  );
+
+  it("says how to filter when a type is larger than the listed names", () => {
+    const view = getSchemaItem(m, "Vast") as TypeView;
+    expect(view.omitted_fields).toHaveLength(MAX_OMITTED_NAMES);
+    expect(view.omitted_unlisted).toBe(40);
+    expect(view.hint).toContain("path=<Type>.<prefix>*");
+  });
+
+  it("returns members of a type by prefix, with their arguments", () => {
+    const view = getSchemaItem(m, `Vast.field0399`) as TypeView;
+    expect(view.kind).toBe("field");
+    const last = getSchemaItem(m, `Vast.${fieldNames[total - 1]}*`) as TypeView;
+    expect(last.kind).toBe("matches");
+    expect(last.matched).toBe(1);
+    expect(last.fields![0]).toMatchObject({ name: fieldNames[total - 1], args: [{ name: "n", required: true }] });
+  });
+
+  it("reaches an entry that is neither listed nor named, by narrowing the prefix", () => {
+    const unreachableBefore = fieldNames[total - 1]!;
+    const wide = getSchemaItem(m, "Vast.field*") as TypeView;
+    expect(wide.matched).toBe(total);
+    expect(wide.fields).toHaveLength(MAX_VIEW_ITEMS);
+    expect(wide.hint).toContain("longer prefix");
+    expect([...wide.fields!.map((f) => f.name), ...wide.omitted_fields!]).not.toContain(unreachableBefore);
+
+    const narrowed = getSchemaItem(m, `Vast.${unreachableBefore.slice(0, 8)}*`) as TypeView;
+    expect(narrowed.fields!.map((f) => f.name)).toContain(unreachableBefore);
+  });
+
+  it("filters root queries with a bare prefix", () => {
+    const view = getSchemaItem(m, "query0399*") as TypeView;
+    expect(view.matched).toBe(1);
+    expect(view.fields![0]!.name).toBe("query0399");
+    expect(listQueries(m).hint).toContain("path=<prefix>*");
+  });
+
+  it("matches anywhere with a leading *, ignoring case, and filters enum values", () => {
+    const view = getSchemaItem(m, "Kinds.*cost*") as TypeView;
+    expect(view.values!.map((v) => v.name)).toEqual(["AWS_COST", "GCP_COST"]);
+    expect(view.matched).toBe(2);
+    expect((getSchemaItem(m, "Kinds.aws*") as TypeView).values!.map((v) => v.name)).toEqual(["AWS_COST", "AWS_USAGE"]);
+  });
+
+  it("explains an empty filter and a filter with no matches", () => {
+    expect(getSchemaItem(m, "*")).toMatchObject({ error: expect.stringContaining("Empty filter") });
+    const none = getSchemaItem(m, "Kinds.zzz*") as { error: string; hint: string };
+    expect(none.error).toContain('"Kinds"');
+    expect(none.hint).toContain("path=Kinds");
+  });
+});

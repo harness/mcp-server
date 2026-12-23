@@ -282,7 +282,9 @@ export function listQueries(model: SchemaModel): ListView {
     view.truncated = true;
     view.more_queries = rest.names;
     if (rest.unlisted) view.more_queries_unlisted = rest.unlisted;
-    view.hint += " more_queries names the queries not shown; pass path=<name> for any of them.";
+    view.hint +=
+      " more_queries names the queries not shown; pass path=<name> for any of them." +
+      (view.more_queries_unlisted ? " For the rest, filter by name prefix with path=<prefix>*." : "");
   }
   return view;
 }
@@ -307,7 +309,7 @@ export interface FieldView {
 }
 
 export interface TypeView {
-  kind: "query" | "type" | "field";
+  kind: "query" | "type" | "field" | "matches";
   name: string;
   typeKind?: SchemaTypeKind;
   description?: string;
@@ -326,6 +328,9 @@ export interface TypeView {
   deprecated?: boolean;
   required?: boolean;
   defaultValue?: string;
+  /** `matches` only: how many members matched the pattern before the cap. */
+  matched?: number;
+  hint?: string;
   next: string[];
 }
 
@@ -411,11 +416,71 @@ function getMember(model: SchemaModel, type: SchemaType, member: string): TypeVi
   return undefined;
 }
 
+/** Hint appended whenever a view could not name every omitted entry. */
+const FILTER_HINT =
+  "Filter by name with path=<Type>.<prefix>* (or path=<prefix>* for root queries); *<text>* matches anywhere. A longer prefix always narrows the result.";
+
+/**
+ * `<Type>.<pattern>` (members of a type, including the root query type) or `<pattern>` (root queries), where the
+ * pattern ends and/or starts with `*`. Prefix match by default, substring when it also starts with `*`; case-insensitive.
+ * Makes every entry reachable even when a type is too large to list, without a new tool parameter.
+ */
+function filterMembers(model: SchemaModel, name: string): TypeView | { error: string; hint: string } | undefined {
+  if (!name.endsWith("*")) return undefined;
+  const dot = name.indexOf(".");
+  const ownerName = dot > 0 ? name.slice(0, dot) : model.queryType;
+  const rawPattern = dot > 0 ? name.slice(dot + 1) : name;
+  const contains = rawPattern.startsWith("*");
+  const needle = rawPattern.replace(/^\*/, "").replace(/\*$/, "").toLowerCase();
+  if (!needle) {
+    return { error: `Empty filter "${name}".`, hint: FILTER_HINT };
+  }
+  const owner = model.types.get(ownerName);
+  if (!owner) return undefined;
+  const hit = (n: string) => (contains ? n.toLowerCase().includes(needle) : n.toLowerCase().startsWith(needle));
+
+  const isInput = owner.kind === "INPUT_OBJECT";
+  const fields = owner.fields.filter((f) => hit(f.name));
+  const values = owner.enumValues.filter((v) => hit(v.name));
+  const total = fields.length + values.length;
+  if (total === 0) {
+    return {
+      error: `No member of "${owner.name}" matches "${rawPattern}".`,
+      hint: `Pass path=${owner.name} to list its members.`,
+    };
+  }
+  const { shown, view: list } = fieldList(fields, isInput);
+  const shownValues = values.slice(0, MAX_VIEW_ITEMS).map((v) => ({
+    name: v.name,
+    ...(clip(v.description) ? { description: clip(v.description) } : {}),
+  }));
+  const view: TypeView = {
+    kind: "matches",
+    name: `${owner.name}.${rawPattern}`,
+    typeKind: owner.kind,
+    matched: total,
+    ...list,
+    ...(shownValues.length ? { values: shownValues } : {}),
+    next: nextTypes(model, shown),
+  };
+  if (values.length > shownValues.length) {
+    const rest = omitted(values.slice(shownValues.length).map((v) => v.name));
+    view.truncated = true;
+    view.omitted_values = rest.names;
+    if (rest.unlisted) view.omitted_unlisted = (view.omitted_unlisted ?? 0) + rest.unlisted;
+  }
+  if (view.truncated) view.hint = "Narrow the pattern with a longer prefix to reach the omitted entries.";
+  return view;
+}
+
 /**
  * Resolve a lookup name to a root query (preferred), a named type, or a `Type.member`, returning a bounded view.
  * Returns an object with `error` and a redirect/hint when nothing matches.
  */
 export function getSchemaItem(model: SchemaModel, name: string): TypeView | { error: string; hint: string } {
+  const filtered = filterMembers(model, name);
+  if (filtered) return filtered;
+
   const root = model.types.get(model.queryType);
   const query = root?.fields.find((f) => f.name === name);
   if (query) {
@@ -437,6 +502,7 @@ export function getSchemaItem(model: SchemaModel, name: string): TypeView | { er
         ]),
       ],
     };
+    if (view.omitted_unlisted) view.hint = FILTER_HINT;
     return view;
   }
 
@@ -467,6 +533,7 @@ export function getSchemaItem(model: SchemaModel, name: string): TypeView | { er
       view.omitted_values = rest.names;
       if (rest.unlisted) view.omitted_unlisted = (view.omitted_unlisted ?? 0) + rest.unlisted;
     }
+    if (view.omitted_unlisted) view.hint = FILTER_HINT;
     return view;
   }
 

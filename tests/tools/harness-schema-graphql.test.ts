@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as z from "zod/v4";
+import { Client } from "@modelcontextprotocol/client";
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import { Registry } from "../../src/registry/index.js";
@@ -229,6 +231,62 @@ describe("harness_schema cost_graphql through the advertised input schema", () =
         cost_graphql: { schema: {} } as never,
       }),
     ).toThrow(/conflicts with a built-in schema name/);
+  });
+});
+
+/** A real McpServer and Client over a linked in-memory transport: `tools/list` and `tools/call` go through the SDK. */
+async function connectRealClient(registry: Registry | undefined, request: ReturnType<typeof vi.fn>) {
+  const server = new McpServer({ name: "test-server", version: "0.0.1" }, { capabilities: { tools: {} } });
+  registerSchemaTool(server, registry, makeClient(request), undefined);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-client", version: "0.0.1" });
+  await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+  return client;
+}
+
+function textOf(result: { content?: unknown }): string {
+  return (result.content as Array<{ type: string; text: string }>)[0]!.text;
+}
+
+describe("harness_schema cost_graphql over a real MCP client", () => {
+  const ccm = () => new Registry(makeConfig({ HARNESS_TOOLSETS: "ccm" }));
+
+  it("advertises cost_graphql in tools/list and accepts it in tools/call when ccm is enabled", async () => {
+    const request = vi.fn().mockResolvedValue(INTROSPECTION_RESPONSE);
+    const client = await connectRealClient(ccm(), request);
+
+    const { tools } = await client.listTools();
+    const tool = tools.find((t) => t.name === "harness_schema")!;
+    expect(tool.description).toContain("cost_graphql");
+
+    const summary = JSON.parse(textOf(await client.callTool({ name: "harness_schema", arguments: { resource_type: "cost_graphql" } })));
+    expect(summary.available_sections).toEqual(["perspectiveGrid", "changeRecommendationState"]);
+
+    const item = JSON.parse(
+      textOf(await client.callTool({ name: "harness_schema", arguments: { resource_type: "cost_graphql", path: "GroupByInput.fieldId" } })),
+    );
+    expect(item).toMatchObject({ kind: "field", returns: "String!", required: true });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects cost_graphql at the SDK boundary when ccm is disabled, without calling the backend", async () => {
+    const request = vi.fn().mockResolvedValue(INTROSPECTION_RESPONSE);
+    const client = await connectRealClient(new Registry(makeConfig({ HARNESS_TOOLSETS: "pipelines" })), request);
+
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === "harness_schema")!.description).not.toContain("cost_graphql");
+
+    const result = await client.callTool({ name: "harness_schema", arguments: { resource_type: "cost_graphql" } }).catch((e) => e);
+    const rejected = result instanceof Error || (result as { isError?: boolean }).isError === true;
+    expect(rejected).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("returns a tool error for an unknown path", async () => {
+    const client = await connectRealClient(ccm(), vi.fn().mockResolvedValue(INTROSPECTION_RESPONSE));
+    const result = await client.callTool({ name: "harness_schema", arguments: { resource_type: "cost_graphql", path: "nope" } });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("cost_graphql");
   });
 });
 
