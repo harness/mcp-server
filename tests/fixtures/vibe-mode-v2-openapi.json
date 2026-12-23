@@ -1204,8 +1204,376 @@
             }
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "Vibe Apps"
+        ],
+        "summary": "Update a Vibe App",
+        "description": "Changes the fields that are sent. A field that is not sent stays as it is. The identifier is read-only and never changes. Other resources are not changed by this call.",
+        "operationId": "updateVibeApp",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated app.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppDetailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: the name is blank or longer than 63 characters, or the description is longer than 512.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app with this id in the space, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Vibe Apps"
+        ],
+        "summary": "Delete a Vibe App",
+        "description": "Soft-deletes the app with its onboardings, sources, workloads and deployments. Deleted rows are kept but no longer returned.",
+        "operationId": "deleteVibeApp",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app with this id in the space, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
-    },
+},
     "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/summary": {
       "get": {
         "tags": [
@@ -1605,8 +1973,219 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "Vibe App Versions"
+        ],
+        "summary": "Deploy the app's next version",
+        "description": "A Git app: reads the source's current HEAD commit from the user's Git provider or Harness Code and starts a build and deploy from it. A zip app: deploys the uploaded version named by sourceVersionId, or its newest READY version when the body is absent. A zip version must be uploaded and complete first. When the version already built and deployed successfully (for a Git app, its commit did), nothing starts: started is false and the existing version is returned. Only one deploy of an app can be in progress.",
+        "operationId": "createVibeAppVersion",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeployNewVersionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "No new commit: nothing was started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeployNewVersionResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted. A new build and deploy was started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeployNewVersionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app, no source, or the app has no workload yet. Source version: the named version is not one of the app's.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "deploy_in_progress: another deploy of the app is still going. app_workflow_in_progress: another workflow is running on the app. space_not_active: the space is not ACTIVE yet. upload_not_received: the zip is not in storage yet. source_version_not_ready: the zip was rejected, or no uploaded version is ready yet. source_type_mismatch: a sourceVersionId was sent for a Git app.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
-    },
+},
     "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/environments": {
       "get": {
         "tags": [
@@ -3428,8 +4007,229 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "Vibe Deployments"
+        ],
+        "summary": "Deployment a workload version to production",
+        "description": "Requests a production deploy of a version that built and deployed successfully. The run waits at an approval gate until it is approved. Rejected runs deploy nothing. Only one deploy of an app can be in progress.",
+        "operationId": "createVibeDeployment",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartDeploymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted. The deployment waits for its approval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: workloadVersionId is missing.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app, or no workload version of this app with the given id.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "version_not_deployable: the version did not build and deploy successfully, or it has no release tag. deploy_in_progress: another deploy of the app is still going. app_workflow_in_progress: another workflow is running on the app. space_not_active: the space is not ACTIVE yet.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
-    },
+},
     "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/deployments/{deploymentId}": {
       "get": {
         "tags": [
@@ -5886,8 +6686,1055 @@
           }
         }
       }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/deployments/rollback": {
+      "post": {
+        "tags": [
+          "Vibe Deployments"
+        ],
+        "summary": "Roll back to the previous successful version",
+        "description": "Deploys the most recent version that built and deployed successfully and is not the one currently live, behind the usual approval gate. Only one deploy of an app can be in progress.",
+        "operationId": "rollbackVibeApp",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted. The deployment waits for its approval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app, or the app has no workload yet.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "no_rollback_target: there is no earlier successful version to roll back to. deploy_in_progress: another deploy of the app is still going. app_workflow_in_progress: another workflow is running on the app. space_not_active: the space is not ACTIVE yet.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/pause": {
+      "post": {
+        "tags": [
+          "Vibe App Pause"
+        ],
+        "summary": "Pause an app",
+        "description": "Turns off the app's autoscaler and sets its replicas to 0 in the workload config, then deploys the release already in preview and production again with it. Nothing is built and no approval is needed. Runs in the background - poll the returned id with GET .../workflow/{id}/status.",
+        "operationId": "pauseVibeApp",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted. The app is being paused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppPauseResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app with this id in the space, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "app_workflow_in_progress: another workflow (onboarding, deploy, pause, resume or scale) is running on this app. deploy_in_progress: a deploy of this app is still being settled. no_release_deployed: the app has no release in preview or production. space_not_active: the space is not ACTIVE yet.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/resume": {
+      "post": {
+        "tags": [
+          "Vibe App Pause"
+        ],
+        "summary": "Resume an app",
+        "description": "Restores the default autoscaling (1 to 3 replicas) in the workload config, then deploys the release already in preview and production again with it. Nothing is built and no approval is needed. Runs in the background - poll the returned id with GET .../workflow/{id}/status.",
+        "operationId": "resumeVibeApp",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted. The app is being resumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppPauseResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app with this id in the space, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "app_workflow_in_progress: another workflow (onboarding, deploy, pause, resume or scale) is running on this app. deploy_in_progress: a deploy of this app is still being settled. no_release_deployed: the app has no release in preview or production. space_not_active: the space is not ACTIVE yet.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/scale": {
+      "post": {
+        "tags": [
+          "Vibe App Scale"
+        ],
+        "summary": "Scale an app",
+        "description": "Sets the app's resource size in the workload config, then deploys the release already in preview and production again with it. The size must not exceed the app's config.max_resource_size (app override, then space value, default MEDIUM). Nothing is built and no approval is needed. Runs in the background - poll the returned id with GET .../workflow/{id}/status.",
+        "operationId": "scaleVibeApp",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppScaleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted. The app is being scaled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppScaleResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_size: the size is not SMALL, MEDIUM, LARGE or XLARGE. size_exceeds_max: the size is larger than config.max_resource_size allows for this app; raise that setting first.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app with this id in the space, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "app_workflow_in_progress: another workflow (onboarding, deploy, pause, resume or scale) is running on this app. deploy_in_progress: a deploy of this app is still being settled. no_release_deployed: the app has no release in preview or production. space_not_active: the space is not ACTIVE yet.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/subdomain": {
+      "patch": {
+        "tags": [
+          "Vibe App Subdomain"
+        ],
+        "summary": "Change the subdomain of an app",
+        "description": "Requests a new subdomain for the app: only the subdomain is given, the account id and base domain stay as they are. Registers the new host's DNS record, re-routes the app to it through the app's internal IaC pipeline, then deletes the old DNS record; the app's preview and production URLs change only once that has all succeeded. Runs in the background - poll the returned id with GET .../workflow/{id}/status.",
+        "operationId": "updateVibeAppSubdomain",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAppSubdomainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted. The subdomain change runs in the background.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppSubdomainResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: subdomain is missing, blank, too long, or not a lowercase DNS label.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app with this id in the space, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "subdomain_change_in_progress: a change of this app is already running. resource_already_exists: the computed host is already in use. environment_not_provisioned: the app has no preview/production host yet. space_not_active: the space is not ACTIVE yet.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: the Content-Type is not application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
-  },
+},
   "components": {
     "securitySchemes": {
       "identityService": {
@@ -8064,7 +9911,154 @@
             "example": "main"
           }
         }
+      },
+    "AppPauseResponse": {
+      "type": "object",
+      "description": "The accepted request to pause or resume an app. The app's releases are deployed again in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Public id of the workflow run started for this request.",
+          "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+        },
+        "state": {
+          "type": "string",
+          "description": "PAUSED or RESUMED: the state the app is being moved to.",
+          "example": "PAUSED"
+        }
       }
+    },
+    "AppScaleRequest": {
+      "type": "object",
+      "description": "The size to scale an app to.",
+      "properties": {
+        "size": {
+          "type": "string",
+          "description": "The logical size: SMALL, MEDIUM, LARGE or XLARGE (case-insensitive). It must not exceed the app's config.max_resource_size.",
+          "example": "LARGE",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "size"
+      ]
+    },
+    "AppScaleResponse": {
+      "type": "object",
+      "description": "The accepted request to scale an app. The app's releases are deployed again in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Public id of the workflow run started for this request.",
+          "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+        },
+        "size": {
+          "type": "string",
+          "description": "The size the app is being scaled to.",
+          "example": "LARGE"
+        }
+      }
+    },
+    "AppSubdomainResponse": {
+      "type": "object",
+      "description": "The accepted request to change an app's subdomain. The change runs in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Public id of the workflow run started for this change.",
+          "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+        },
+        "status": {
+          "type": "string",
+          "description": "Always \"registered\": the request was accepted and its run was started."
+        }
+      }
+    },
+    "DeployNewVersionRequest": {
+      "type": "object",
+      "description": "The optional body of a request to deploy the app's next version.",
+      "properties": {
+        "sourceVersionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Public id of an uploaded version of a zip source to deploy. Absent deploys the app's newest READY version. Only zip apps take it: a Git app rebuilds from its repository.",
+          "example": "Ua3Lk8Qm2RpXc5ZbVn1tYw"
+        }
+      }
+    },
+    "DeployNewVersionResponse": {
+      "type": "object",
+      "description": "Outcome of rebuilding and deploying an app's current repository state. started is false when the repository's HEAD commit is the one the version already carries: nothing was started and deploymentId is that version's newest existing deployment.",
+      "properties": {
+        "started": {
+          "type": "boolean",
+          "description": "True when a new build and deploy was started."
+        },
+        "deploymentId": {
+          "type": "string",
+          "description": "Public id of the deployment that was started, or the unchanged version's newest deployment. Null when nothing started and that version has no deployment (it was built by its onboarding)."
+        },
+        "version": {
+          "$ref": "#/components/schemas/AppVersionResponse",
+          "description": "The version this call is about: the one just started, or the unchanged existing one."
+        }
+      }
+    },
+    "StartDeploymentRequest": {
+      "type": "object",
+      "description": "A deployment of one of the app's workload versions to production.",
+      "properties": {
+        "workloadVersionId": {
+          "type": "string",
+          "description": "Public id of the workload version to deploy again.",
+          "example": "Qw8Zt3Lr5HuYb1NcXp0VmA",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "workloadVersionId"
+      ]
+    },
+    "UpdateAppRequest": {
+      "type": "object",
+      "description": "The fields to change on a Vibe App. A field that is not sent stays as it is. The identifier is read-only.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "New display name, up to 63 characters. Not blank when sent.",
+          "example": "Web Shop v2",
+          "maxLength": 63,
+          "minLength": 0,
+          "pattern": "^\\s*\\S.*$"
+        },
+        "description": {
+          "type": "string",
+          "description": "New description. An empty value clears it.",
+          "example": "Storefront for the web team.",
+          "maxLength": 512,
+          "minLength": 0
+        }
+      }
+    },
+    "UpdateAppSubdomainRequest": {
+      "type": "object",
+      "description": "The body of a request to change the subdomain of an app.",
+      "properties": {
+        "subdomain": {
+          "type": "string",
+          "description": "The subdomain only: the slug and base domain are not in the caller's control, so the app's production host becomes <subdomain>-<slug>.<domain> and its preview host <subdomain>-preview-<slug>.<domain>. The slug is returned as subdomain.slug on the app. Lowercase letters, digits and hyphens; must start with a letter; at most subdomain.maxLength (26) characters.",
+          "example": "my-shop",
+          "maxLength": 26,
+          "minLength": 0,
+          "pattern": "[a-z]([a-z0-9-]*[a-z0-9])?"
+        }
+      },
+      "required": [
+        "subdomain"
+      ]
     }
+}
   }
 }

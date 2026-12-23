@@ -1726,18 +1726,16 @@ This is separate from the semantic routing providers in [Semantic Search](#seman
 
 ### Vibe
 
-The opt-in `vibe` toolset covers Vibe Mode v2 reads and first onboarding under `${HARNESS_BASE_URL}/vibe-mode/v2` and the legacy Vibe Orchestrator BFF flow under `/vibe/v1`. Enable it with `HARNESS_TOOLSETS=vibe`, or add it to the default toolsets with `HARNESS_TOOLSETS=+vibe`. All Vibe resources use the existing Harness connection and `Harness-Account` header, without `accountIdentifier`, `orgIdentifier`, or `projectIdentifier` query parameters. The curated OpenAPI documents bearer/session authentication; the server's OAuth mode forwards the current session's bearer token. Automated regressions verify both header paths; gateway authentication remains subject to the target environment's configuration.
+The opt-in `vibe` toolset covers Vibe Mode v2 reads, onboarding, redeploys, and app operations under `${HARNESS_BASE_URL}/vibe-mode/v2`. Enable it with `HARNESS_TOOLSETS=vibe`, or add it to the default toolsets with `HARNESS_TOOLSETS=+vibe`. All Vibe resources use the existing Harness connection and `Harness-Account` header, without `accountIdentifier`, `orgIdentifier`, or `projectIdentifier` query parameters. The curated OpenAPI documents bearer/session authentication; the server's OAuth mode forwards the current session's bearer token. Automated regressions verify both header paths; gateway authentication remains subject to the target environment's configuration.
 
 | Resource Type | List | Get | Create | Update | Delete | Execute Actions |
 | ------------- | ---- | --- | ------ | ------ | ------ | --------------- |
 | `vibe_space` | x | x | | | | |
-| `vibe_app` | x | x | x | | | `prepare_upload`, `resume_upload`, `complete_upload`, `detect_framework`, `framework_status`, `summary`, `versions`, `environments`, `workflow_status` |
+| `vibe_app` | x | x | x | x | x | `prepare_upload`, `resume_upload`, `complete_upload`, `detect_framework`, `framework_status`, `summary`, `versions`, `environments`, `workflow_status`, `deploy`, `rollback`, `pause`, `resume`, `scale`, `set_subdomain` |
 | `vibe_onboarding` | x | x | x | | | `approve`, `reject`, `status`, `logs`, `download_logs` |
-| `vibe_deployment` | x | x | | | | `status`, `logs`, `download_logs` |
-| `vibe_project` |      |     | x      |        |        | `prepare`, `deploy` |
-| `vibe_app_lifecycle` | | x | | | | `events` |
+| `vibe_deployment` | x | x | x | | | `status`, `logs`, `download_logs` |
 
-#### Vibe Mode v2 reads and first onboarding
+#### Vibe Mode v2 reads, onboarding, and operations
 
 The v2 resources follow the [curated Vibe Mode v2 contract](tests/fixtures/vibe-mode-v2-openapi.json). Space, app, source, source version, onboarding, deployment, and workflow ids are 22-character base64url values; malformed ids fail locally before any request. List spaces with `harness_list(resource_type="vibe_space")`, optionally passing `org_id` and `project_id` to select the owning project.
 
@@ -1752,7 +1750,7 @@ harness_execute(resource_type="vibe_onboarding", action="status", resource_id="<
 
 Use `vibe_app` actions for status summaries, versions, preview/production environments, and operation workflow status. Onboarding and deployment `status` responses include stage and step progress, actionable failure details, and `waiting_gate` (`publish`, `security`, or `null`). Their `logs` action requires `params.stage_key` and returns at most the last 200 lines with total and truncation metadata. `download_logs` returns the archive status, expiry, and signed link when available. The link is returned to the agent unchanged, but signed queries are redacted from client debug bodies and links are not included in audit events.
 
-Every v2 write except `complete_upload` and `detect_framework`, which only check the uploaded source, requires the existing confirmation flow. Every write is sent at most once by the client, including on conflicts, rate limits, server errors, and timeouts. Read-only mode blocks all writes. Create an app with `harness_create(resource_type="vibe_app", params={space_id: "<space_id>"}, body={name: "<name>"})`. It always sends `includeUpload: true` and `source: "zip"`, returning the app, source, initial version, and signed upload. The upload object has exactly `method`, `url`, `contentType`, and `expiresAt`; PUT the ZIP with that method and Content-Type, without Harness credentials or additional signed headers. Signed upload URLs are returned unchanged to the agent but are redacted from debug logs and excluded from audit events.
+`complete_upload`, `detect_framework`, and app display-metadata updates are low-write operations and do not prompt; every other v2 write uses the existing confirmation flow, and app deletion is destructive. Every write is sent at most once by the client, including on conflicts, rate limits, server errors, and timeouts. Read-only mode blocks all writes. Create an app with `harness_create(resource_type="vibe_app", params={space_id: "<space_id>"}, body={name: "<name>"})`. It always sends `includeUpload: true` and `source: "zip"`, returning the app, source, initial version, and signed upload. The upload object has exactly `method`, `url`, `contentType`, and `expiresAt`; PUT the ZIP with that method and Content-Type, without Harness credentials or additional signed headers. Signed upload URLs are returned unchanged to the agent but are redacted from debug logs and excluded from audit events.
 
 For another source version, use `prepare_upload`, or use `resume_upload` to select the newest `RECEIVING` version and obtain a fresh upload URL. `complete_upload` requires `READY` and returns `failureCode` and `failureMessage` when storage rejects the ZIP. `detect_framework` starts detection with one POST; while it is `PENDING`, poll the read-only `framework_status`. Pass the single detected framework to onboarding, or omit `framework` when detection fails or is ambiguous. Calling `detect_framework` again restarts a failed detection.
 
@@ -1760,54 +1758,17 @@ Create onboarding with `harness_create(resource_type="vibe_onboarding", params={
 
 When status reaches a publish or security gate, call `approve` or `reject` with `params.gate` set to `publish` or `security`. These use distinct approval routes and exact `APPROVED`/`REJECTED` decisions. Repeating the same decision is accepted by the API; the opposite decision returns `approval_already_decided`. Poll status after a decision because approval responses can be stale.
 
+Deploy a completed upload with `harness_execute(resource_type="vibe_app", action="deploy", resource_id="<app_id>", params={space_id: "<space_id>", source_version_id: "<version_id>"})`. Omit `source_version_id` to select the newest READY ZIP version or a Git source's current HEAD; MCP does not create Git-backed apps. An explicit source version on a Git app returns `source_type_mismatch`. When `started` is false, no new run is created: follow the returned `deploymentId`, or `onboardingId` from the version's first build. The client does not probe earlier runs or resubmit the write.
+
+`rollback` selects the previous successful version, while `harness_create(resource_type="vibe_deployment", params={space_id: "<space_id>", app_id: "<app_id>", workload_version_id: "<version_id>"}, body={})` deploys a chosen built version. Both return a deployment to follow through `vibe_deployment.status`, and both require their production gate to be approved explicitly. `pause`, `resume`, `scale`, and `set_subdomain` return `workflow_id`; pass it to `vibe_app.workflow_status`. Scale accepts `SMALL`, `MEDIUM`, `LARGE`, or `XLARGE`. Subdomains are lowercase DNS labels of at most 26 characters.
+
+Update display metadata with `harness_update(resource_type="vibe_app", resource_id="<app_id>", params={space_id: "<space_id>"}, body={name: "<name>", description: ""})`; an empty description clears it. `harness_delete` requires destructive confirmation and removes the app and its source, workload, onboarding, and deployment records from normal reads.
+
 Vibe v2 errors include the API code, a code-specific recovery hint, and the request id. HTTP 400, 403, 404, and 409 responses are actionable tool errors; 5xx responses remain protocol errors after any permitted retries. App and run list rows have compact projections, and all read actions are allowed in `HARNESS_READ_ONLY=true` mode.
 
-#### Legacy Vibe Orchestrator BFF
+#### Legacy removal
 
-The legacy `vibe_project` and `vibe_app_lifecycle` resources remain registered for existing BFF users. They follow the [Vibe Orchestrator BFF contract](tests/fixtures/vibe-bff-openapi.yaml); use the v2 resources above for apps in the current Vibe Mode UI.
-
-The legacy API supports two intake paths. Keep these API-native request shapes:
-
-| Source available to the coding agent | API flow |
-| ----------------------------------- | -------- |
-| GitHub repository link/connector | `harness_create` with `resource_type="vibe_project"` and `body.mode` plus the mode-specific fields. The contract names `github_link` and `github_connector` but does not define their URL, branch, or connector field shapes; these fields are forwarded to the backend without inventing a mapping. |
-| ZIP file | Call `prepare` with the app name and file metadata, upload the bytes to the returned signed target, then call `deploy`. |
-| Local source directory | The coding agent archives the intended workspace source into a ZIP locally, then follows the ZIP flow. A local path or conversational context is not an API-supported source upload. |
-
-When packaging a directory, include the source, manifests, lockfiles, configuration, and intended uncommitted edits needed to build it. Exclude credentials, `.git`, installed dependencies, and generated artifacts. Packaging and the signed upload happen where the files are accessible; a hosted MCP server cannot read the coding agent's local directory.
-
-For an existing ZIP, prepare the upload:
-
-```json
-{
-  "resource_type": "vibe_project",
-  "action": "prepare",
-  "body": {
-    "name": "demo-app",
-    "file": {
-      "path": "app.zip",
-      "size_bytes": 12345,
-      "content_type": "application/zip"
-    }
-  }
-}
-```
-
-Pass this to `harness_execute`. The size must describe the actual ZIP; `size_bytes`, `content_type`, and `md5` are optional and nullable. Additional prepare fields are preserved for backend validation, as permitted by the OpenAPI. Preparation returns `projectId`, `sourceId`, and `upload`, including each file's `uploadUrl`, `method`, `headers`, and `expiresAt`. Upload the file bytes directly using that signed URL, method, and headers; preserve the URL exactly and do not add Harness credentials to the storage request. The prepare action does not read or upload local files.
-
-After a successful upload, explicitly deploy:
-
-```json
-{
-  "resource_type": "vibe_project",
-  "action": "deploy",
-  "resource_id": "<projectId returned by prepare>"
-}
-```
-
-For JSON imports, use the returned `id` instead. Deployment also accepts `body: {"project_id": "<Vibe app id>"}` or `params.app_id`; the API wire field is snake_case `project_id` even though prepare returns camelCase `projectId`. The generic tool's top-level `project_id` is a Harness scope identifier and is never used as the Vibe app id. Import and prepare create the app/source; neither starts deployment. Writes are not automatically retried, and deployment uses the existing high-risk confirmation policy.
-
-Read legacy progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id="<Vibe app id>")`. It retains app URLs, execution stages, substeps, failures, log lines, and build-analyzer details. The `events` execute action accepts `resource_id` or `params.app_id` and consumes the SSE endpoint as a finite batch: up to 20 JSON events or five seconds after connection, with a 1 MiB response limit. These limits belong to the Vibe endpoint. The connection's `HARNESS_API_TIMEOUT_MS` also bounds connection and stream consumption together; expiration returns a timeout error. A completed batch returns `events` and `stop_reason` (`end`, `event_limit`, or `duration_limit`) and closes the stream. Neither initial connection failures nor broken streams are retried. Events are transient diffs with no documented replay cursor; use lifecycle get for an authoritative snapshot. Both lifecycle reads are available in read-only mode.
+The legacy `vibe_project` and `vibe_app_lifecycle` resources have been removed. Use `vibe_app`, `vibe_onboarding`, and `vibe_deployment` for apps in the current Vibe Mode UI.
 
 ### Feature Flags
 
@@ -2192,7 +2153,7 @@ By default, 44 of 54 toolsets are enabled. Ten toolsets are opt-in and excluded 
 - **`observability-evaluations`** — Scheduled production-telemetry evaluation rules. Opt-in because it depends on the deployed scoring control plane.
 - **`unified-search`** — Semantic search across every source search-service serves. Opt-in because the backend is not deployed on every cluster and is feature-flagged per account (see [Unified Search](#unified-search)).
 - **`registries-v3`** — Artifact Registry packages, versions and files, with their metadata. Opt-in for now so agents don't have to choose between the `registries` toolset's `artifact` / `artifact_version` and the `package` / `package_version` resources here, which describe the same data. The toolset name follows the API it calls; the resource types carry no version.
-- **`vibe`** — Vibe Mode v2 reads, first onboarding, and the legacy Vibe BFF flow. Opt-in until Vibe Mode reaches GA.
+- **`vibe`** — Vibe Mode v2 reads, onboarding, redeploys, and app operations. Opt-in until Vibe Mode reaches GA.
 
 ### Adding toolsets with `+` prefix
 
@@ -2284,7 +2245,7 @@ Available toolset names:
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
 | `release-management`  | release_artifact_tracker_settings, release_artifact_tracker_service_mapping, release_changeset, release_artifact, release_process, release_process_blueprint, release_process_blueprint_input, release_process_execution, release_promotion, release_promotion_environment, release_process_input, release_activity, release_catalog, release_catalog_bundle, release_group, release_conflict, release_freeze, release, release_approval, release_report, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
-| `vibe` *(opt-in)*     | vibe_space, vibe_app, vibe_onboarding, vibe_deployment, vibe_project, vibe_app_lifecycle |
+| `vibe` *(opt-in)*     | vibe_space, vibe_app, vibe_onboarding, vibe_deployment |
 | `timelines`           | activity_timeline |
 | `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype |
 
