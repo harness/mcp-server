@@ -321,17 +321,17 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
       : [`${spec.method} ${v2WirePath(spec.path)}`]);
     actual.push(`GET /vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}`);
     expect([...new Set(actual)].sort()).toEqual(expected.sort());
-    expect(specs).toHaveLength(26);
+    expect(specs).toHaveLength(27);
     for (const spec of specs) {
       if (spec.method === "GET") expect(spec.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
-      else expect(spec.operationPolicy).toEqual({ risk: expect.stringMatching(/^(medium|high)_write$/), retryPolicy: "do_not_retry" });
+      else expect(spec.operationPolicy).toEqual({ risk: expect.stringMatching(/^(low|medium|high)_write$/), retryPolicy: "do_not_retry" });
       expect(spec.userFixableStatuses).toEqual([403, 409]);
     }
   });
 
   it("selects only fields present in each operation's pinned response schema", () => {
     const specs = v2Specs();
-    expect(specs).toHaveLength(26);
+    expect(specs).toHaveLength(27);
     for (const spec of specs) {
       const operation = v2Operation(spec);
       const schema = v2SuccessSchema(operation);
@@ -386,6 +386,7 @@ const v2ReadCases: V2ReadCase[] = [
   { resource: "vibe_app", operation: "summary", kind: "execute", input: { space_id: spaceId, include_all_owners: false }, path: `/vibe-spaces/${spaceId}/apps/summary`, query: { includeOwnedByAll: ["false"] }, out: { status: { ACTIVE: 0 } } },
   { resource: "vibe_app", operation: "versions", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, page: 0, size: 20 }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/versions`, query: { page: ["0"], size: ["20"] }, out: emptyPage },
   { resource: "vibe_app", operation: "environments", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, page: 0, size: 20 }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/environments`, query: { page: ["0"], size: ["20"] }, out: emptyPage },
+  { resource: "vibe_app", operation: "framework_status", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, source_id: sourceId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/sources/${sourceId}/summary`, out: { status: "PENDING", framework: null, error: null } },
   { resource: "vibe_app", operation: "workflow_status", kind: "execute", input: { space_id: spaceId, workflow_id: workflowId }, path: `/vibe-spaces/${spaceId}/workflow/${workflowId}/status`, out: { id: workflowId, status: "RUNNING", stages: [] } },
   { resource: "vibe_onboarding", operation: "list", kind: "list", input: { space_id: spaceId, app_id: v2AppId, page: 0, size: 20 }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings`, query: { page: ["0"], size: ["20"] }, out: emptyPage },
   { resource: "vibe_onboarding", operation: "get", kind: "get", input: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}`, out: { id: onboardingId, appId: v2AppId, status: "COMPLETED", stages: [] } },
@@ -716,7 +717,7 @@ describe("Vibe Mode v2 response projections", () => {
   });
 
   it("maps every framework detection state with an actionable next step", () => {
-    expect(vibeFrameworkDetectExtract({ status: "PENDING", framework: null, error: null }, { space_id: spaceId })).toMatchObject({ status: "PENDING", next: expect.stringContaining("again") });
+    expect(vibeFrameworkDetectExtract({ status: "PENDING", framework: null, error: null }, { space_id: spaceId })).toMatchObject({ status: "PENDING", next: expect.stringContaining("framework_status") });
     expect(vibeFrameworkDetectExtract({ status: "READY", framework: [{ id: "nextjs", name: "Next.js", detected: true }, { id: "vite", name: "Vite", detected: false }], error: null })).toEqual({ status: "READY", framework: "nextjs", framework_name: "Next.js" });
     for (const framework of [
       [{ id: "nextjs", name: "Next.js", detected: false }],

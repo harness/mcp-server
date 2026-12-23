@@ -120,7 +120,7 @@ function vibeRead(spec: VibeEndpoint): EndpointSpec {
   return vibeOperation(spec, { risk: "read", retryPolicy: "safe" });
 }
 
-function vibeWrite(spec: VibeEndpoint, risk: "medium_write" | "high_write"): EndpointSpec {
+function vibeWrite(spec: VibeEndpoint, risk: "low_write" | "medium_write" | "high_write"): EndpointSpec {
   return vibeOperation(spec, { risk, retryPolicy: "do_not_retry" });
 }
 
@@ -547,7 +547,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           responseExtractor: vibeCompleteUploadExtract,
           bodySchema: { description: "No request body; app, source, and version ids are path parameters.", fields: [] },
           skipDeepLink: true,
-        }, "medium_write"),
+        }, "low_write"),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
           { name: "source_id", required: true, description: "22-character ZIP source id." },
@@ -565,12 +565,28 @@ const vibeV2Resources: ResourceDefinition[] = [
           responseExtractor: vibeFrameworkDetectExtract,
           bodySchema: { description: "No request body; detection uses the source's newest version.", fields: [] },
           skipDeepLink: true,
-        }, "medium_write"),
+        }, "low_write"),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
           { name: "source_id", required: true, description: "22-character source id to inspect." },
         ] },
-        actionDescription: "Request or read source framework detection without waiting. Repeat while PENDING; omit framework if no single preset is detected.",
+        actionDescription: "Start source framework detection without waiting. While PENDING, poll framework_status; calling this again restarts a FAILED detection.",
+      },
+      framework_status: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/sources/{source_id}/summary`,
+          pathParams: { space_id: "space_id", app_id: "app_id", source_id: "source_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "source_id"]),
+          responseExtractor: vibeFrameworkDetectExtract,
+          skipDeepLink: true,
+        }),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "source_id", required: true, description: "22-character source id passed to detect_framework." },
+        ] },
+        actionDescription: "Read the detection started by detect_framework. Returns the single detected framework, or advises omitting framework when it FAILED or is ambiguous.",
       },
       summary: {
         ...vibeRead({
