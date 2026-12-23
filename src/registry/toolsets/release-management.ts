@@ -3,7 +3,7 @@
  * Paths use the hosted `/gateway/rmg/api/...` prefix.
  * Account via Harness-Account header (headerBasedScoping).
  */
-import type { BodySchema, ParamsSchema, ToolsetDefinition } from "../types.js";
+import type { BodySchema, ParamsSchema, PreflightContext, ToolsetDefinition } from "../types.js";
 import {
   normalizeReleaseActivityExecutionInput,
   normalizeReleaseTaskLimit,
@@ -137,6 +137,47 @@ const gitBranchGetParams: ParamsSchema = {
   ],
 };
 
+const attachedReleaseGroupsParams: ParamsSchema = {
+  fields: [
+    { name: "search_term", required: false, description: "Filter attached release groups by search text" },
+    { name: "sort", required: false, description: "Sort expression (API sort query param)" },
+    { name: "page", required: false, description: "Zero-based page number" },
+    { name: "size", required: false, description: "Page size" },
+  ],
+};
+
+async function releaseProcessInputScopeFromConfig({ input, registry }: PreflightContext): Promise<void> {
+  if (input.resource_scope !== "org" && input.resource_scope !== "project") return;
+  if (!input.org_id && registry.orgId) input.org_id = registry.orgId;
+  if (input.resource_scope === "project" && !input.project_id && registry.projectId) {
+    input.project_id = registry.projectId;
+  }
+}
+
+function releaseProcessInputConfirmNote(operation: "create" | "update" | "delete") {
+  return (input: Record<string, unknown>): string | undefined => {
+    if (typeof input.process_id !== "string" || !input.process_id) return undefined;
+    if (operation !== "create" && (typeof input.input_id !== "string" || !input.input_id)) return undefined;
+    const org = input.resource_scope === "account" ? undefined : input.org_id;
+    const project = input.resource_scope === "account" ? undefined : input.project_id;
+    const location = [
+      typeof org === "string" && org ? `org ${JSON.stringify(org)}` : undefined,
+      typeof project === "string" && project ? `project ${JSON.stringify(project)}` : undefined,
+    ].filter(Boolean).join(", ");
+    const scope = location
+      ? ` in ${location}`
+      : ` at ${typeof input.resource_scope === "string" ? input.resource_scope : "account"} scope`;
+    if (operation === "create") return `Create input configuration in process ${JSON.stringify(input.process_id)}${scope}.`;
+    const target = `input configuration ${JSON.stringify(input.input_id)}`;
+    if (operation === "update") return `Replace ${target} in process ${JSON.stringify(input.process_id)}${scope}.`;
+    return `Delete ${target} from process ${JSON.stringify(input.process_id)}${scope}. This is destructive and cannot be undone.`;
+  };
+}
+
+function releaseProcessInputValidateTarget(input: Record<string, unknown>): void {
+  if (input.input_id === undefined && typeof input.resource_id === "string") input.input_id = input.resource_id;
+}
+
 export const releaseManagementToolset: ToolsetDefinition = {
   name: "release-management",
   displayName: "Release Management",
@@ -242,7 +283,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           queryParams: { git_branch: "git_branch" },
           paramsSchema: gitBranchGetParams,
           responseExtractor: rmgYamlEntityExtract,
-          actionDescription: "Get executable process YAML with blueprint phases and activities expanded; per-activity Git pins are preserved.",
+          actionDescription: "Get executable YAML for a blueprint-backed process with phases and activities expanded; per-activity Git pins are preserved. Non-blueprint processes return HTTP 400; use harness_get release_process instead.",
         },
         list_attached_release_groups: {
           method: "POST",
@@ -256,6 +297,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
             page: "page",
             size: "size",
           },
+          paramsSchema: attachedReleaseGroupsParams,
           bodyBuilder: (input) => input.body ?? {},
           bodySchema: {
             description: "Optional release-group scope filters; resource scope remains in query parameters.",
@@ -296,12 +338,18 @@ export const releaseManagementToolset: ToolsetDefinition = {
       ],
       compactItem: ({ identifier, name, description, status, createdAt, lastUpdatedAt, lastUpdatedBy, createdBy, git_details }) =>
         ({ identifier, name, description, status, createdAt, lastUpdatedAt, lastUpdatedBy, createdBy, git_details }),
+      codeSpec: {
+        format: "yaml",
+        sourcePaths: ["yaml"],
+        writeShape: { field: "yaml", carryFields: ["git_details"] },
+        dynamicExpressions: ["harness_jexl", "v1_expr", "idp_param"],
+      },
       operations: {
         list: {
           method: "GET",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/summary`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseProcessInputScopeFromConfig,
           pathParams: { process_id: "processIdentifier" },
           queryParams: {
             search_term: "searchTerm",
@@ -316,7 +364,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseProcessInputScopeFromConfig,
           pathParams: { process_id: "processIdentifier", input_id: "identifier" },
           queryParams: { git_branch: "git_branch" },
           paramsSchema: gitBranchGetParams,
@@ -327,7 +375,9 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "POST",
           path: `${RMG}/orchestration/process/{identifier}/input`,
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseProcessInputScopeFromConfig,
+          confirmPrefetch: releaseProcessInputScopeFromConfig,
+          confirmNote: releaseProcessInputConfirmNote("create"),
           pathParams: { process_id: "identifier" },
           bodyBuilder: yamlWriteBody,
           bodySchema: yamlBodySchema,
@@ -338,7 +388,9 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "PUT",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseProcessInputScopeFromConfig,
+          confirmPrefetch: releaseProcessInputScopeFromConfig,
+          confirmNote: releaseProcessInputConfirmNote("update"),
           pathParams: { process_id: "processIdentifier", input_id: "identifier" },
           bodyBuilder: yamlWriteBody,
           bodySchema: yamlBodySchema,
@@ -349,7 +401,9 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "DELETE",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseProcessInputScopeFromConfig,
+          confirmPrefetch: releaseProcessInputScopeFromConfig,
+          confirmNote: releaseProcessInputConfirmNote("delete"),
           pathParams: { process_id: "processIdentifier", input_id: "identifier" },
           responseExtractor: rmgYamlEntityDeleteExtract,
           description: "Delete a process input by process_id and input_id",
@@ -360,7 +414,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "POST",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}/validate`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseProcessInputScopeFromConfig,
+          inputNormalizer: releaseProcessInputValidateTarget,
           pathParams: { process_id: "processIdentifier", input_id: "identifier" },
           responseExtractor: passthrough,
           actionDescription: "Validate activity input keys and required coverage without modifying state; HTTP 200 reports can contain warnings or errors.",

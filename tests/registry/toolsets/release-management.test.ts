@@ -3,6 +3,14 @@ import { releaseManagementToolset } from "../../../src/registry/toolsets/release
 import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
 import type { HarnessClient } from "../../../src/client/harness-client.js";
+import type { ToolResult } from "../../../src/utils/response-formatter.js";
+import { registerListTool } from "../../../src/tools/harness-list.js";
+import { registerDescribeTool } from "../../../src/tools/harness-describe.js";
+import { registerCreateTool } from "../../../src/tools/harness-create.js";
+import { registerUpdateTool } from "../../../src/tools/harness-update.js";
+import { registerDeleteTool } from "../../../src/tools/harness-delete.js";
+import { registerExecuteTool } from "../../../src/tools/harness-execute.js";
+import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../../helpers/request-context.js";
 import {
   releaseGetExtract,
   rmgYamlEntityExtract,
@@ -23,6 +31,57 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     HARNESS_AUTO_APPROVE_RISK: "none",
     ...overrides,
   } as Config;
+}
+
+function makePublicServer(elicitAction: "accept" | "prompt" = "accept") {
+  const tools = new Map<string, {
+    schema: { inputSchema: { safeParse: (value: unknown) => { success: boolean; data: Record<string, unknown> } } };
+    handler: (...args: unknown[]) => Promise<ToolResult>;
+  }>();
+  return {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn().mockResolvedValue({ action: "accept" }),
+    },
+    registerTool: vi.fn((name: string, schema: never, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { schema, handler });
+    }),
+    tool(name: string) {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      return tool;
+    },
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const context = toolHandlerContext(
+        new AbortController().signal,
+        elicitAction === "accept" ? ACCEPTED_CONFIRMATION : undefined,
+      );
+      return this.tool(name).handler(args, context);
+    },
+    async callParsed(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const parsed = this.tool(name).schema.inputSchema.safeParse(args);
+      expect(parsed.success).toBe(true);
+      const context = toolHandlerContext(
+        new AbortController().signal,
+        elicitAction === "accept" ? ACCEPTED_CONFIRMATION : undefined,
+      );
+      return this.tool(name).handler(parsed.data, context);
+    },
+  } as any;
+}
+
+function resultText(result: ToolResult): string {
+  const item = result.content[0]!;
+  return item.type === "text" ? item.text : "";
+}
+
+function resultJson(result: ToolResult): any {
+  return JSON.parse(resultText(result));
+}
+
+function confirmationMessage(result: ToolResult): string {
+  return (result as unknown as { inputRequests?: { confirm?: { params?: { message?: string } } } })
+    .inputRequests?.confirm?.params?.message ?? "";
 }
 
 function resource(type: string) {
@@ -372,32 +431,199 @@ describe("release-management orchestration inputs and definition relationships",
     expect(listResult).toEqual(activityPage);
   });
 
-  it("compacts process-input metadata without losing actionable falsy or Git fields", () => {
-    const compact = releaseProcessInputResource.compactItem;
-    expect(compact).toBeDefined();
-    expect(compact?.({
-      identifier: "input1",
-      name: "Input 1",
-      description: "",
-      status: "Incomplete",
-      createdAt: 0,
-      lastUpdatedAt: 10,
-      lastUpdatedBy: { name: "Last Editor" },
-      createdBy: { name: "Creator" },
-      git_details: { is_new_branch: false, base_branch: "main" },
-      yaml: "large input YAML",
-      internalField: "drop me",
-    })).toEqual({
-      identifier: "input1",
-      name: "Input 1",
-      description: "",
-      status: "Incomplete",
-      createdAt: 0,
-      lastUpdatedAt: 10,
-      lastUpdatedBy: { name: "Last Editor" },
-      createdBy: { name: "Creator" },
-      git_details: { is_new_branch: false, base_branch: "main" },
+  it("applies process-input compaction through the public harness_list handler", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makePublicServer();
+    const request = vi.fn().mockResolvedValue({
+      content: [{
+        identifier: "input1",
+        name: "Input 1",
+        description: "",
+        status: "Incomplete",
+        createdAt: 0,
+        lastUpdatedAt: 10,
+        lastUpdatedBy: { name: "Last Editor" },
+        createdBy: { name: "Creator" },
+        git_details: { is_new_branch: false, base_branch: "main" },
+        yaml: "large input YAML",
+        internalField: "drop me",
+      }],
+      totalElements: 1,
     });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerListTool(server, registry, client);
+
+    const result = await server.callParsed("harness_list", {
+      resource_type: "release_process_input",
+      params: { process_id: "proc1" },
+      compact: true,
+    });
+
+    expect(result.isError).not.toBe(true);
+    expect(resultJson(result).items).toEqual([{
+      identifier: "input1",
+      name: "Input 1",
+      description: "",
+      status: "Incomplete",
+      createdAt: 0,
+      lastUpdatedAt: 10,
+      lastUpdatedBy: { name: "Last Editor" },
+      createdBy: { name: "Creator" },
+      git_details: { is_new_branch: false, base_branch: "main" },
+    }]);
+  });
+
+  it("honors scopeOptional for process inputs and uses configured scope only when explicitly requested", async () => {
+    const { request, client, registry } = setup({ identifier: "input1", yaml: "processInput: {}" });
+    const target = { process_id: "proc1", input_id: "input1" };
+
+    await registry.dispatch(client, "release_process_input", "update", {
+      ...target,
+      body: { yaml: "processInput: {}" },
+    });
+    await registry.dispatch(client, "release_process_input", "delete", target);
+    await registry.dispatchExecute(client, "release_process_input", "validate", target);
+
+    expect(request).toHaveBeenCalledTimes(3);
+    for (const [call] of request.mock.calls) expect(call.params).toEqual({});
+
+    request.mockClear();
+    await registry.dispatch(client, "release_process_input", "create", {
+      resource_scope: "project",
+      process_id: "proc1",
+      body: { yaml: "processInput: {}" },
+    });
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      params: { orgIdentifier: "default", projectIdentifier: "test-project" },
+    }));
+  });
+
+  it("names the process, input, and effective scope in public write approval prompts", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makePublicServer("prompt");
+    const request = vi.fn();
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerCreateTool(server, registry, client, config);
+    registerUpdateTool(server, registry, client, config);
+    registerDeleteTool(server, registry, client, config);
+
+    const created = await server.call("harness_create", {
+      resource_type: "release_process_input",
+      resource_scope: "project",
+      params: { process_id: "proc1" },
+      body: { yaml: "processInput: {}" },
+    });
+    expect(confirmationMessage(created)).toContain(
+      'Create input configuration in process "proc1" in org "default", project "test-project".',
+    );
+
+    const updated = await server.call("harness_update", {
+      resource_type: "release_process_input",
+      resource_id: "input1",
+      org_id: "org1",
+      project_id: "proj1",
+      params: { process_id: "proc1" },
+      body: { yaml: "processInput: {}" },
+    });
+    expect(confirmationMessage(updated)).toContain(
+      'Replace input configuration "input1" in process "proc1" in org "org1", project "proj1".',
+    );
+
+    const deleted = await server.call("harness_delete", {
+      resource_type: "release_process_input",
+      resource_id: "input1",
+      params: { process_id: "proc1" },
+    });
+    expect(confirmationMessage(deleted)).toBe(
+      'Delete release_process_input "input1"?\n' +
+      'Delete input configuration "input1" from process "proc1" at account scope. This is destructive and cannot be undone.',
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("maps equal parent and child identifiers through public harness_execute validation", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makePublicServer();
+    const request = vi.fn().mockResolvedValue({ warnings: [] });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerExecuteTool(server, registry, client, config);
+
+    const result = await server.callParsed("harness_execute", {
+      resource_type: "release_process_input",
+      action: "validate",
+      resource_id: "same-id",
+      params: { process_id: "same-id" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/same-id/input/same-id/validate",
+    }));
+  });
+
+  it("exposes attached-group pagination and the expanded-process blueprint prerequisite through harness_describe", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+    const server = makePublicServer();
+    registerDescribeTool(server, registry);
+
+    const result = await server.callParsed("harness_describe", { resource_type: "release_process" });
+    const described = resultJson(result);
+    const attached = described.executeActions.find((action: any) => action.action === "list_attached_release_groups");
+    expect(attached.paramsSchema.fields.map((field: any) => field.name)).toEqual([
+      "search_term", "sort", "page", "size",
+    ]);
+    const expanded = described.executeActions.find((action: any) => action.action === "get_expanded");
+    expect(expanded.description).toContain("blueprint-backed");
+    expect(expanded.description).toContain("Non-blueprint processes return HTTP 400");
+  });
+
+  it("preserves Git metadata when a branch-pinned process input is patched through harness_update", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makePublicServer();
+    const gitDetails = {
+      store_type: "REMOTE",
+      repo: "https://example.com/org/repo.git",
+      path: ".harness/inputs/input1.yaml",
+      connector_ref: "account.gitConnector",
+      branch: "input-branch",
+      commit_msg: "Update process input",
+      is_new_branch: false,
+      base_branch: "main",
+    };
+    const request = vi.fn()
+      .mockResolvedValueOnce({
+        identifier: "input1",
+        yaml: "processInput:\n  identifier: input1\n  description: old\n",
+        git_details: gitDetails,
+      })
+      .mockResolvedValueOnce({ identifier: "input1", yaml: "processInput: {}" });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerUpdateTool(server, registry, client, config);
+
+    const result = await server.callParsed("harness_update", {
+      resource_type: "release_process_input",
+      resource_id: "input1",
+      params: { process_id: "proc1", git_branch: "input-branch" },
+      patches: [{ op: "set", target: "root", field: "description", value: "new" }],
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      params: { git_branch: "input-branch" },
+    });
+    expect(request.mock.calls[1]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1",
+      body: { git_details: gitDetails },
+    });
+    expect(request.mock.calls[1]?.[0].body.yaml).toContain("description: new");
   });
 
   it("declares symmetric read/write risk and retry policies for process-input CRUD", () => {

@@ -5531,6 +5531,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "pipeline.run",
       "registry.rebuild_index", "registry.rebuild_metadata",
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
+      "release_process_input.create", "release_process_input.delete", "release_process_input.update",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
   });
