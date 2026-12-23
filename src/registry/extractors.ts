@@ -2396,6 +2396,12 @@ export async function releaseFillScopeFromConfig({ input, registry }: PreflightC
   if (!input.project_id && registry.projectId) input.project_id = registry.projectId;
 }
 
+export async function releaseProcessListPreflight(ctx: PreflightContext): Promise<void> {
+  await releaseFillScopeFromConfig(ctx);
+  const processIdentifiers = rmgSplitCsvFilter(ctx.input.process_identifiers);
+  if (processIdentifiers) ctx.input.process_identifiers = processIdentifiers;
+}
+
 /**
  * Resolve the effective scope and time window before the body/query are built.
  * The registry only merges HARNESS_ORG/HARNESS_PROJECT into `input` when the
@@ -2404,6 +2410,29 @@ export async function releaseFillScopeFromConfig({ input, registry }: PreflightC
 export async function releaseListPreflight(ctx: PreflightContext): Promise<void> {
   await releaseFillScopeFromConfig(ctx);
   const { input } = ctx;
+
+  const status = rmgSplitCsvFilter(input.status);
+  if (status) input.status = status;
+  const releaseGroupIds = rmgSplitCsvFilter(input.release_group_ids);
+  if (releaseGroupIds) input.release_group_ids = releaseGroupIds;
+
+  const timeRange = typeof input.time_range === "string" ? input.time_range.trim() : "";
+  if (timeRange && timeRange !== "CUSTOM") {
+    delete input.start_ts;
+    delete input.end_ts;
+    return;
+  }
+
+  if (timeRange === "CUSTOM") {
+    if (
+      input.start_ts === undefined || input.start_ts === "" ||
+      input.end_ts === undefined || input.end_ts === ""
+    ) {
+      throw new Error("start_ts and end_ts are required when time_range is CUSTOM");
+    }
+    return;
+  }
+
   const now = Date.now();
   const daysBack = rmgClampInt(input.days_back, 1, RMG_MAX_DAYS_BACK, RMG_DEFAULT_DAYS_BACK);
   if (input.start_ts === undefined || input.start_ts === "") {
@@ -2424,12 +2453,8 @@ export function releaseListBody(input: Record<string, unknown>): Record<string, 
   return { scopes: Object.keys(scope).length > 0 ? [scope] : [] };
 }
 
-/**
- * Normalize the list payload and apply the optional status filter client-side
- * (the endpoint takes no status param). Status matching is case-insensitive
- * because RMG returns both `Running` and `RUNNING` depending on the field.
- */
-export function releaseListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+/** Normalize the list payload while preserving the server-reported total. */
+export function releaseListExtract(raw: unknown): unknown {
   const root = rmgAsRecord(raw);
   const payload = Array.isArray(raw)
     ? { content: raw }
@@ -2437,35 +2462,12 @@ export function releaseListExtract(raw: unknown, input?: Record<string, unknown>
       ? root
       : rmgAsRecord(root.data);
 
-  let items = rmgFirstArrayAt(payload, ["content", "releases", "items"]) ?? [];
-  const pageItemCount = items.length;
-
-  const requestedStatus = typeof input?.status === "string" ? input.status.trim() : "";
-  if (requestedStatus) {
-    const wanted = requestedStatus.toLowerCase();
-    items = items.filter((rel) => {
-      const status = rel.status ?? rel.releaseStatus;
-      return typeof status === "string" && status.toLowerCase() === wanted;
-    });
-  }
-
+  const items = rmgFirstArrayAt(payload, ["content", "releases", "items"]) ?? [];
   const total = ["totalElements", "totalItems", "totalCount", "total"]
     .map((key) => payload[key])
     .find((value): value is number => typeof value === "number");
 
-  return {
-    items,
-    total: requestedStatus ? items.length : (total ?? items.length),
-    ...(requestedStatus
-      ? {
-          status_filter: requestedStatus,
-          _hint:
-            "status is filtered client-side on this page only; total is the filtered count for this page, " +
-            `not the account (${pageItemCount} unfiltered items on this page). ` +
-            "Increment page (keep size and other filters) if matches may exist on later pages.",
-        }
-      : {}),
-  };
+  return { items, total: total ?? items.length };
 }
 
 /** Flatten GET /api/release/{id} → { release: releaseInfo, ... }. */
@@ -2481,6 +2483,11 @@ function rmgSplitCsvFilter(value: unknown): string[] | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
   const parts = value.split(",").map((s) => s.trim()).filter(Boolean);
   return parts.length > 0 ? parts : undefined;
+}
+
+export function normalizeReleasePhaseExecutionInput(input: Record<string, unknown>): void {
+  const status = rmgSplitCsvFilter(input.status);
+  if (status) input.status = status;
 }
 
 /** Normalize sort/status/type filters before query param mapping (GET list). */

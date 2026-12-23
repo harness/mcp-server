@@ -6,6 +6,7 @@
 import type { BodySchema, ParamsSchema, ToolsetDefinition } from "../types.js";
 import {
   normalizeReleaseActivityExecutionInput,
+  normalizeReleasePhaseExecutionInput,
   normalizeReleaseTaskLimit,
   releaseActivityExecutionListExtract,
   releaseActivityInputGetExtract,
@@ -22,6 +23,7 @@ import {
   releasePhaseInputGetExtract,
   releasePhaseListExtract,
   releasePhaseOutputGetExtract,
+  releaseProcessListPreflight,
   releaseTaskListExtract,
   rmgYamlEntityDeleteExtract,
   rmgYamlEntityExtract,
@@ -36,7 +38,28 @@ import {
 
 const RMG = "/gateway/rmg/api";
 
-const RELEASE_STATUSES = ["Running", "Success", "Failed", "Scheduled", "Paused", "Aborted"] as const;
+const RELEASE_STATUSES = ["Running", "Success", "Failed", "Scheduled", "Paused", "Aborted", "InputWaiting"] as const;
+
+const RELEASE_TIME_RANGES = [
+  "LAST_7_DAYS",
+  "LAST_30_DAYS",
+  "NEXT_7_DAYS",
+  "NEXT_30_DAYS",
+  "CURRENT_MONTH",
+  "THIS_MONTH",
+  "THIS_YEAR",
+  "LAST_MONTH",
+  "LAST_YEAR",
+  "LAST_3_MONTHS",
+  "LAST_6_MONTHS",
+  "LAST_12_MONTHS",
+  "NEXT_MONTH",
+  "NEXT_3_MONTHS",
+  "NEXT_6_MONTHS",
+  "THIS_QUARTER",
+  "LAST_QUARTER",
+  "CUSTOM",
+] as const;
 
 const TASK_STATUSES = ["TODO", "IN_PROGRESS", "SUCCEEDED", "FAILED", "BLOCKED"] as const;
 
@@ -49,6 +72,8 @@ const ACTIVITY_EXECUTION_STATUSES = [
   "SCHEDULED",
   "ON_HOLD",
   "OUTPUT_WAITING",
+  "PIPELINE_WAITING_FOR_USER_ACTION",
+  "PAUSED",
   "RETRIED",
   "IGNORED",
   "SKIPPED",
@@ -146,7 +171,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
     "Execution: harness_list resource_type=release (org/project scoped), harness_get release by id/slug, " +
     "harness_list release_execution_phase/release_execution_task/release_execution_activity (release_id required), " +
     "harness_get release_input|release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
-    "YAML JSON Schema: harness_schema(resource_type='release_process'|'release_activity') or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY.",
+    "YAML JSON Schema: harness_schema(resource_type='release_process'|'release_activity'|'release_process_input'|'release_catalog') " +
+    "or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY|PROCESS_INPUT|CATALOG.",
   optIn: false,
   resources: [
     {
@@ -165,6 +191,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
       searchAliases: ["orchestration process", "rmg process", "release plan", "process yaml"],
       listFilterFields: [
         { name: "search_term", description: "Filter processes by name or identifier substring" },
+        { name: "process_identifiers", description: "Comma-separated process identifiers, with optional account./org. scope prefixes" },
         { name: "sort", description: "Sort expression (API sort query param)" },
       ],
       relatedResources: [
@@ -179,9 +206,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/orchestration/process/summary`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseProcessListPreflight,
           queryParams: {
             search_term: "searchTerm",
+            process_identifiers: "processIdentifiers",
             sort: "sort",
             page: "page",
             size: "size",
@@ -321,8 +349,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
       displayName: "Release Execution",
       description:
         "A running or completed release instance (orchestration execution). harness_list returns releases in the " +
-        `current org/project whose expected start falls in the last ${RMG_DEFAULT_DAYS_BACK} days (override with days_back, ` +
-        "or start_ts/end_ts); narrow further with search_term and status. " +
+        `current org/project whose release start falls in the last ${RMG_DEFAULT_DAYS_BACK} days (override with days_back, ` +
+        "start_ts/end_ts, or a predefined time_range); narrow further with search and server-side filters. " +
         "The list item `id` field or UI URL slug (e.g. identifier-1.0.0-abc) can be used as release_id. " +
         "Search aliases: active release, release execution, RMG release.",
       toolset: "release-management",
@@ -339,10 +367,27 @@ export const releaseManagementToolset: ToolsetDefinition = {
         },
         {
           name: "status",
-          description:
-            "Filter by release status (applied client-side on the current page only; the endpoint has no status param). " +
-            "Empty results can still exist on other pages — keep paging with the same size.",
+          description: "Comma-separated release statuses, applied server-side",
           enum: [...RELEASE_STATUSES],
+        },
+        {
+          name: "source",
+          description: "Release source",
+          enum: ["ADHOC", "RECURRING"],
+        },
+        {
+          name: "release_group_ids",
+          description: "Comma-separated release group IDs, applied server-side",
+        },
+        {
+          name: "type",
+          description: "Release type",
+          enum: ["Orchestration", "Tracking"],
+        },
+        {
+          name: "time_range",
+          description: "Predefined UTC time range; CUSTOM requires start_ts and end_ts",
+          enum: [...RELEASE_TIME_RANGES],
         },
         {
           name: "days_back",
@@ -352,12 +397,12 @@ export const releaseManagementToolset: ToolsetDefinition = {
         {
           name: "start_ts",
           type: "number",
-          description: "Window start as expected start timestamp (epoch ms) — overrides days_back",
+          description: "Release-start window start (epoch ms); required with CUSTOM and ignored for predefined ranges",
         },
         {
           name: "end_ts",
           type: "number",
-          description: "Window end as expected start timestamp (epoch ms) — overrides days_back",
+          description: "Release-start window end (epoch ms); required with CUSTOM and ignored for predefined ranges",
         },
       ],
       relatedResources: [
@@ -413,8 +458,13 @@ export const releaseManagementToolset: ToolsetDefinition = {
             page: "page",
             size: "size",
             search_term: "searchTerm",
-            start_ts: "expectedStartTs",
-            end_ts: "expectedEndTs",
+            time_range: "timeRange",
+            start_ts: "startTs",
+            end_ts: "endTs",
+            status: "status",
+            source: "source",
+            release_group_ids: "releaseGroupIds",
+            type: "type",
           },
           staticQueryParams: { type: "Orchestration" },
           skipScopeBodyInjection: true,
@@ -422,9 +472,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           bodyBuilder: releaseListBody,
           responseExtractor: releaseListExtract,
           description:
-            "List releases for the current scope within an expected-start time window, " +
-            "optionally filtered by search_term and status. Status matching is client-side on the current page; " +
-            "when status is set the response includes _hint and a page-local total.",
+            "List releases in a release-start time window with server-side status, source, group, and type filters. " +
+            "Predefined time_range values omit timestamps; CUSTOM requires start_ts and end_ts.",
         },
         get: {
           method: "GET",
@@ -458,7 +507,11 @@ export const releaseManagementToolset: ToolsetDefinition = {
         },
         {
           name: "status",
-          description: "Optional filter by phase status",
+          description: "Comma-separated phase statuses",
+        },
+        {
+          name: "parent_execution_id",
+          description: "Parent loop-container phase execution ID; returns its child iterations",
         },
       ],
       relatedResources: [
@@ -484,7 +537,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/orchestration/execution/{releaseId}/phases`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_id: "releaseId" },
-          queryParams: { status: "status" },
+          queryParams: { status: "status", parent_execution_id: "parentExecutionId" },
+          preflight: async ({ input }) => {
+            normalizeReleasePhaseExecutionInput(input);
+          },
           responseExtractor: releasePhaseListExtract,
           description: "List execution phases for a release (requires release_id)",
         },
@@ -555,7 +611,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
       displayName: "Release Activity Execution",
       description:
         "Runtime activity executions within a release (pipeline, subprocess, or manual steps). Requires release_id. " +
-        "Supports pagination and filters: status (comma-separated OR), activity_type, phase_identifier, time range. " +
+        "Supports pagination and filters: status (comma-separated OR), activity_type, phase_identifier, task user reference, time range. " +
         "Default sort: start_ts desc. Search aliases: release activity run, execution activity.",
       toolset: "release-management",
       scope: "project",
@@ -583,6 +639,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
         {
           name: "phase_identifier",
           description: "Filter to activities in a specific phase",
+        },
+        {
+          name: "task_user_reference_id",
+          description: "Filter to activities triggered by the task with this user_reference_id",
         },
         {
           name: "sort_field",
@@ -642,6 +702,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
             status: "status",
             activity_type: "type",
             phase_identifier: "phaseIdentifier",
+            task_user_reference_id: "taskUserReferenceId",
             start_ts: "startTs",
             end_ts: "endTs",
           },
