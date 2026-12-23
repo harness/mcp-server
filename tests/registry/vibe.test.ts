@@ -121,7 +121,7 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
       : [`${spec.method} ${v2WirePath(spec.path)}`]);
     actual.push(`GET /vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}`);
     expect([...new Set(actual)].sort()).toEqual(expected.sort());
-    expect(specs).toHaveLength(36);
+    expect(specs).toHaveLength(38);
     for (const spec of specs) {
       if (spec.method === "GET") expect(spec.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
       else expect(spec.operationPolicy).toEqual({ risk: expect.stringMatching(/^(low|medium|high)_write$|^destructive$/), retryPolicy: "do_not_retry" });
@@ -142,7 +142,7 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
 
   it("selects only fields present in each operation's pinned response schema", () => {
     const specs = v2Specs();
-    expect(specs).toHaveLength(36);
+    expect(specs).toHaveLength(38);
     for (const spec of specs) {
       const operation = v2Operation(spec);
       const schema = v2SuccessSchema(operation);
@@ -417,6 +417,14 @@ const v2WriteCases: V2WriteCase[] = [
   { resource: "vibe_app", operation: "complete_upload", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, source_id: sourceId, source_version_id: sourceVersionId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/sources/${sourceId}/versions/${sourceVersionId}/upload-complete`, out: { ...v2SourceVersion, status: "READY", upload: null } },
   { resource: "vibe_app", operation: "detect_framework", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, source_id: sourceId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/sources/${sourceId}/summary`, out: { status: "PENDING", ref: null, commitSha: null, branches: null, content: null, framework: null, db: null, error: null } },
   { resource: "vibe_onboarding", operation: "create", kind: "create", input: { space_id: spaceId, app_id: v2AppId, source_version_id: sourceVersionId, body: { framework: "nextjs", configs: { default: { runtimeConfigs: { FEATURE: "off" } } } } }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings`, body: { sourceVersionId, framework: "nextjs", configs: { default: { runtimeConfigs: { FEATURE: "off" } } } }, out: v2PendingOnboarding },
+  { resource: "vibe_deployment", operation: "approve", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, gate: "publish" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/approvals`, body: { decision: "APPROVED" }, out: v2Deployment },
+  { resource: "vibe_deployment", operation: "approve", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, gate: "security" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/security-approvals`, body: { decision: "APPROVED" }, out: v2Deployment },
+  { resource: "vibe_deployment", operation: "reject", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, gate: "publish" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/approvals`, body: { decision: "REJECTED" }, out: { ...v2Deployment, status: "FAILED" } },
+  { resource: "vibe_deployment", operation: "reject", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, gate: "security" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/security-approvals`, body: { decision: "REJECTED" }, out: { ...v2Deployment, status: "FAILED" } },
+  { resource: "vibe_deployment", operation: "approve", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, gate: "publish" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/approvals`, body: { decision: "APPROVED" }, out: v2Deployment },
+  { resource: "vibe_deployment", operation: "approve", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, gate: "security" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/security-approvals`, body: { decision: "APPROVED" }, out: v2Deployment },
+  { resource: "vibe_deployment", operation: "reject", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, gate: "publish" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/approvals`, body: { decision: "REJECTED" }, out: { ...v2Deployment, status: "FAILED" } },
+  { resource: "vibe_deployment", operation: "reject", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, gate: "security" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/security-approvals`, body: { decision: "REJECTED" }, out: { ...v2Deployment, status: "FAILED" } },
   { resource: "vibe_onboarding", operation: "approve", kind: "execute", input: { ...gateInput, gate: "publish" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/approvals`, body: { decision: "APPROVED" }, out: { ...v2PendingOnboarding, status: "UPLOADED" } },
   { resource: "vibe_onboarding", operation: "approve", kind: "execute", input: { ...gateInput, gate: "security" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/security-approvals`, body: { decision: "APPROVED" }, out: { ...v2PendingOnboarding, status: "UPLOADED" } },
   { resource: "vibe_onboarding", operation: "reject", kind: "execute", input: { ...gateInput, gate: "publish" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/approvals`, body: { decision: "REJECTED" }, out: { ...v2PendingOnboarding, status: "FAILED" } },
