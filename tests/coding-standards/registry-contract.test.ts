@@ -87,7 +87,8 @@ const ALLOWED_SINGLE_OP_COUNTS_BY_TOOLSET: Readonly<Record<string, number>> = {
   "semantic-layer": 1,
   "unified-search": 1,
   ansible: 1,
-  "release-management": 8,
+  // Includes the standalone account-only release_environment list for a parent release.
+  "release-management": 9,
   appsec: 4,
 };
 
