@@ -1,3 +1,13 @@
+import {
+  buildApiSpansHql,
+  buildApiSpecHql,
+  buildEntitiesHql,
+  buildExploreHql,
+  buildInventoryTrendHql,
+  buildThreatActivityHql,
+  type AppSecFilter,
+  type HqlQuery,
+} from "./hql.js";
 import type { PathBuilderConfig, PreflightContext } from "../types.js";
 import { isRecord } from "../../utils/type-guards.js";
 import {
@@ -7,12 +17,9 @@ import {
   MCP_AI_ASSET_TYPES,
   ONE_DAY_MS,
   ONE_HOUR_MS,
-  ONE_WEEK_MS,
   TIME_FILTER_MS,
   VULNERABILITY_DEFAULT_SOURCES,
   VULNERABILITY_DEFAULT_STATUSES,
-  buildAttributeSelectionBlock,
-  buildEntitiesQuery,
 } from "./queries.js";
 import { setAppSecDispatchContext } from "./extractors.js";
 
@@ -127,13 +134,8 @@ function resolveLimitAndOffset(
   return { limit, offset };
 }
 
-function attrFilter(key: string, operator: string, value: unknown): Record<string, unknown> {
-  return {
-    keyExpression: { key },
-    operator,
-    value,
-    type: "ATTRIBUTE",
-  };
+function attrFilter(key: string, operator: string, value: unknown): AppSecFilter {
+  return { key, operator, value };
 }
 
 function formatGraphqlLiteral(val: unknown): string {
@@ -149,6 +151,12 @@ function formatGraphqlLiteral(val: unknown): string {
   return JSON.stringify(val);
 }
 
+/** Request body for query-service. The extractor needs the column order to read the rows. */
+function hqlBody(input: Record<string, unknown>, { query, columns, offset }: HqlQuery): Record<string, unknown> {
+  setAppSecDispatchContext(input, { hqlResult: { columns, offset } });
+  return { query_string: query };
+}
+
 // ---------------------------------------------------------------------------
 // 1. appsec_api builders
 // ---------------------------------------------------------------------------
@@ -157,10 +165,10 @@ export function buildApiListBody(input: Record<string, unknown>, config: PathBui
   attachUiConfig(input, config);
   setAppSecDispatchContext(input, { entityScope: "API" });
 
-  const { startTime, endTime } = resolveAppSecTimeWindow(input, 2 * ONE_DAY_MS);
+  const { startMs, endMs } = resolveAppSecTimeWindow(input, 2 * ONE_DAY_MS);
   const { limit, offset } = resolveLimitAndOffset(input, 10);
 
-  const filters: Array<Record<string, unknown>> = [];
+  const filters: AppSecFilter[] = [];
   if (input.include_unlearnt !== true) {
     filters.push(attrFilter("isLearnt", "EQUALS", true));
   }
@@ -221,30 +229,25 @@ export function buildApiListBody(input: Record<string, unknown>, config: PathBui
 
   const extraAttrs = splitCsvOrArray(input.attributes);
   const selectedAttrs = [...COMMON_ENTITY_ATTRIBUTES.API!, ...extraAttrs];
-  const query = buildEntitiesQuery(buildAttributeSelectionBlock(selectedAttrs, "apiMetrics"));
-
   const sortBy = typeof input.sort_by === "string" && input.sort_by.trim() !== ""
     ? input.sort_by.trim()
     : nameRegex
       ? "numCalls"
       : "riskScore";
-  const orderBy =
-    sortBy === "numCalls" || sortBy === "errorCount"
-      ? [{ aggregation: "SUM", direction: "DESC", keyExpression: { key: sortBy } }]
-      : [{ direction: "DESC", keyExpression: { key: sortBy } }];
-
-  return {
-    query,
-    variables: {
+  return hqlBody(
+    input,
+    buildEntitiesHql({
       scope: "API",
-      between: { startTime, endTime },
+      attributes: selectedAttrs,
+      startMs,
+      endMs,
       filterBy: filters,
-      orderBy,
+      orderBy: sortBy,
       includeInactive: typeof input.include_inactive === "boolean" ? input.include_inactive : true,
       limit,
       offset,
-    },
-  };
+    }),
+  );
 }
 
 export function buildApiGetBody(input: Record<string, unknown>, config: PathBuilderConfig): Record<string, unknown> {
@@ -254,19 +257,21 @@ export function buildApiGetBody(input: Record<string, unknown>, config: PathBuil
   if (!apiId) {
     throw new Error("Missing required field \"api_id\" for appsec_api.");
   }
-  const { startTime, endTime } = resolveAppSecTimeWindow(input, 7 * ONE_DAY_MS);
+  const { startMs, endMs } = resolveAppSecTimeWindow(input, 7 * ONE_DAY_MS);
   const attrs = [...COMMON_ENTITY_ATTRIBUTES.API!, "entireUrlPaths", "entireUrlPatterns"];
-  return {
-    query: buildEntitiesQuery(buildAttributeSelectionBlock(attrs, "apiMetrics")),
-    variables: {
+  return hqlBody(
+    input,
+    buildEntitiesHql({
       scope: "API",
-      between: { startTime, endTime },
+      attributes: attrs,
+      startMs,
+      endMs,
       filterBy: [attrFilter("id", "EQUALS", apiId)],
       includeInactive: true,
       limit: 1,
       offset: 0,
-    },
-  };
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -279,21 +284,7 @@ export function buildApiSpecGetBody(input: Record<string, unknown>, config: Path
   if (!apiId) {
     throw new Error("Missing required field \"api_id\" for appsec_api_spec.");
   }
-  return {
-    query: `query GetApiSpec($id: String!) {
-  apiInsightByApiId(id: $id) {
-    apiDefinition(
-      apiDefinition: {
-        formats: [OPEN_API_YAML]
-        pagination: { paginationType: NONE }
-      }
-    ) {
-      definition
-    }
-  }
-}`,
-    variables: { id: apiId },
-  };
+  return hqlBody(input, buildApiSpecHql(apiId));
 }
 
 export function buildApiSpansListBody(input: Record<string, unknown>, config: PathBuilderConfig): Record<string, unknown> {
@@ -307,80 +298,8 @@ export function buildApiSpansListBody(input: Record<string, unknown>, config: Pa
     : 6;
   const endMs = Date.now();
   const startMs = endMs - lookbackHours * ONE_HOUR_MS;
-  const { limit } = resolveLimitAndOffset(input, 2);
-
-  return {
-    query: `mutation FetchSampleSpans($startTime: DateTime!, $endTime: DateTime!, $apiId: Unknown!, $limit: Int!) {
-  submitAnalyticsQueryBatch(
-    input: {
-      batchScope: "EXPLORER_V3"
-      executeAsync: false
-      skipView: true
-      queries: [
-        {
-          name: "query_list"
-          scope: "SPAN"
-          limit: $limit
-          between: { startTime: $startTime, endTime: $endTime }
-          offset: 0
-          filterBy: [
-            { keyExpression: { key: "apiId" }, operator: EQUALS, value: $apiId, type: ATTRIBUTE }
-          ]
-          selections: [
-            { expression: { key: "statusCode" } }
-            { expression: { key: "spanTags" } }
-            { expression: { key: "traceId" } }
-            { expression: { key: "apiId" } }
-            { expression: { key: "apiName" } }
-            { expression: { key: "spanResponseBody" } }
-            { expression: { key: "spanResponseHeaders" } }
-            { expression: { key: "spanResponseCookies" } }
-            { expression: { key: "spanRequestBody" } }
-            { expression: { key: "spanRequestHeaders" } }
-            { expression: { key: "spanRequestCookies" } }
-            { expression: { key: "dataClassificationMatches" } }
-            { expression: { key: "id" } }
-            { expression: { key: "serviceName" } }
-            { expression: { key: "userIdentifier" } }
-            { expression: { key: "sessionId" } }
-            { expression: { key: "ipAddress" } }
-          ]
-        }
-      ]
-    }
-  ) {
-    batchId
-    state
-    query_list: queryResult(name: "query_list", scope: "SPAN") {
-      results {
-        id: selection(expression: { key: "id" }) { value }
-        traceId: selection(expression: { key: "traceId" }) { value }
-        apiId: selection(expression: { key: "apiId" }) { value }
-        apiName: selection(expression: { key: "apiName" }) { value }
-        serviceName: selection(expression: { key: "serviceName" }) { value }
-        statusCode: selection(expression: { key: "statusCode" }) { value }
-        ipAddress: selection(expression: { key: "ipAddress" }) { value }
-        userIdentifier: selection(expression: { key: "userIdentifier" }) { value }
-        sessionId: selection(expression: { key: "sessionId" }) { value }
-        spanRequestHeaders: selection(expression: { key: "spanRequestHeaders" }) { value }
-        spanRequestBody: selection(expression: { key: "spanRequestBody" }) { value }
-        spanRequestCookies: selection(expression: { key: "spanRequestCookies" }) { value }
-        spanResponseHeaders: selection(expression: { key: "spanResponseHeaders" }) { value }
-        spanResponseBody: selection(expression: { key: "spanResponseBody" }) { value }
-        spanResponseCookies: selection(expression: { key: "spanResponseCookies" }) { value }
-        spanTags: selection(expression: { key: "spanTags" }) { value }
-        dataClassificationMatches: selection(expression: { key: "dataClassificationMatches" }) { value }
-      }
-    }
-  }
-}`,
-    variables: {
-      startTime: toIsoMillisUtc(startMs),
-      endTime: toIsoMillisUtc(endMs),
-      apiId,
-      limit: Math.min(limit, 10),
-    },
-  };
+  const limit = Math.min(resolveLimitAndOffset(input, 2).limit, 10);
+  return hqlBody(input, buildApiSpansHql({ apiId, startMs, endMs, limit }));
 }
 
 // ---------------------------------------------------------------------------
@@ -392,10 +311,10 @@ export function buildEntityListBody(input: Record<string, unknown>, config: Path
   const scope = String(input.scope ?? "SERVICE").trim().toUpperCase();
   setAppSecDispatchContext(input, { entityScope: scope });
 
-  const { startTime, endTime } = resolveAppSecTimeWindow(input, ONE_DAY_MS);
+  const { startMs, endMs } = resolveAppSecTimeWindow(input, ONE_DAY_MS);
   const { limit, offset } = resolveLimitAndOffset(input, 10);
 
-  const filters: Array<Record<string, unknown>> = [];
+  const filters: AppSecFilter[] = [];
   const assetTypes = splitCsvOrArray(input.asset_type).map((t) => t.toUpperCase());
   const isMcpAssetQuery = assetTypes.some((t) => MCP_AI_ASSET_TYPES.has(t));
 
@@ -460,29 +379,22 @@ export function buildEntityListBody(input: Record<string, unknown>, config: Path
 
   const defaultAttrs = COMMON_ENTITY_ATTRIBUTES[scope] ?? ["id", "name"];
   const extraAttrs = splitCsvOrArray(input.attributes);
-  const metricMode = scope === "APPLICATION_ASSET" ? "numCallsOnly" : "none";
-  const query = buildEntitiesQuery(buildAttributeSelectionBlock([...defaultAttrs, ...extraAttrs], metricMode));
+  const orderBy = scope === "ACTOR" ? "createdTime" : scope === "APPLICATION_ASSET" ? "riskScore" : undefined;
 
-  const includeInactive = scope === "ACTOR" ? false : true;
-  const orderBy =
-    scope === "ACTOR"
-      ? [{ direction: "DESC", keyExpression: { key: "createdTime" } }]
-      : scope === "APPLICATION_ASSET"
-        ? [{ direction: "DESC", keyExpression: { key: "riskScore" } }]
-        : undefined;
-
-  return {
-    query,
-    variables: {
+  return hqlBody(
+    input,
+    buildEntitiesHql({
       scope,
-      between: { startTime, endTime },
+      attributes: [...defaultAttrs, ...extraAttrs],
+      startMs,
+      endMs,
       filterBy: filters,
-      ...(orderBy ? { orderBy } : {}),
-      includeInactive,
+      orderBy,
+      includeInactive: scope !== "ACTOR",
       limit,
       offset,
-    },
-  };
+    }),
+  );
 }
 
 export function buildEntityGetBody(input: Record<string, unknown>, config: PathBuilderConfig): Record<string, unknown> {
@@ -494,25 +406,23 @@ export function buildEntityGetBody(input: Record<string, unknown>, config: PathB
   const scope = String(input.scope ?? "SERVICE").trim().toUpperCase();
   setAppSecDispatchContext(input, { entityScope: scope });
 
-  const { startTime, endTime } = resolveAppSecTimeWindow(input, 7 * ONE_DAY_MS);
+  const { startMs, endMs } = resolveAppSecTimeWindow(input, 7 * ONE_DAY_MS);
   const defaultAttrs = COMMON_ENTITY_ATTRIBUTES[scope] ?? ["id", "name"];
   const extraAttrs = splitCsvOrArray(input.attributes);
 
-  const idFilter = MCP_AI_ASSET_TYPES.has(scope)
-    ? { operator: "EQUALS", value: entityId, type: "ID", idScope: scope }
-    : attrFilter("id", "EQUALS", entityId);
-
-  return {
-    query: buildEntitiesQuery(buildAttributeSelectionBlock([...defaultAttrs, ...extraAttrs], "none")),
-    variables: {
+  return hqlBody(
+    input,
+    buildEntitiesHql({
       scope,
-      between: { startTime, endTime },
-      filterBy: [idFilter],
+      attributes: [...defaultAttrs, ...extraAttrs],
+      startMs,
+      endMs,
+      filterBy: [attrFilter("id", "EQUALS", entityId)],
       includeInactive: true,
       limit: 1,
       offset: 0,
-    },
-  };
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -772,11 +682,7 @@ export function buildThreatActivityListBody(input: Record<string, unknown>, conf
   const { startMs, endMs } = resolveAppSecTimeWindow(input, ONE_DAY_MS);
   const { limit, offset } = resolveLimitAndOffset(input, 10);
 
-  const filterBy: Array<{ key: string; operator: string; value: unknown }> = [
-    { key: "START_TIME_MILLIS", operator: "LESS_THAN", value: endMs },
-    { key: "START_TIME_MILLIS", operator: "GREATER_THAN", value: startMs - ONE_WEEK_MS },
-    { key: "LAST_SEEN_MILLIS", operator: "LESS_THAN", value: endMs + ONE_WEEK_MS },
-    { key: "LAST_SEEN_MILLIS", operator: "GREATER_THAN", value: startMs },
+  const filterBy: AppSecFilter[] = [
     { key: "ACTIVITY_STATUS", operator: "NOT_IN", value: ["Internal", "Tagged", "Excluded"] },
   ];
 
@@ -810,71 +716,11 @@ export function buildThreatActivityListBody(input: Record<string, unknown>, conf
 
   setAppSecDispatchContext(input, { appliedFilters: filterBy });
 
-  const filterBlock = filterBy
-    .map((f) => `{ key: ${f.key}, operator: ${f.operator}, value: ${formatGraphqlLiteral(f.value)} }`)
-    .join(",\n      ");
-
   const groupByKey = typeof input.group_by === "string" && /^[A-Z0-9_]+$/.test(input.group_by.trim().toUpperCase())
     ? input.group_by.trim().toUpperCase()
     : undefined;
 
-  if (groupByKey) {
-    const query = `{
-  threatActivity(
-    filterBy: [
-      ${filterBlock}
-    ]
-    groupBy: [{ key: ${groupByKey} }]
-    limit: ${limit}
-    offset: ${offset}
-  ) {
-    results {
-      ${groupByKey}: selection(key: ${groupByKey}) { value type }
-      THREAT_COUNT: aggregation(key: ID, aggregation: DISTINCT_COUNT) { value type }
-    }
-    count
-    total
-  }
-}`;
-    return { query, variables: {} };
-  }
-
-  const query = `{
-  threatActivity(
-    filterBy: [
-      ${filterBlock}
-    ]
-    orderBy: [{ direction: DESC, key: LAST_SEEN_MILLIS }]
-    unnest: [
-      { key: ACTOR_ENTITY_IDS }
-      { key: API_IDS }
-      { key: API_NAMES }
-      { key: SERVICE_NAMES }
-      { key: ANOMALOUS_ATTRIBUTES }
-    ]
-    limit: ${limit}
-    offset: ${offset}
-  ) {
-    results {
-      ID: selection(key: ID) { value type }
-      BEHAVIOUR: selection(key: BEHAVIOUR) { value type }
-      EVENT_CATEGORY: selection(key: EVENT_CATEGORY) { value type }
-      SEVERITY_LEVEL: selection(key: SEVERITY_LEVEL) { value type }
-      ACTIVITY_STATUS: selection(key: ACTIVITY_STATUS) { value type }
-      ACTOR_ENTITY_IDS: selection(key: ACTOR_ENTITY_IDS) { value type }
-      API_IDS: selection(key: API_IDS) { value type }
-      API_NAMES: selection(key: API_NAMES) { value type }
-      SERVICE_NAMES: selection(key: SERVICE_NAMES) { value type }
-      ANOMALOUS_ATTRIBUTES: selection(key: ANOMALOUS_ATTRIBUTES) { value type }
-      START_TIME_MILLIS: selection(key: START_TIME_MILLIS) { value type }
-      LAST_SEEN_MILLIS: selection(key: LAST_SEEN_MILLIS) { value type }
-      EVENTS_COUNT: selection(key: EVENTS_COUNT) { value type }
-    }
-    count
-    total
-  }
-}`;
-  return { query, variables: {} };
+  return hqlBody(input, buildThreatActivityHql({ startMs, endMs, filterBy, groupByKey, limit, offset }));
 }
 
 export function buildThreatActivityGetBody(input: Record<string, unknown>, config: PathBuilderConfig): Record<string, unknown> {
@@ -884,49 +730,8 @@ export function buildThreatActivityGetBody(input: Record<string, unknown>, confi
     throw new Error("Missing required field \"threat_activity_id\" for appsec_threat_activity.");
   }
   const { startMs, endMs } = resolveAppSecTimeWindow(input, 30 * ONE_DAY_MS);
-  const query = `{
-  threatActivity(
-    filterBy: [
-      { key: ID, operator: EQUALS, value: ${formatGraphqlLiteral(threatId)} },
-      { key: START_TIME_MILLIS, operator: LESS_THAN, value: ${endMs} },
-      { key: START_TIME_MILLIS, operator: GREATER_THAN, value: ${startMs - ONE_WEEK_MS} },
-      { key: LAST_SEEN_MILLIS, operator: LESS_THAN, value: ${endMs + ONE_WEEK_MS} },
-      { key: LAST_SEEN_MILLIS, operator: GREATER_THAN, value: ${startMs} }
-    ]
-    unnest: [
-      { key: ACTOR_ENTITY_IDS }
-      { key: API_IDS }
-      { key: API_NAMES }
-      { key: SERVICE_IDS }
-      { key: SERVICE_NAMES }
-      { key: DOMAIN_NAMES }
-      { key: ANOMALOUS_ATTRIBUTES }
-    ]
-    limit: 1
-    offset: 0
-  ) {
-    results {
-      ID: selection(key: ID) { value type }
-      BEHAVIOUR: selection(key: BEHAVIOUR) { value type }
-      EVENT_CATEGORY: selection(key: EVENT_CATEGORY) { value type }
-      SEVERITY_LEVEL: selection(key: SEVERITY_LEVEL) { value type }
-      ACTIVITY_STATUS: selection(key: ACTIVITY_STATUS) { value type }
-      ACTOR_ENTITY_IDS: selection(key: ACTOR_ENTITY_IDS) { value type }
-      API_IDS: selection(key: API_IDS) { value type }
-      API_NAMES: selection(key: API_NAMES) { value type }
-      SERVICE_IDS: selection(key: SERVICE_IDS) { value type }
-      SERVICE_NAMES: selection(key: SERVICE_NAMES) { value type }
-      DOMAIN_NAMES: selection(key: DOMAIN_NAMES) { value type }
-      ANOMALOUS_ATTRIBUTES: selection(key: ANOMALOUS_ATTRIBUTES) { value type }
-      START_TIME_MILLIS: selection(key: START_TIME_MILLIS) { value type }
-      LAST_SEEN_MILLIS: selection(key: LAST_SEEN_MILLIS) { value type }
-      EVENTS_COUNT: selection(key: EVENTS_COUNT) { value type }
-    }
-    count
-    total
-  }
-}`;
-  return { query, variables: {} };
+  const filterBy = [{ key: "ID", operator: "EQUALS", value: threatId }];
+  return hqlBody(input, buildThreatActivityHql({ startMs, endMs, filterBy, limit: 1, offset: 0 }));
 }
 
 // ---------------------------------------------------------------------------
@@ -945,10 +750,10 @@ export function buildExploreListBody(input: Record<string, unknown>, config: Pat
         : "DOMAIN_EVENT";
   setAppSecDispatchContext(input, { exploreScope: scope });
 
-  const { startTime, endTime } = resolveAppSecTimeWindow(input, ONE_DAY_MS);
+  const { startMs, endMs } = resolveAppSecTimeWindow(input, ONE_DAY_MS);
   const { limit, offset } = resolveLimitAndOffset(input, 10);
 
-  const filters: Array<Record<string, unknown>> = [];
+  const filters: AppSecFilter[] = [];
   if (scope === "DOMAIN_EVENT") {
     filters.push(attrFilter("eventStatus", "NOT_IN", ["TAGGED", "INTERNAL", "EXCLUDED"]));
   }
@@ -985,46 +790,7 @@ export function buildExploreListBody(input: Record<string, unknown>, config: Pat
         ? ["spanKind"]
         : ["apiId", "apiName", "threatCategory", "eventStatus"];
   const groupByFields = explicitGroupBy.length > 0 ? explicitGroupBy : defaultGroupBy;
-
-  const selections = [
-    ...groupByFields.map((f) => `${f}: selection(expression: { key: "${f}" }) { value type }`),
-    `count_id: selection(expression: { key: "id" }, aggregation: COUNT) { value type }`,
-  ].join("\n      ");
-
-  const expressionsLiteral = groupByFields.map((key) => `{ key: ${JSON.stringify(key)} }`).join(", ");
-
-  const query = `query ExploreGrouped(
-  $scope: String,
-  $between: InputTimeRange!,
-  $filterBy: [InputFilter],
-  $limit: Int,
-  $offset: Int
-) {
-  explore(
-    scope: $scope,
-    between: $between,
-    filterBy: $filterBy,
-    groupBy: { expressions: [${expressionsLiteral}], groupLimit: ${limit} },
-    limit: $limit,
-    offset: $offset
-  ) {
-    results {
-      ${selections}
-    }
-    count
-    total
-  }
-}`;
-  return {
-    query,
-    variables: {
-      scope,
-      between: { startTime, endTime },
-      filterBy: filters,
-      limit,
-      offset,
-    },
-  };
+  return hqlBody(input, buildExploreHql({ scope, groupByFields, startMs, endMs, filterBy: filters, limit, offset }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1234,87 +1000,16 @@ export function buildInventoryTrendBody(input: Record<string, unknown>, config: 
 
   const endMs = Date.now();
   const startMs = endMs - periodDays * ONE_DAY_MS;
-  const startTime = toIsoMillisUtc(startMs);
-  const endTime = toIsoMillisUtc(endMs);
-  const intervalUnits = periodDays > 30 ? "WEEKS" : "DAYS";
-
-  const isVuln = trendType === "vulnerabilities" || trendType === "issues";
-  const severityFilter = typeof input.severity === "string" && input.severity.trim() !== ""
-    ? `{ keyExpression: { key: "vulnerabilitySeverity" }, operator: EQUALS, value: ${formatGraphqlLiteral(input.severity.trim().toUpperCase())}, type: ATTRIBUTE },`
-    : "";
-
-  const openedFilters = isVuln
-    ? `[
-              { keyExpression: { key: "activityEventType" }, operator: EQUALS, value: "VULNERABILITY_CHANGE", type: ATTRIBUTE },
-              ${severityFilter}
-              { keyExpression: { key: "vulnerabilityCurrentStatus" }, operator: IN, value: ["OPEN", "REOPENED"], type: ATTRIBUTE }
-            ]`
-    : `[
-              { keyExpression: { key: "activityEventType" }, operator: EQUALS, value: "API_INTELLIGENCE_CHANGE", type: ATTRIBUTE },
-              { keyExpression: { key: "apiCurrentState" }, operator: EQUALS, value: "API_STATE_LEARNT", type: ATTRIBUTE },
-              { keyExpression: { key: "apiPreviousState" }, operator: EQUALS, value: "API_STATE_LEARNING", type: ATTRIBUTE }
-            ]`;
-
-  const closedFilters = isVuln
-    ? `[
-              { keyExpression: { key: "activityEventType" }, operator: EQUALS, value: "VULNERABILITY_CHANGE", type: ATTRIBUTE },
-              ${severityFilter}
-              { keyExpression: { key: "vulnerabilityCurrentStatus" }, operator: IN, value: ["FIXED", "NOT_A_VULNERABILITY", "ACCEPTED_RISK"], type: ATTRIBUTE }
-            ]`
-    : `[
-              { keyExpression: { key: "activityEventType" }, operator: EQUALS, value: "API_DEFINITION_CHANGE", type: ATTRIBUTE },
-              { keyExpression: { key: "apiChangeType" }, operator: EQUALS, value: "REMOVE", type: ATTRIBUTE },
-              { keyExpression: { key: "isLearnt" }, operator: EQUALS, value: true, type: ATTRIBUTE },
-              { keyExpression: { key: "apiDiscoveryState" }, operator: IN, value: ["DISCOVERED", "UNDER_DISCOVERY"], type: ATTRIBUTE }
-            ]`;
-
-  const query = `mutation SubmitTrendAnalyticsBatch {
-  submitAnalyticsQueryBatch(
-    input: {
-      batchScope: "ACTIVITY_EVENT"
-      executeAsync: true
-      skipView: true
-      queries: [
-        {
-          name: "opened_events"
-          scope: "ACTIVITY_EVENT"
-          limit: 10000
-          between: { startTime: "${startTime}", endTime: "${endTime}" }
-          offset: 0
-          filterBy: ${openedFilters}
-          interval: { size: 1, units: ${intervalUnits} }
-          selections: [{ expression: { key: "activityEventType" }, aggregation: COUNT }]
-        }
-        {
-          name: "closed_events"
-          scope: "ACTIVITY_EVENT"
-          limit: 10000
-          between: { startTime: "${startTime}", endTime: "${endTime}" }
-          offset: 0
-          filterBy: ${closedFilters}
-          interval: { size: 1, units: ${intervalUnits} }
-          selections: [{ expression: { key: "activityEventType" }, aggregation: COUNT }]
-        }
-      ]
-    }
-  ) {
-    batchId
-    state
-    opened_events: queryResult(name: "opened_events", scope: "ACTIVITY_EVENT") {
-      results {
-        intervalStart
-        count: selection(expression: { key: "activityEventType" }, aggregation: COUNT) { value }
-      }
-    }
-    closed_events: queryResult(name: "closed_events", scope: "ACTIVITY_EVENT") {
-      results {
-        intervalStart
-        count: selection(expression: { key: "activityEventType" }, aggregation: COUNT) { value }
-      }
-    }
-  }
-}`;
-  return { query, variables: {} };
+  return hqlBody(
+    input,
+    buildInventoryTrendHql({
+      isVuln: trendType === "vulnerabilities" || trendType === "issues",
+      startMs,
+      endMs,
+      severities: splitCsvOrArray(input.severity),
+      applicationGroupIds: splitCsvOrArray(input.application_group_ids),
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------

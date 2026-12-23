@@ -2,6 +2,7 @@
  * Runtime contract checks for ResourceDefinition and EndpointSpec fields
  * required by docs/coding-standards.md.
  */
+import { HQL_EXECUTE_PATH } from "../../src/registry/query-service.js";
 import { describe, it, expect, vi } from "vitest";
 import {
   Registry,
@@ -102,6 +103,8 @@ const ALLOWED_DUPLICATE_STATIC_ENDPOINTS = new Set([
   // One delete-by-entry-id endpoint for registry, package, version and file metadata. Each *_metadata
   // resource registers it so the preflight can check the entry belongs to the entity the call names.
   "DELETE /har/api/v3/metadata/{id}",
+  // Single query endpoint, like /graphql: the HQL in the body decides what is read.
+  `POST ${HQL_EXECUTE_PATH}`,
 ]);
 
 const MAX_RESOURCE_DESCRIPTION_CHARS = 500;
