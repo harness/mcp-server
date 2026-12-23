@@ -138,9 +138,10 @@ const addRootCauseTheorySchema: BodySchema = {
       type: "array",
       required: false,
       description:
-        "Items the theory cites, shown as links under it. Each is checked against the incident's project; "
-        + "any that can't be found are returned in notLinked and the theory is still added. The items on a "
-        + "CONFIRMED theory are recorded as the incident's cause.",
+        "Items the theory cites, shown as links under it. Each is looked up in the incident's project, except a "
+        + "PR, which can also be in another project, the organization or the account; any that can't be found "
+        + "are returned in notLinked and the theory is still added. The items on a CONFIRMED theory are "
+        + "recorded as the incident's cause.",
       itemType: "object",
       fields: theoryCitationFields,
     },
