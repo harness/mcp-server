@@ -499,6 +499,21 @@ describe("release-management orchestration inputs and definition relationships",
     }));
   });
 
+  it("honors scopeOptional on every new definition relationship action", async () => {
+    const { request, client, registry } = setup({ identifier: "proc1", yaml: "process: {}" });
+
+    await registry.dispatchExecute(client, "release_process", "get_expanded", { process_id: "proc1" });
+    await registry.dispatchExecute(client, "release_process", "list_attached_release_groups", {
+      process_id: "proc1",
+      body: {},
+    });
+    await registry.dispatchExecute(client, "release_activity", "get_inputs", { activity_id: "activity1" });
+    await registry.dispatchExecute(client, "release_activity", "list_for_process", { process_id: "proc1" });
+
+    expect(request).toHaveBeenCalledTimes(4);
+    for (const [call] of request.mock.calls) expect(call.params).toEqual({});
+  });
+
   it("names the process, input, and effective scope in public write approval prompts", async () => {
     const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
     const registry = new Registry(config);
@@ -518,6 +533,17 @@ describe("release-management orchestration inputs and definition relationships",
     expect(confirmationMessage(created)).toContain(
       'Create input configuration in process "proc1" in org "default", project "test-project".',
     );
+
+    const orgScoped = await server.call("harness_create", {
+      resource_type: "release_process_input",
+      resource_scope: "org",
+      org_id: "org1",
+      project_id: "unused-project",
+      params: { process_id: "proc1" },
+      body: { yaml: "processInput: {}" },
+    });
+    expect(confirmationMessage(orgScoped)).toContain('process "proc1" in org "org1".');
+    expect(confirmationMessage(orgScoped)).not.toContain("unused-project");
 
     const updated = await server.call("harness_update", {
       resource_type: "release_process_input",

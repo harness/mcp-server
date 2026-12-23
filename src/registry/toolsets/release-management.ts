@@ -146,7 +146,7 @@ const attachedReleaseGroupsParams: ParamsSchema = {
   ],
 };
 
-async function releaseProcessInputScopeFromConfig({ input, registry }: PreflightContext): Promise<void> {
+async function releaseDefinitionScopeFromConfig({ input, registry }: PreflightContext): Promise<void> {
   if (input.resource_scope !== "org" && input.resource_scope !== "project") return;
   if (!input.org_id && registry.orgId) input.org_id = registry.orgId;
   if (input.resource_scope === "project" && !input.project_id && registry.projectId) {
@@ -159,7 +159,7 @@ function releaseProcessInputConfirmNote(operation: "create" | "update" | "delete
     if (typeof input.process_id !== "string" || !input.process_id) return undefined;
     if (operation !== "create" && (typeof input.input_id !== "string" || !input.input_id)) return undefined;
     const org = input.resource_scope === "account" ? undefined : input.org_id;
-    const project = input.resource_scope === "account" ? undefined : input.project_id;
+    const project = input.resource_scope === "account" || input.resource_scope === "org" ? undefined : input.project_id;
     const location = [
       typeof org === "string" && org ? `org ${JSON.stringify(org)}` : undefined,
       typeof project === "string" && project ? `project ${JSON.stringify(project)}` : undefined,
@@ -278,7 +278,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/orchestration/process/{identifier}/expanded`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
           pathParams: { process_id: "identifier" },
           queryParams: { git_branch: "git_branch" },
           paramsSchema: gitBranchGetParams,
@@ -289,7 +289,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "POST",
           path: `${RMG}/orchestration/process/{identifier}/attachedReleaseGroups`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
           pathParams: { process_id: "identifier" },
           queryParams: {
             search_term: "searchTerm",
@@ -349,7 +349,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/summary`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseProcessInputScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
           pathParams: { process_id: "processIdentifier" },
           queryParams: {
             search_term: "searchTerm",
@@ -364,7 +364,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseProcessInputScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
           pathParams: { process_id: "processIdentifier", input_id: "identifier" },
           queryParams: { git_branch: "git_branch" },
           paramsSchema: gitBranchGetParams,
@@ -375,8 +375,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "POST",
           path: `${RMG}/orchestration/process/{identifier}/input`,
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
-          preflight: releaseProcessInputScopeFromConfig,
-          confirmPrefetch: releaseProcessInputScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           confirmNote: releaseProcessInputConfirmNote("create"),
           pathParams: { process_id: "identifier" },
           bodyBuilder: yamlWriteBody,
@@ -388,8 +388,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "PUT",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
-          preflight: releaseProcessInputScopeFromConfig,
-          confirmPrefetch: releaseProcessInputScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           confirmNote: releaseProcessInputConfirmNote("update"),
           pathParams: { process_id: "processIdentifier", input_id: "identifier" },
           bodyBuilder: yamlWriteBody,
@@ -401,8 +401,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "DELETE",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
-          preflight: releaseProcessInputScopeFromConfig,
-          confirmPrefetch: releaseProcessInputScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           confirmNote: releaseProcessInputConfirmNote("delete"),
           pathParams: { process_id: "processIdentifier", input_id: "identifier" },
           responseExtractor: rmgYamlEntityDeleteExtract,
@@ -414,7 +414,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "POST",
           path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}/validate`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseProcessInputScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
           inputNormalizer: releaseProcessInputValidateTarget,
           pathParams: { process_id: "processIdentifier", input_id: "identifier" },
           responseExtractor: passthrough,
@@ -510,7 +510,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/orchestration/activity/{activityRef}/inputs`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
           pathParams: { activity_id: "activityRef" },
           responseExtractor: passthrough,
           actionDescription: "Get an activity's input definitions and values as activityInput YAML.",
@@ -519,7 +519,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/orchestration/activity/processIdentifier/{identifier}`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseDefinitionScopeFromConfig,
           pathParams: { process_id: "identifier" },
           queryParams: {
             phase_identifier: "phaseIdentifier",
