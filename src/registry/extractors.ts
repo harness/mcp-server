@@ -2528,6 +2528,22 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+/** GET /api/freeze/list → standard list envelope with cursor pagination. */
+export function releaseFreezeListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const r = rmgAsRecord(raw);
+  const nextRequest = rmgAsRecord(r.nextRequest);
+  const items = Array.isArray(r.freezes) ? r.freezes : [];
+  return {
+    items,
+    total: items.length,
+    pagination: {
+      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+      next_cursor: typeof nextRequest.cursor === "string" ? nextRequest.cursor : undefined,
+      last: typeof r.last === "boolean" ? r.last : undefined,
+    },
+  };
+}
+
 /** GET /api/release/{id}/execution/activities — Spring page at root. */
 export function releaseActivityExecutionListExtract(raw: unknown): unknown {
   const r = raw as {

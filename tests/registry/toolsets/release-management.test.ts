@@ -3,10 +3,13 @@ import { releaseManagementToolset } from "../../../src/registry/toolsets/release
 import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
 import type { HarnessClient } from "../../../src/client/harness-client.js";
+import { compactItems } from "../../../src/utils/compact.js";
 import {
+  releaseFreezeListExtract,
   releaseGetExtract,
   rmgYamlEntityExtract,
   rmgYamlEntityDeleteExtract,
+  springPageExtract,
   yamlWriteBody,
 } from "../../../src/registry/extractors.js";
 
@@ -42,6 +45,16 @@ const phaseInputResource = resource("release_execution_phase_input");
 const activityOutputResource = resource("release_execution_activity_output");
 const releaseInputResource = resource("release_input");
 const activityInputResource = resource("release_execution_activity_input");
+const releaseGroupResource = resource("release_group");
+const releaseConflictResource = resource("release_conflict");
+const releaseFreezeResource = resource("release_freeze");
+
+function governanceSetup(response: unknown = {}) {
+  const request = vi.fn().mockResolvedValue(response);
+  const client = { account: "test-account", request } as unknown as HarnessClient;
+  const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+  return { request, client, registry };
+}
 
 const buildReleaseListBody = releaseResource.operations.list!.bodyBuilder!;
 const releaseListPreflight = releaseResource.operations.list!.preflight!;
@@ -375,6 +388,414 @@ describe("release-management execution resources", () => {
       { phase_identifier: "deploy", activity_identifier: "run-pipeline" },
     ) as { activity_identifier: string };
     expect(out.activity_identifier).toBe("run-pipeline");
+  });
+});
+
+describe("release-management governance resources", () => {
+  it("registers release groups, conflicts, and freezes with explicit risk and retry policies", () => {
+    expect(releaseGroupResource.operations.list?.responseExtractor).toBe(springPageExtract);
+    expect(releaseConflictResource.operations.list?.responseExtractor).toBe(springPageExtract);
+    expect(releaseGroupResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
+    expect(releaseGroupResource.operations.create?.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseGroupResource.operations.update?.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseGroupResource.operations.delete?.operationPolicy).toEqual({
+      risk: "destructive",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseGroupResource.executeActions?.set_auto_execute_on_schedule.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseConflictResource.operations.update?.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseGroupResource.executeActions?.list_components.operationPolicy).toEqual({
+      risk: "read",
+      retryPolicy: "safe",
+    });
+  });
+
+  it("dispatches release_group list with exact filters, repeated arrays, pagination, and header scoping", async () => {
+    const { request, client, registry } = governanceSetup({
+      content: [{ id: "rg-1", autoExecuteOnSchedule: false }],
+      totalElements: 8,
+    });
+
+    const result = await registry.dispatch(client, "release_group", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      search_term: "weekly",
+      status: ["Running", "Scheduled"],
+      type: "Orchestration",
+      page: 2,
+      size: 25,
+      sort: ["name", "asc"],
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/releaseGroup/summary",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        searchTerm: "weekly",
+        status: ["Running", "Scheduled"],
+        type: "Orchestration",
+        page: 2,
+        size: 25,
+        sort: ["name", "asc"],
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({ items: [{ id: "rg-1", autoExecuteOnSchedule: false }], total: 8 });
+  });
+
+  it("dispatches release_group get with an encoded ID and scoped query", async () => {
+    const response = {
+      yaml: "releaseGroup:\n  identifier: weekly",
+      processIdentifier: "deploy",
+      processInputIdentifier: "prod",
+      processGitBranch: "release/1",
+      autoExecuteOnSchedule: false,
+    };
+    const { request, client, registry } = governanceSetup(response);
+
+    await expect(registry.dispatch(client, "release_group", "get", {
+      release_group_id: "group/1",
+      org_id: "org1",
+      project_id: "proj1",
+    })).resolves.toEqual(response);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/releaseGroup/group%2F1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("dispatches release_group create with all process references including the remote Git branch", async () => {
+    const { request, client, registry } = governanceSetup({ id: "rg-1", yaml: "group: yaml" });
+    const body = {
+      yaml: "group: yaml",
+      processIdentifier: "deploy",
+      processInputIdentifier: "prod-input",
+      processGitBranch: "release/1",
+    };
+
+    await registry.dispatch(client, "release_group", "create", {
+      org_id: "org1",
+      project_id: "proj1",
+      body,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/releaseGroup",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    const branch = releaseGroupResource.operations.create?.bodySchema?.fields.find(
+      (field) => field.name === "processGitBranch",
+    );
+    expect(branch?.description).toContain("required when that process is stored in Git");
+  });
+
+  it("dispatches full PUT update without inventing processGitBranch when it is omitted", async () => {
+    const { request, client, registry } = governanceSetup({ id: "rg-1", yaml: "group: updated" });
+    const body = {
+      yaml: "group: updated",
+      processIdentifier: "deploy",
+      processInputIdentifier: "prod-input",
+    };
+
+    await registry.dispatch(client, "release_group", "update", {
+      release_group_id: "rg-1",
+      org_id: "org1",
+      project_id: "proj1",
+      body,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/releaseGroup/rg-1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("processGitBranch");
+    expect(releaseGroupResource.operations.update?.bodySchema?.description).toContain("preserve its current branch");
+  });
+
+  it("rejects empty release group YAML before issuing a write", async () => {
+    const { request, client, registry } = governanceSetup();
+    await expect(registry.dispatch(client, "release_group", "create", { body: { yaml: "" } }))
+      .rejects.toThrow("body.yaml is required");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("dispatches release_group delete through the shared RMG delete helper", async () => {
+    const { request, client, registry } = governanceSetup({ data: true });
+
+    await expect(registry.dispatch(client, "release_group", "delete", {
+      release_group_id: "rg-1",
+      org_id: "org1",
+      project_id: "proj1",
+    })).resolves.toEqual({ deleted: true });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/releaseGroup/rg-1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+  });
+
+  it("dispatches the partial auto-execution PATCH with false preserved and rejects missing or non-boolean values", async () => {
+    const { request, client, registry } = governanceSetup({ id: "rg-1", autoExecuteOnSchedule: false });
+    const input = {
+      release_group_id: "rg-1",
+      org_id: "org1",
+      project_id: "proj1",
+      body: { autoExecuteOnSchedule: false },
+    };
+
+    await registry.dispatchExecute(client, "release_group", "set_auto_execute_on_schedule", input);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PATCH",
+      path: "/gateway/rmg/api/releaseGroup/rg-1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body: { autoExecuteOnSchedule: false },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    await expect(registry.dispatchExecute(client, "release_group", "set_auto_execute_on_schedule", {
+      ...input,
+      body: {},
+    })).rejects.toThrow("body.autoExecuteOnSchedule is required");
+    await expect(registry.dispatchExecute(client, "release_group", "set_auto_execute_on_schedule", {
+      ...input,
+      body: { autoExecuteOnSchedule: "false" },
+    })).rejects.toThrow("must be a boolean");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches list_components with account-only scope even when org and project are supplied", async () => {
+    const response = { components: [{ orgIdentifier: "org1", projectIdentifier: "proj1", services: { filterType: "All" } }] };
+    const { request, client, registry } = governanceSetup(response);
+
+    await expect(registry.dispatchExecute(client, "release_group", "list_components", {
+      release_group_id: "rg-1",
+      org_id: "org1",
+      project_id: "proj1",
+    })).resolves.toEqual(response);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/releaseGroup/rg-1/components",
+      params: {},
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("dispatches account-only conflict list with arrays and page parameters while preserving release arrays", async () => {
+    const conflict = {
+      planExecutionId: "exec-1",
+      status: "Conflict",
+      releaseInfoList: [{ releaseId: "rel-1", recommended: false }],
+    };
+    const { request, client, registry } = governanceSetup({ content: [conflict], totalElements: 4, last: false });
+
+    const result = await registry.dispatch(client, "release_conflict", "list", {
+      release_group_id: "rg-1",
+      conflict_status: ["Conflict", "None"],
+      page: 1,
+      size: 2,
+      sort: ["createdAt", "desc"],
+      org_id: "must-not-leak",
+      project_id: "must-not-leak",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/releaseGroup/rg-1/conflicts",
+      params: {
+        conflictStatus: ["Conflict", "None"],
+        page: 1,
+        size: 2,
+        sort: ["createdAt", "desc"],
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({ items: [conflict], total: 4 });
+    expect((result as { items: Array<typeof conflict> }).items[0]?.releaseInfoList[0]?.recommended).toBe(false);
+  });
+
+  it("dispatches account-only conflict update with required fields and preserves empty comments", async () => {
+    const { request, client, registry } = governanceSetup({ success: true, executionId: "exec-1" });
+    const input = {
+      execution_id: "exec-1",
+      org_id: "must-not-leak",
+      project_id: "must-not-leak",
+      body: { releaseId: "rel-1", type: "Hotfix", comments: "" },
+    };
+
+    await registry.dispatch(client, "release_conflict", "update", input);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/conflicts/exec-1",
+      params: {},
+      body: { releaseId: "rel-1", type: "Hotfix", comments: "" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    await expect(registry.dispatch(client, "release_conflict", "update", {
+      ...input,
+      body: { releaseId: "rel-1" },
+    })).rejects.toThrow("body.type is required");
+    await expect(registry.dispatch(client, "release_conflict", "update", {
+      ...input,
+      body: { releaseId: "rel-1", type: "Orchestration" },
+    })).rejects.toThrow("must be one of");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches freeze list with a zero epoch range, validated limit, and cursor propagation", async () => {
+    const { request, client, registry } = governanceSetup({
+      freezes: [{ identifier: "freeze-1", expectedStartTs: 0, expectedEndTs: 0 }],
+      nextRequest: { cursor: "next-cursor", limit: 1 },
+      last: false,
+    });
+
+    const result = await registry.dispatch(client, "release_freeze", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      start_time: 0,
+      end_time: 0,
+      limit: 1,
+      cursor: "current-cursor",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/freeze/list",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        startTime: 0,
+        endTime: 0,
+        limit: 1,
+        cursor: "current-cursor",
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ identifier: "freeze-1", expectedStartTs: 0, expectedEndTs: 0 }],
+      total: 1,
+      pagination: { cursor: "current-cursor", next_cursor: "next-cursor", last: false },
+    });
+  });
+
+  it("rejects missing or inverted freeze ranges and invalid limits including zero", async () => {
+    const { request, client, registry } = governanceSetup();
+    const invalidInputs = [
+      { end_time: 10 },
+      { start_time: 11, end_time: 10 },
+      { start_time: 0, end_time: 10, limit: 0 },
+      { start_time: 0, end_time: 10, limit: 501 },
+      { start_time: 0, end_time: 10, limit: 1.5 },
+    ];
+
+    for (const input of invalidInputs) {
+      await expect(registry.dispatch(client, "release_freeze", "list", input)).rejects.toThrow();
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("dispatches freeze get with its identifier and scope", async () => {
+    const response = {
+      freeze_identifier: "freeze/1",
+      entities: { services: ["__ALL__"], environments: [], pipelines: ["deploy"] },
+      expectedStartTs: 0,
+    };
+    const { request, client, registry } = governanceSetup(response);
+
+    await expect(registry.dispatch(client, "release_freeze", "get", {
+      freeze_identifier: "freeze/1",
+      org_id: "org1",
+      project_id: "proj1",
+    })).resolves.toEqual(response);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/freeze/details/freeze%2F1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("handles empty freeze responses and compacts governance items without dropping false or zero values", () => {
+    expect(releaseFreezeListExtract({})).toEqual({
+      items: [],
+      total: 0,
+      pagination: { cursor: undefined, next_cursor: undefined, last: undefined },
+    });
+
+    const group = compactItems([{
+      id: "rg-1",
+      identifier: "weekly",
+      name: "Weekly",
+      autoExecuteOnSchedule: false,
+      cadence: { frequency: "Weekly" },
+      components: [{ services: ["large-list"] }],
+    }], releaseGroupResource.compactItem)[0];
+    expect(group).toMatchObject({ autoExecuteOnSchedule: false, cadence: { frequency: "Weekly" } });
+    expect(group).not.toHaveProperty("components");
+
+    const conflict = compactItems([{
+      planExecutionId: "exec-1",
+      status: "Conflict",
+      releaseInfoList: [{ releaseId: "rel-1", recommended: false }],
+      executionStatus: "FAILED",
+      internalDetail: "drop",
+    }], releaseConflictResource.compactItem)[0];
+    expect(conflict).toMatchObject({ executionStatus: "FAILED" });
+    expect(conflict).not.toHaveProperty("internalDetail");
+
+    const freeze = compactItems([{
+      identifier: "freeze-1",
+      name: "Freeze",
+      expectedStartTs: 0,
+      expectedEndTs: 0,
+      internalDetail: "drop",
+    }], releaseFreezeResource.compactItem)[0];
+    expect(freeze).toMatchObject({ expectedStartTs: 0, expectedEndTs: 0 });
+    expect(freeze).not.toHaveProperty("internalDetail");
   });
 });
 
