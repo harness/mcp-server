@@ -458,6 +458,15 @@ export const releaseManagementToolset: ToolsetDefinition = {
       scopeOptional: true,
       headerBasedScoping: true,
       identifierFields: ["release_id"],
+      codeSpec: {
+        format: "yaml",
+        sourcePaths: ["yaml"],
+        writeShape: {
+          field: "yaml",
+          carryFields: ["startTs", "duration", "processIdentifier", "processInputIdentifier"],
+        },
+        dynamicExpressions: ["harness_jexl", "v1_expr", "idp_param"],
+      },
       searchAliases: ["active release", "release execution", "rmg release", "running release"],
       listFilterFields: [
         {
@@ -571,7 +580,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: `${RMG}/release/adhoc`,
-          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          preflight: releaseFillScopeFromConfig,
           bodyBuilder: (input) => releaseBody(input, RELEASE_CREATE_FIELDS),
           bodySchema: releaseCreateBodySchema,
           responseExtractor: passthrough,
@@ -595,6 +605,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/release/{releaseId}`,
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
           pathParams: { release_id: "releaseId" },
+          confirmNote: (input) =>
+            `Deletes release "${String(input.release_id)}"; ADHOC also deletes its stub release group. This is destructive and cannot be undone.`,
           responseExtractor: rmgYamlEntityDeleteExtract,
           description:
             "Delete a Scheduled or InputWaiting release by UUID or slug. ADHOC also deletes its stub release group; RECURRING deletes only the release. Running or Paused releases cannot be deleted.",
@@ -608,6 +620,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           pathParams: { release_id: "id" },
           bodyBuilder: (input) => releaseBody(input, ["releaseInputYaml"]),
           bodySchema: releaseStartBodySchema,
+          confirmNote: (input) => `Starts execution for release "${String(input.release_id)}".`,
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription: "Start release execution with body.releaseInputYaml.",
@@ -619,6 +632,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           pathParams: { release_id: "releaseId" },
           bodyBuilder: (input) => releaseBody(input, ["action", "message"]),
           bodySchema: releaseActionBodySchema,
+          confirmNote: (input) => `Aborts release "${String(input.release_id)}".`,
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription: "Execute a release action. Currently action must be Abort; body.message is required.",
@@ -632,6 +646,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           paramsSchema: releaseSubprocessParamsSchema,
           bodyBuilder: (input) => releaseBody(input, ["subprocessInfo"]),
           bodySchema: releaseSubprocessBodySchema,
+          confirmNote: (input) =>
+            `Triggers a subprocess for release "${String(input.release_id)}" from task "${String(input.task_id)}".`,
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription: "Trigger a subprocess release from a task. params.task_id and body.subprocessInfo are required.",
