@@ -167,6 +167,7 @@ const v2ToolCases: V2ToolCase[] = [
   { tool: "harness_execute", args: { resource_type: "vibe_app", action: "summary", params: { space_id: spaceId, include_all_owners: false } }, out: { status: {} } },
   { tool: "harness_execute", args: { resource_type: "vibe_app", action: "versions", resource_id: v2AppId, params: { space_id: spaceId, page: 0 } }, out: emptyPage },
   { tool: "harness_execute", args: { resource_type: "vibe_app", action: "environments", resource_id: v2AppId, params: { space_id: spaceId, page: 0 } }, out: emptyPage },
+  { tool: "harness_execute", args: { resource_type: "vibe_app", action: "framework_status", resource_id: v2AppId, params: { space_id: spaceId, source_id: "i".repeat(22) } }, out: { status: "PENDING", framework: null, error: null } },
   { tool: "harness_execute", args: { resource_type: "vibe_app", action: "workflow_status", params: { space_id: spaceId, workflow_id: workflowId } }, out: { id: workflowId, status: "RUNNING", stages: [] } },
   { tool: "harness_list", args: { resource_type: "vibe_onboarding", params: { space_id: spaceId, app_id: v2AppId }, page: 0 }, out: emptyPage },
   { tool: "harness_get", args: { resource_type: "vibe_onboarding", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId } }, out: { id: onboardingId, stages: [] } },
@@ -181,10 +182,10 @@ const v2ToolCases: V2ToolCase[] = [
 ];
 
 describe("Vibe Mode v2 generic MCP tools", () => {
-  it("allows all 18 phase-one reads in read-only mode through the public handlers", async () => {
+  it("allows every read in read-only mode through the public handlers", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const tools = setup({ HARNESS_READ_ONLY: true, HARNESS_AUTO_APPROVE_RISK: "none" });
-    expect(v2ToolCases).toHaveLength(18);
+    expect(v2ToolCases).toHaveLength(19);
     for (const testCase of v2ToolCases) {
       fetchSpy.mockReset().mockResolvedValue(json(testCase.out));
       const result = await tools.call(testCase.tool, testCase.args);
@@ -341,7 +342,7 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     const tools = setup();
     const expectations = [
       { type: "vibe_space", operations: ["list", "get"], actions: [] },
-      { type: "vibe_app", operations: ["list", "get", "create"], actions: ["summary", "versions", "environments", "workflow_status", "prepare_upload", "resume_upload", "complete_upload", "detect_framework"] },
+      { type: "vibe_app", operations: ["list", "get", "create"], actions: ["summary", "versions", "environments", "workflow_status", "prepare_upload", "resume_upload", "complete_upload", "detect_framework", "framework_status"] },
       { type: "vibe_onboarding", operations: ["list", "get", "create"], actions: ["status", "logs", "download_logs", "approve", "reject"] },
       { type: "vibe_deployment", operations: ["list", "get"], actions: ["status", "logs", "download_logs"] },
     ];
@@ -402,6 +403,9 @@ const phase2Calls: Phase2Call[] = [
   { name: "reject", tool: "harness_execute", args: { resource_type: "vibe_onboarding", action: "reject", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId, gate: "publish" } }, out: { ...phase2Onboarding, status: "FAILED" } },
 ];
 
+const unpromptedCalls = ["complete_upload", "detect_framework"];
+const promptedCalls = phase2Calls.filter(testCase => !unpromptedCalls.includes(testCase.name));
+
 function mockPhase2Api(fetchSpy: ReturnType<typeof vi.spyOn>, testCase: Phase2Call) {
   fetchSpy.mockImplementation(async (rawUrl, init) => {
     const url = String(rawUrl);
@@ -426,11 +430,11 @@ function confirmationMessage(result: unknown): string {
 }
 
 describe("Vibe Mode v2 phase-two public tool writes", () => {
-  it("prompts for every write and names the app and next effect in create and gate prompts", async () => {
-    expect(phase2Calls).toHaveLength(8);
+  it("prompts for every write that changes the app and names the app and next effect in create and gate prompts", async () => {
+    expect(promptedCalls).toHaveLength(6);
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
-    for (const testCase of phase2Calls) {
+    for (const testCase of promptedCalls) {
       fetchSpy.mockClear();
       mockPhase2Api(fetchSpy, testCase);
       const result = await tools.call(testCase.tool, testCase.args);
@@ -477,10 +481,10 @@ describe("Vibe Mode v2 phase-two public tool writes", () => {
     }
   });
 
-  it("sends no write when any phase-two call is declined", async () => {
+  it("sends no write when a prompted phase-two call is declined", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
-    for (const testCase of phase2Calls) {
+    for (const testCase of promptedCalls) {
       fetchSpy.mockClear();
       mockPhase2Api(fetchSpy, testCase);
       const result = await tools.call(testCase.tool, testCase.args, new AbortController().signal, { action: "decline" });
@@ -497,8 +501,9 @@ describe("Vibe Mode v2 phase-two public tool writes", () => {
       fetchSpy.mockClear();
       mockPhase2Api(fetchSpy, testCase);
       const blocked = await blockedTools.call(testCase.tool, testCase.args);
-      expect(blocked.isError, testCase.name).toBe(true);
-      expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(0);
+      const unprompted = unpromptedCalls.includes(testCase.name);
+      expect(blocked.isError ?? false, testCase.name).toBe(!unprompted);
+      expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(unprompted ? 1 : 0);
       fetchSpy.mockClear();
       const readOnly = await setup({ HARNESS_READ_ONLY: true, HARNESS_AUTO_APPROVE_RISK: "none" }, true)
         .call(testCase.tool, { ...testCase.args, confirm: true });
@@ -527,9 +532,9 @@ describe("Vibe Mode v2 phase-two public tool writes", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("returns READY, ambiguous, and FAILED framework states through the public handler", async () => {
-    const testCase = phase2Calls.find(testCase => testCase.name === "detect_framework")!;
-    const tools = setup();
+  it("polls READY, ambiguous, and FAILED framework states without a write or prompt", async () => {
+    const testCase = v2ToolCases.find(testCase => testCase.args.action === "framework_status")!;
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" });
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const cases = [
       { out: { status: "READY", framework: [{ id: "nextjs", name: "Next.js", detected: true }], error: null }, key: "framework", value: "nextjs" },
@@ -542,7 +547,8 @@ describe("Vibe Mode v2 phase-two public tool writes", () => {
       const result = await tools.call(testCase.tool, testCase.args);
       expect(result.isError).toBeUndefined();
       expect(data(result)[expected.key]).toBe(expected.value);
-      expect(phase2Writes(fetchSpy)).toHaveLength(1);
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(phase2Writes(fetchSpy)).toHaveLength(0);
     }
   });
 
