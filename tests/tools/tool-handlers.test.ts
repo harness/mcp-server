@@ -5471,6 +5471,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
       "fme_change_request.approve", "fme_change_request.create",
+      "fme_sdk_api_key.delete",
       "fme_segment_definition.add_keys",
       "incident.remove_action_item", "incident.remove_key_event", "incident.remove_root_cause_theory",
       "investigation.remove_hypothesis", "investigation.remove_next_action",
@@ -5521,6 +5522,38 @@ describe("approval prompt notes (confirmNote)", () => {
       .toBe('Execute "run" on pipeline "my-pipe"?');
     expect(await promptFor(registry, "harness_delete", { resource_type: "pipeline", resource_id: "my-pipe" }))
       .toBe('Delete pipeline "my-pipe"?\n\nThis is destructive and cannot be undone.');
+  });
+
+  it("environment and infrastructure delete titles keep the generic format", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "environments,infrastructure" }));
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "environment", resource_id: "env-1", resource_scope: "account", params: { environment_id: "env-1" },
+    })).toBe('Delete environment "env-1"?\n\nThis is destructive and cannot be undone.');
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "infrastructure", resource_id: "infra-1", resource_scope: "org", params: { environment_id: "env-1" },
+    })).toBe('Delete infrastructure "infra-1"?\n\nThis is destructive and cannot be undone.');
+  });
+
+  it("SDK-key delete notes honor project scope and omit config defaults when scope is absent", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", resource_scope: "project", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in org "default", project "test-project", environment "env-1". This is destructive and cannot be undone.',
+    );
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", resource_scope: "project", org_id: "o1", project_id: "p1", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in org "o1", project "p1", environment "env-1". This is destructive and cannot be undone.',
+    );
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in environment "env-1". This is destructive and cannot be undone.',
+    );
   });
 
   it("Artifact Registry maintenance actions name what they rebuild or copy", async () => {
