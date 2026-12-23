@@ -290,7 +290,7 @@ describe("Vibe Mode v2 generic MCP tools", () => {
       { type: "vibe_space", operations: ["list", "get"], actions: [] },
       { type: "vibe_app", operations: ["list", "get", "create", "update", "delete"], actions: ["summary", "versions", "environments", "workflow_status", "prepare_upload", "resume_upload", "complete_upload", "detect_framework", "framework_status", "deploy", "rollback", "pause", "resume", "scale", "set_subdomain"] },
       { type: "vibe_onboarding", operations: ["list", "get", "create"], actions: ["status", "logs", "download_logs", "approve", "reject"] },
-      { type: "vibe_deployment", operations: ["list", "get", "create"], actions: ["status", "logs", "download_logs"] },
+      { type: "vibe_deployment", operations: ["list", "get", "create"], actions: ["status", "logs", "download_logs", "approve", "reject"] },
     ];
     for (const expected of expectations) {
       const described = data(await tools.call("harness_describe", { resource_type: expected.type }));
@@ -611,6 +611,8 @@ const phase3Calls: Phase2Call[] = [
   { name: "resume", tool: "harness_execute", args: { resource_type: "vibe_app", action: "resume", resource_id: v2AppId, params: { space_id: spaceId } }, out: { id: workflowId, state: "RESUMED" } },
   { name: "scale", tool: "harness_execute", args: { resource_type: "vibe_app", action: "scale", resource_id: v2AppId, params: { space_id: spaceId, size: "small" } }, out: { id: workflowId, size: "SMALL" } },
   { name: "set_subdomain", tool: "harness_execute", args: { resource_type: "vibe_app", action: "set_subdomain", resource_id: v2AppId, params: { space_id: spaceId, subdomain: "demo-app" } }, out: { id: workflowId, status: "registered" } },
+  { name: "deployment approve", tool: "harness_execute", args: { resource_type: "vibe_deployment", action: "approve", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId, gate: "publish" } }, out: phase3Deployment },
+  { name: "deployment reject", tool: "harness_execute", args: { resource_type: "vibe_deployment", action: "reject", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId, gate: "security" } }, out: { ...phase3Deployment, status: "FAILED" } },
   { name: "deployment create", tool: "harness_create", args: { resource_type: "vibe_deployment", params: { space_id: spaceId, app_id: v2AppId, workload_version_id: workloadVersionId }, body: {} }, out: phase3Deployment },
 ];
 
@@ -629,7 +631,7 @@ function mockPhase3Api(fetchSpy: ReturnType<typeof vi.spyOn>, testCase: Phase2Ca
 
 describe("Vibe Mode v2 phase-three public tool writes", () => {
   it("prompts for every write and names the app and its actual consequence", async () => {
-    expect(promptedPhase3Calls).toHaveLength(8);
+    expect(promptedPhase3Calls).toHaveLength(10);
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
     for (const testCase of promptedPhase3Calls) {
@@ -643,6 +645,8 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
       if (testCase.name === "delete") expect(message).toContain("Deletes Vibe app");
       if (testCase.name === "rollback") expect(message).toContain("previous successful version");
       if (testCase.name === "deployment create") expect(message).toContain("selected built version");
+      if (testCase.name === "deployment approve") expect(message).toContain("deployment of Vibe app");
+      if (testCase.name === "deployment reject") expect(message).toContain("without publishing that version");
     }
   });
 

@@ -330,6 +330,15 @@ export function vibeOnboardingCreateExtract(raw: unknown, input?: Record<string,
   return { ...result, ...vibeInputContext(input) };
 }
 
+export function vibeDeploymentGateDecisionExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return {
+    ...projectVibeRun(raw, VIBE_DEPLOYMENT_FIELDS),
+    ...vibeInputContext(input),
+    gate: input?.gate,
+    next: "Poll deployment status for the result; the approval response can be stale.",
+  };
+}
+
 export function vibeGateDecisionExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   return {
     ...projectVibeRun(raw, VIBE_ONBOARDING_FIELDS),
