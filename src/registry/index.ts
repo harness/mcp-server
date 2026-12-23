@@ -524,6 +524,11 @@ function validateResourceAliases(
   }
 }
 
+/** A required filter that is undefined, null, or an empty/whitespace string is missing. */
+function isBlankFilterValue(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+}
+
 export class Registry {
   private resourceMap: Map<string, ResourceDefinition> = new Map();
   private toolsets: ToolsetDefinition[] = [];
@@ -811,7 +816,7 @@ export class Registry {
       );
       if (def.listFilterFields) {
         const missing = def.listFilterFields
-          .filter(f => f.required && input[f.name] === undefined)
+          .filter(f => f.required && isBlankFilterValue(input[f.name]))
           .map(f => f.name);
         if (missing.length > 0) {
           throw new Error(
