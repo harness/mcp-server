@@ -1573,7 +1573,7 @@
           }
         }
       }
-},
+    },
     "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/summary": {
       "get": {
         "tags": [
@@ -2185,7 +2185,7 @@
           }
         }
       }
-},
+    },
     "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/environments": {
       "get": {
         "tags": [
@@ -4229,7 +4229,7 @@
           }
         }
       }
-},
+    },
     "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/deployments/{deploymentId}": {
       "get": {
         "tags": [
@@ -7733,8 +7733,436 @@
           }
         }
       }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/deployments/{deploymentId}/approvals": {
+      "post": {
+        "tags": [
+          "Vibe Deployments"
+        ],
+        "summary": "Approve or reject the publish of an deployment",
+        "description": "Records the decision on the deployment's publish gate and releases the gate. APPROVED publishes the app to production; REJECTED ends the deployment without publishing. A repeated call with the same decision is accepted.",
+        "operationId": "decideVibeDeploymentApproval",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "description": "Public id of the deployment.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideApprovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The deployment after the decision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no deployment with this id in the app, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "approval_not_pending: the deployment is not at its publish gate. approval_already_decided: a different decision is recorded.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/deployments/{deploymentId}/security-approvals": {
+      "post": {
+        "tags": [
+          "Vibe Deployments"
+        ],
+        "summary": "Approve or reject the security findings of an deployment",
+        "description": "Needs the core_account_edit permission. Recorded like the publish approval. When the deployment's scans crossed the space's policy and its approval setting is Manual, the SECURITY stage is WAITING and the app is ADMIN_APPROVAL_WAITING. APPROVED releases the security gate; REJECTED ends the deployment without publishing. A repeated decision is accepted; a different one is a conflict.",
+        "operationId": "decideVibeDeploymentSecurity",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "description": "Public id of the deployment.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideApprovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The deployment, with the decision applied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no deployment in the app with the given id, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "approval_not_pending: the deployment's security gate is not open for a decision yet. approval_already_decided: a different decision is already recorded.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
-},
+  },
   "components": {
     "securitySchemes": {
       "identityService": {
@@ -9912,153 +10340,153 @@
           }
         }
       },
-    "AppPauseResponse": {
-      "type": "object",
-      "description": "The accepted request to pause or resume an app. The app's releases are deployed again in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "Public id of the workflow run started for this request.",
-          "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
-        },
-        "state": {
-          "type": "string",
-          "description": "PAUSED or RESUMED: the state the app is being moved to.",
-          "example": "PAUSED"
-        }
-      }
-    },
-    "AppScaleRequest": {
-      "type": "object",
-      "description": "The size to scale an app to.",
-      "properties": {
-        "size": {
-          "type": "string",
-          "description": "The logical size: SMALL, MEDIUM, LARGE or XLARGE (case-insensitive). It must not exceed the app's config.max_resource_size.",
-          "example": "LARGE",
-          "minLength": 1
+      "AppPauseResponse": {
+        "type": "object",
+        "description": "The accepted request to pause or resume an app. The app's releases are deployed again in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Public id of the workflow run started for this request.",
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          },
+          "state": {
+            "type": "string",
+            "description": "PAUSED or RESUMED: the state the app is being moved to.",
+            "example": "PAUSED"
+          }
         }
       },
-      "required": [
-        "size"
-      ]
-    },
-    "AppScaleResponse": {
-      "type": "object",
-      "description": "The accepted request to scale an app. The app's releases are deployed again in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "Public id of the workflow run started for this request.",
-          "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+      "AppScaleRequest": {
+        "type": "object",
+        "description": "The size to scale an app to.",
+        "properties": {
+          "size": {
+            "type": "string",
+            "description": "The logical size: SMALL, MEDIUM, LARGE or XLARGE (case-insensitive). It must not exceed the app's config.max_resource_size.",
+            "example": "LARGE",
+            "minLength": 1
+          }
         },
-        "size": {
-          "type": "string",
-          "description": "The size the app is being scaled to.",
-          "example": "LARGE"
-        }
-      }
-    },
-    "AppSubdomainResponse": {
-      "type": "object",
-      "description": "The accepted request to change an app's subdomain. The change runs in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "Public id of the workflow run started for this change.",
-          "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
-        },
-        "status": {
-          "type": "string",
-          "description": "Always \"registered\": the request was accepted and its run was started."
-        }
-      }
-    },
-    "DeployNewVersionRequest": {
-      "type": "object",
-      "description": "The optional body of a request to deploy the app's next version.",
-      "properties": {
-        "sourceVersionId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Public id of an uploaded version of a zip source to deploy. Absent deploys the app's newest READY version. Only zip apps take it: a Git app rebuilds from its repository.",
-          "example": "Ua3Lk8Qm2RpXc5ZbVn1tYw"
-        }
-      }
-    },
-    "DeployNewVersionResponse": {
-      "type": "object",
-      "description": "Outcome of rebuilding and deploying an app's current repository state. started is false when the repository's HEAD commit is the one the version already carries: nothing was started and deploymentId is that version's newest existing deployment.",
-      "properties": {
-        "started": {
-          "type": "boolean",
-          "description": "True when a new build and deploy was started."
-        },
-        "deploymentId": {
-          "type": "string",
-          "description": "Public id of the deployment that was started, or the unchanged version's newest deployment. Null when nothing started and that version has no deployment (it was built by its onboarding)."
-        },
-        "version": {
-          "$ref": "#/components/schemas/AppVersionResponse",
-          "description": "The version this call is about: the one just started, or the unchanged existing one."
-        }
-      }
-    },
-    "StartDeploymentRequest": {
-      "type": "object",
-      "description": "A deployment of one of the app's workload versions to production.",
-      "properties": {
-        "workloadVersionId": {
-          "type": "string",
-          "description": "Public id of the workload version to deploy again.",
-          "example": "Qw8Zt3Lr5HuYb1NcXp0VmA",
-          "minLength": 1
+        "required": [
+          "size"
+        ]
+      },
+      "AppScaleResponse": {
+        "type": "object",
+        "description": "The accepted request to scale an app. The app's releases are deployed again in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Public id of the workflow run started for this request.",
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          },
+          "size": {
+            "type": "string",
+            "description": "The size the app is being scaled to.",
+            "example": "LARGE"
+          }
         }
       },
-      "required": [
-        "workloadVersionId"
-      ]
-    },
-    "UpdateAppRequest": {
-      "type": "object",
-      "description": "The fields to change on a Vibe App. A field that is not sent stays as it is. The identifier is read-only.",
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "New display name, up to 63 characters. Not blank when sent.",
-          "example": "Web Shop v2",
-          "maxLength": 63,
-          "minLength": 0,
-          "pattern": "^\\s*\\S.*$"
-        },
-        "description": {
-          "type": "string",
-          "description": "New description. An empty value clears it.",
-          "example": "Storefront for the web team.",
-          "maxLength": 512,
-          "minLength": 0
-        }
-      }
-    },
-    "UpdateAppSubdomainRequest": {
-      "type": "object",
-      "description": "The body of a request to change the subdomain of an app.",
-      "properties": {
-        "subdomain": {
-          "type": "string",
-          "description": "The subdomain only: the slug and base domain are not in the caller's control, so the app's production host becomes <subdomain>-<slug>.<domain> and its preview host <subdomain>-preview-<slug>.<domain>. The slug is returned as subdomain.slug on the app. Lowercase letters, digits and hyphens; must start with a letter; at most subdomain.maxLength (26) characters.",
-          "example": "my-shop",
-          "maxLength": 26,
-          "minLength": 0,
-          "pattern": "[a-z]([a-z0-9-]*[a-z0-9])?"
+      "AppSubdomainResponse": {
+        "type": "object",
+        "description": "The accepted request to change an app's subdomain. The change runs in the background: poll its status with GET .../workflow/{id}/status, using the id below.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Public id of the workflow run started for this change.",
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          },
+          "status": {
+            "type": "string",
+            "description": "Always \"registered\": the request was accepted and its run was started."
+          }
         }
       },
-      "required": [
-        "subdomain"
-      ]
+      "DeployNewVersionRequest": {
+        "type": "object",
+        "description": "The optional body of a request to deploy the app's next version.",
+        "properties": {
+          "sourceVersionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Public id of an uploaded version of a zip source to deploy. Absent deploys the app's newest READY version. Only zip apps take it: a Git app rebuilds from its repository.",
+            "example": "Ua3Lk8Qm2RpXc5ZbVn1tYw"
+          }
+        }
+      },
+      "DeployNewVersionResponse": {
+        "type": "object",
+        "description": "Outcome of rebuilding and deploying an app's current repository state. started is false when the repository's HEAD commit is the one the version already carries: nothing was started and deploymentId is that version's newest existing deployment.",
+        "properties": {
+          "started": {
+            "type": "boolean",
+            "description": "True when a new build and deploy was started."
+          },
+          "deploymentId": {
+            "type": "string",
+            "description": "Public id of the deployment that was started, or the unchanged version's newest deployment. Null when nothing started and that version has no deployment (it was built by its onboarding)."
+          },
+          "version": {
+            "$ref": "#/components/schemas/AppVersionResponse",
+            "description": "The version this call is about: the one just started, or the unchanged existing one."
+          }
+        }
+      },
+      "StartDeploymentRequest": {
+        "type": "object",
+        "description": "A deployment of one of the app's workload versions to production.",
+        "properties": {
+          "workloadVersionId": {
+            "type": "string",
+            "description": "Public id of the workload version to deploy again.",
+            "example": "Qw8Zt3Lr5HuYb1NcXp0VmA",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "workloadVersionId"
+        ]
+      },
+      "UpdateAppRequest": {
+        "type": "object",
+        "description": "The fields to change on a Vibe App. A field that is not sent stays as it is. The identifier is read-only.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "New display name, up to 63 characters. Not blank when sent.",
+            "example": "Web Shop v2",
+            "maxLength": 63,
+            "minLength": 0,
+            "pattern": "^\\s*\\S.*$"
+          },
+          "description": {
+            "type": "string",
+            "description": "New description. An empty value clears it.",
+            "example": "Storefront for the web team.",
+            "maxLength": 512,
+            "minLength": 0
+          }
+        }
+      },
+      "UpdateAppSubdomainRequest": {
+        "type": "object",
+        "description": "The body of a request to change the subdomain of an app.",
+        "properties": {
+          "subdomain": {
+            "type": "string",
+            "description": "The subdomain only: the slug and base domain are not in the caller's control, so the app's production host becomes <subdomain>-<slug>.<domain> and its preview host <subdomain>-preview-<slug>.<domain>. The slug is returned as subdomain.slug on the app. Lowercase letters, digits and hyphens; must start with a letter; at most subdomain.maxLength (26) characters.",
+            "example": "my-shop",
+            "maxLength": 26,
+            "minLength": 0,
+            "pattern": "[a-z]([a-z0-9-]*[a-z0-9])?"
+          }
+        },
+        "required": [
+          "subdomain"
+        ]
+      }
     }
-}
   }
 }

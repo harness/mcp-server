@@ -23,6 +23,7 @@ import {
   vibeOnboardingListExtract,
   vibeOnboardingGetExtract,
   vibeOnboardingCreateExtract,
+  vibeDeploymentGateDecisionExtract,
   vibeGateDecisionExtract,
   vibeOnboardingStatusExtract,
   vibeDeploymentListExtract,
@@ -343,8 +344,9 @@ async function resumeVibeUpload(ctx: PreflightContext): Promise<void> {
 }
 
 function vibeGatePath(input: Record<string, unknown>): string {
-  const base = `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}`;
-  for (const field of ["space_id", "app_id", "onboarding_id"] as const) {
+  const deployment = input.deployment_id !== undefined;
+  const base = `${VIBE_SPACE_PATH}/apps/{app_id}/${deployment ? "deployments/{deployment_id}" : "onboardings/{onboarding_id}"}`;
+  for (const field of ["space_id", "app_id", deployment ? "deployment_id" : "onboarding_id"] as const) {
     if (typeof input[field] !== "string") throw new Error(`${field} must be a 22-character base64url id.`);
   }
   const route = input.gate === "security" ? "security-approvals" : input.gate === "publish" ? "approvals" : undefined;
@@ -352,11 +354,13 @@ function vibeGatePath(input: Record<string, unknown>): string {
   return base
     .replace("{space_id}", encodePathSegment(String(input.space_id)))
     .replace("{app_id}", encodePathSegment(String(input.app_id)))
-    .replace("{onboarding_id}", encodePathSegment(String(input.onboarding_id))) + `/${route}`;
+    .replace("{onboarding_id}", encodePathSegment(String(input.onboarding_id)))
+    .replace("{deployment_id}", encodePathSegment(String(input.deployment_id))) + `/${route}`;
 }
 
 function validateVibeGateInput(input: Readonly<Record<string, unknown>>): void {
-  validateVibeInput(["app_id", "onboarding_id"])(input);
+  validateVibeInput(["app_id"])(input);
+  if (input.deployment_id === undefined && input.onboarding_id === undefined) throw new Error("deployment_id or onboarding_id is required.");
   if (input.gate !== "publish" && input.gate !== "security") throw new Error("gate must be publish or security.");
 }
 
@@ -384,7 +388,7 @@ async function prefetchVibeAppName(ctx: PreflightContext): Promise<void> {
   if (isRecord(app) && typeof app.name === "string" && app.name.trim() !== "") ctx.input[VIBE_CONFIRM_APP_NAME] = app.name;
 }
 
-type VibeAppConfirmationAction = "onboard" | "approve" | "reject" | "deploy" | "deploy_version" | "rollback" | "pause" | "resume" | "scale" | "set_subdomain" | "update" | "delete";
+type VibeAppConfirmationAction = "onboard" | "approve" | "reject" | "deployment_approve" | "deployment_reject" | "deploy" | "deploy_version" | "rollback" | "pause" | "resume" | "scale" | "set_subdomain" | "update" | "delete";
 
 function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmNote"> {
   return {
@@ -392,6 +396,11 @@ function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSp
     confirmNote: input => {
       const app = typeof input[VIBE_CONFIRM_APP_NAME] === "string" ? `"${String(input[VIBE_CONFIRM_APP_NAME])}"` : String(input.app_id);
       if (action === "onboard") return `Starts onboarding for Vibe app ${app}; a preview is built before any production gate is reached.`;
+      if (action === "deployment_approve" || action === "deployment_reject") {
+        const gate = input.gate === "security" ? "security" : "publish";
+        if (action === "deployment_approve") return `Approves the ${gate} gate for the deployment of Vibe app ${app}; deployment continues, so poll its status for the next gate or outcome.`;
+        return `Rejects the ${gate} gate for the deployment of Vibe app ${app}; deployment ends without publishing that version to production.`;
+      }
       if (action === "approve" || action === "reject") {
         const gate = input.gate === "security" ? "security" : "publish";
         if (action === "approve") return `Approves the ${gate} gate for Vibe app ${app}; onboarding continues, so poll its status for the next gate or outcome.`;
@@ -855,7 +864,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }, "high_write"),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
           { name: "gate", required: true, description: "publish uses approvals; security uses security-approvals." },
         ] },
         actionDescription: "Record APPROVED once at the selected onboarding gate, then poll status for the result.",
@@ -875,7 +884,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }, "high_write"),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
           { name: "gate", required: true, description: "publish uses approvals; security uses security-approvals." },
         ] },
         actionDescription: "Record REJECTED once at the selected onboarding gate, ending it without production publication.",
@@ -891,7 +900,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
         ] },
         actionDescription: "Read onboarding stages, preview readiness, failures, and the current approval gate. Read vibe_app get for preview and production URLs.",
       },
@@ -906,7 +915,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
           { name: "stage_key", required: true, description: "Stage key such as BUILD, PREVIEW, SECURITY, PUBLISH_GATE, or PUBLISH." },
         ] },
         actionDescription: "Read the last 200 lines for one onboarding stage; use download_logs for the archive.",
@@ -922,7 +931,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
         ] },
         actionDescription: "Get the state and signed link for this onboarding run's log archive; later production-publish logs are not included.",
       },
@@ -981,6 +990,46 @@ const vibeV2Resources: ResourceDefinition[] = [
       }),
     },
     executeActions: {
+      approve: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}/approvals`,
+          pathBuilder: vibeGatePath,
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeGateInput,
+          bodyBuilder: vibeApproveBody,
+          responseExtractor: vibeDeploymentGateDecisionExtract,
+          bodySchema: { description: "The approve action fixes the decision; params.gate selects the route.", fields: [{ name: "decision", type: "string", required: true, description: "Always APPROVED.", enum: ["APPROVED"] }] },
+          ...vibeAppConfirmation("deployment_approve"),
+          skipDeepLink: true,
+        }, "high_write"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "deployment_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "gate", required: true, description: "publish uses approvals; security uses security-approvals." },
+        ] },
+        actionDescription: "Record APPROVED once at the selected deployment gate, then poll status for the result.",
+      },
+      reject: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}/approvals`,
+          pathBuilder: vibeGatePath,
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeGateInput,
+          bodyBuilder: vibeRejectBody,
+          responseExtractor: vibeDeploymentGateDecisionExtract,
+          bodySchema: { description: "The reject action fixes the decision; params.gate selects the route.", fields: [{ name: "decision", type: "string", required: true, description: "Always REJECTED.", enum: ["REJECTED"] }] },
+          ...vibeAppConfirmation("deployment_reject"),
+          skipDeepLink: true,
+        }, "high_write"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "deployment_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "gate", required: true, description: "publish uses approvals; security uses security-approvals." },
+        ] },
+        actionDescription: "Record REJECTED once at the selected deployment gate, ending that deployment without production publication.",
+      },
       status: {
         ...vibeRead({
           method: "GET",
