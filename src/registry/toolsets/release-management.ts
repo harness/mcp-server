@@ -7,12 +7,14 @@ import type { BodySchema, ParamsSchema, ToolsetDefinition } from "../types.js";
 import {
   normalizeReleaseActivityExecutionInput,
   normalizeReleaseTaskLimit,
+  passthrough,
   releaseActivityExecutionListExtract,
   releaseActivityInputGetExtract,
   releaseActivityOutputGetExtract,
   releaseExecutionActivityOutputPath,
   releaseExecutionPhaseInputPath,
   releaseExecutionPhaseOutputPath,
+  releaseEnvironmentListExtract,
   releaseFillScopeFromConfig,
   releaseGetExtract,
   releaseInputGetExtract,
@@ -133,6 +135,131 @@ const gitBranchGetParams: ParamsSchema = {
       description:
         "Optional git branch for remote/git-backed YAML. Pass via params on harness_get.",
     },
+  ],
+};
+
+const RELEASE_CREATE_FIELDS = [
+  "processIdentifier",
+  "processInputIdentifier",
+  "processGitBranch",
+  "name",
+  "version",
+  "identifier",
+  "description",
+  "expectedStartTs",
+  "expectedEndTs",
+  "autoExecuteOnSchedule",
+  "color",
+  "tags",
+] as const;
+
+const RELEASE_UPDATE_FIELDS = [
+  "yaml",
+  "startTs",
+  "duration",
+  "processIdentifier",
+  "processInputIdentifier",
+] as const;
+
+function releaseBody(
+  input: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  const body = input.body;
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("body is required and must be an object");
+  }
+  const source = body as Record<string, unknown>;
+  return Object.fromEntries(
+    fields.filter((field) => source[field] !== undefined).map((field) => [field, source[field]]),
+  );
+}
+
+const releaseCreateBodySchema: BodySchema = {
+  description:
+    "Ad hoc release definition. processGitBranch is create-only and immutable: required for a Git-stored process and omitted for an inline process.",
+  fields: [
+    { name: "processIdentifier", type: "string", required: true, description: "Orchestration process identifier" },
+    { name: "processInputIdentifier", type: "string", required: false, description: "Optional orchestration process input identifier" },
+    { name: "processGitBranch", type: "string", required: false, description: "Git branch for a Git-stored process; required for Git storage, omitted for inline, immutable after creation" },
+    { name: "name", type: "string", required: true, description: "Release name" },
+    { name: "version", type: "string", required: true, description: "Release version" },
+    { name: "identifier", type: "string", required: true, description: "Unique release identifier" },
+    { name: "description", type: "string", required: false, description: "Optional release description" },
+    { name: "expectedStartTs", type: "number", required: true, description: "Expected start timestamp in milliseconds" },
+    { name: "expectedEndTs", type: "number", required: true, description: "Expected end timestamp in milliseconds" },
+    { name: "autoExecuteOnSchedule", type: "boolean", required: false, description: "Automatically execute at expected start; defaults to true when omitted" },
+    { name: "color", type: "string", required: false, description: "Optional hex color code" },
+    { name: "tags", type: "object", required: false, description: "Optional key-value string tags" },
+  ],
+};
+
+const releaseUpdateBodySchema: BodySchema = {
+  description:
+    "Full release update. processGitBranch is immutable and is not accepted or emitted by this operation.",
+  fields: [
+    { name: "yaml", type: "yaml", required: true, description: "Complete release YAML" },
+    { name: "startTs", type: "number", required: true, description: "Release start timestamp in milliseconds" },
+    { name: "duration", type: "string", required: true, description: "Release duration" },
+    { name: "processIdentifier", type: "string", required: false, description: "Orchestration process identifier" },
+    { name: "processInputIdentifier", type: "string", required: false, description: "Orchestration process input identifier" },
+  ],
+};
+
+const releaseStartBodySchema: BodySchema = {
+  description: "Release execution input.",
+  fields: [
+    { name: "releaseInputYaml", type: "yaml", required: true, description: "YAML configuration for release input" },
+  ],
+};
+
+const releaseActionBodySchema: BodySchema = {
+  description: "Release lifecycle action.",
+  fields: [
+    { name: "action", type: "string", required: true, enum: ["Abort"], description: "Action to perform" },
+    { name: "message", type: "string", required: true, description: "Reason for the action" },
+  ],
+};
+
+const releaseSubprocessBodySchema: BodySchema = {
+  description: "Subprocess release configuration.",
+  fields: [
+    {
+      name: "subprocessInfo",
+      type: "object",
+      required: true,
+      description: "Subprocess process, input, release YAML, and output mapping",
+      fields: [
+        { name: "processIdentifier", type: "string", required: true, description: "Subprocess process identifier" },
+        { name: "processInputIdentifier", type: "string", required: true, description: "Subprocess process input identifier" },
+        { name: "releaseInput", type: "yaml", required: true, description: "Subprocess release input YAML" },
+        { name: "output", type: "object", required: true, description: "String output key-value mapping" },
+      ],
+    },
+  ],
+};
+
+const releaseActivitiesParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "start_ts", required: true, description: "Activity window start timestamp in milliseconds" },
+    { name: "end_ts", required: true, description: "Activity window end timestamp in milliseconds" },
+    { name: "limit", required: false, description: "Maximum activities to return (API maximum 500)" },
+    { name: "cursor", required: false, description: "Cursor from a previous response nextRequest.cursor" },
+    { name: "status", required: false, description: "Optional activity status or status array" },
+  ],
+};
+
+const releaseSubprocessParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "task_id", required: true, description: "user_reference_id of the task that triggers the subprocess" },
+  ],
+};
+
+const environmentDashboardParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "search_term", required: false, description: "Optional environment search string" },
+    { name: "environment_identifiers", required: false, description: "Optional environment identifier array" },
+    { name: "infrastructure_identifiers", required: false, description: "Optional infrastructure identifier array" },
   ],
 };
 
@@ -403,6 +530,11 @@ export const releaseManagementToolset: ToolsetDefinition = {
           relationship: "defined_by",
           description: "Release processes define the orchestration plan executed as releases",
         },
+        {
+          resourceType: "release_environment",
+          relationship: "uses_environments",
+          description: "List environments via harness_list(resource_type=release_environment, filters={ release_id })",
+        },
       ],
       operations: {
         list: {
@@ -429,11 +561,158 @@ export const releaseManagementToolset: ToolsetDefinition = {
         get: {
           method: "GET",
           path: `${RMG}/release/{releaseId}`,
+          scope: "account",
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_id: "releaseId" },
           responseExtractor: releaseGetExtract,
           description:
-            "Get release details by release_id (UUID from harness_list, or UI URL slug like identifier-1.0.0-abc)",
+            "Get release details by release_id (UUID from harness_list, or UI URL slug like identifier-1.0.0-abc); account-only, no org/project query params",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/release/adhoc`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          bodyBuilder: (input) => releaseBody(input, RELEASE_CREATE_FIELDS),
+          bodySchema: releaseCreateBodySchema,
+          responseExtractor: passthrough,
+          description:
+            "Create an ad hoc release. body.processGitBranch is required for a Git-stored process, omitted for inline, and immutable after creation.",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/release/{releaseId}`,
+          scope: "account",
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "releaseId" },
+          bodyBuilder: (input) => releaseBody(input, RELEASE_UPDATE_FIELDS),
+          bodySchema: releaseUpdateBodySchema,
+          responseExtractor: passthrough,
+          description:
+            "Update a release by UUID or slug; account-only. processGitBranch is create-only and is never emitted.",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/release/{releaseId}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "releaseId" },
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          description:
+            "Delete a Scheduled or InputWaiting release by UUID or slug. ADHOC also deletes its stub release group; RECURRING deletes only the release. Running or Paused releases cannot be deleted.",
+        },
+      },
+      executeActions: {
+        start: {
+          method: "POST",
+          path: `${RMG}/orchestration/execution/startRelease/{id}`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "id" },
+          bodyBuilder: (input) => releaseBody(input, ["releaseInputYaml"]),
+          bodySchema: releaseStartBodySchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Start release execution with body.releaseInputYaml.",
+        },
+        action: {
+          method: "POST",
+          path: `${RMG}/release/{releaseId}/action`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "releaseId" },
+          bodyBuilder: (input) => releaseBody(input, ["action", "message"]),
+          bodySchema: releaseActionBodySchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Execute a release action. Currently action must be Abort; body.message is required.",
+        },
+        trigger_subprocess: {
+          method: "POST",
+          path: `${RMG}/release/{releaseId}/subprocess/trigger`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: { task_id: "task_id" },
+          paramsSchema: releaseSubprocessParamsSchema,
+          bodyBuilder: (input) => releaseBody(input, ["subprocessInfo"]),
+          bodySchema: releaseSubprocessBodySchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Trigger a subprocess release from a task. params.task_id and body.subprocessInfo are required.",
+        },
+        list_activities: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/activities`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            start_ts: "startTs",
+            end_ts: "endTs",
+            limit: "limit",
+            cursor: "cursor",
+            status: "status",
+          },
+          paramsSchema: releaseActivitiesParamsSchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "List release activities between required start_ts and end_ts epoch-millisecond bounds, with optional status/limit/cursor.",
+        },
+        environment_dashboard: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/environmentDashboard`,
+          scope: "account",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            search_term: "searchTerm",
+            environment_identifiers: "environmentIdentifiers",
+            infrastructure_identifiers: "infrastructureIdentifiers",
+          },
+          paramsSchema: environmentDashboardParamsSchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Get the release environment dashboard; account-only, with optional search/environment/infrastructure filters.",
+        },
+      },
+    },
+    {
+      resourceType: "release_environment",
+      displayName: "Release Environment",
+      description:
+        "Environments used by a release. Requires filters.release_id and supports cursor pagination and prefix search; the endpoint is account-only.",
+      toolset: "release-management",
+      scope: "account",
+      headerBasedScoping: true,
+      identifierFields: ["release_id"],
+      searchAliases: ["release environment", "environment per release"],
+      compactItem: (item) => ({
+        identifier: item.identifier,
+        ...(item.orgIdentifier !== undefined ? { orgIdentifier: item.orgIdentifier } : {}),
+        ...(item.projectIdentifier !== undefined ? { projectIdentifier: item.projectIdentifier } : {}),
+      }),
+      listFilterFields: [
+        { name: "release_id", required: true, description: "Release UUID or UI slug" },
+        { name: "cursor", description: "Cursor from a previous response pagination.next_cursor" },
+        { name: "limit", type: "number", description: "Maximum environments to return (API maximum 500)" },
+        { name: "search_term", description: "Optional environment identifier prefix filter" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release",
+          relationship: "belongs_to",
+          description: "Parent release instance",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/environments`,
+          scope: "account",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            cursor: "cursor",
+            limit: "limit",
+            search_term: "searchTerm",
+          },
+          responseExtractor: releaseEnvironmentListExtract,
+          description: "List environments for a release with cursor pagination and optional prefix search; account-only.",
         },
       },
     },

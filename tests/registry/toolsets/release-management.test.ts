@@ -4,6 +4,7 @@ import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
 import type { HarnessClient } from "../../../src/client/harness-client.js";
 import {
+  releaseEnvironmentListExtract,
   releaseGetExtract,
   rmgYamlEntityExtract,
   rmgYamlEntityDeleteExtract,
@@ -32,6 +33,7 @@ function resource(type: string) {
 }
 
 const releaseResource = resource("release");
+const releaseEnvironmentResource = resource("release_environment");
 const releaseProcessResource = resource("release_process");
 const releaseDefinitionActivityResource = resource("release_activity");
 const releasePhaseResource = resource("release_execution_phase");
@@ -59,6 +61,16 @@ const extractReleaseInput = releaseInputResource.operations.get!.responseExtract
 const extractActivityInput = activityInputResource.operations.get!.responseExtractor!;
 const normalizeActivityPreflight = releaseActivityResource.operations.list!.preflight!;
 const normalizeTaskPreflight = releaseTaskResource.operations.list!.preflight!;
+
+function makeClient(response: unknown = {}) {
+  const request = vi.fn().mockResolvedValue(response);
+  const client = { account: "test-account", request } as unknown as HarnessClient;
+  return { client, request };
+}
+
+function makeRegistry(overrides: Partial<Config> = {}) {
+  return new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management", ...overrides }));
+}
 
 describe("release-management toolset", () => {
   it("is loaded by default (not opt-in)", () => {
@@ -112,6 +124,7 @@ describe("release-management execution resources", () => {
         "release_execution_activity_output",
         "release_input",
         "release_execution_activity_input",
+        "release_environment",
       ]),
     );
   });
@@ -375,6 +388,386 @@ describe("release-management execution resources", () => {
       { phase_identifier: "deploy", activity_identifier: "run-pipeline" },
     ) as { activity_identifier: string };
     expect(out.activity_identifier).toBe("run-pipeline");
+  });
+});
+
+describe("release lifecycle and environment monitoring", () => {
+  it("creates an ad hoc release with exact Git, falsy, and project-scope serialization", async () => {
+    const response = { id: "release-uuid", identifier: "release-1" };
+    const { client, request } = makeClient(response);
+    const body = {
+      processIdentifier: "process-1",
+      processInputIdentifier: "input-1",
+      processGitBranch: "release-branch",
+      name: "Release 1",
+      version: "1.0.0",
+      identifier: "release-1",
+      description: "",
+      expectedStartTs: 0,
+      expectedEndTs: 1000,
+      autoExecuteOnSchedule: false,
+      color: "",
+      tags: {},
+      ignored: "not-in-openapi",
+    };
+
+    const result = await makeRegistry().dispatch(client, "release", "create", {
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      body,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/adhoc",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: {
+        processIdentifier: "process-1",
+        processInputIdentifier: "input-1",
+        processGitBranch: "release-branch",
+        name: "Release 1",
+        version: "1.0.0",
+        identifier: "release-1",
+        description: "",
+        expectedStartTs: 0,
+        expectedEndTs: 1000,
+        autoExecuteOnSchedule: false,
+        color: "",
+        tags: {},
+      },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("omits processGitBranch for inline creation and does not invent ambient org/project params", async () => {
+    const { client, request } = makeClient();
+    const body = {
+      processIdentifier: "inline-process",
+      name: "Inline release",
+      version: "2.0.0",
+      identifier: "inline-release",
+      expectedStartTs: 100,
+      expectedEndTs: 200,
+    };
+
+    await makeRegistry().dispatch(client, "release", "create", { body });
+
+    expect(request.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      params: {},
+      body,
+      headerBasedScoping: true,
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("processGitBranch");
+  });
+
+  it("updates at account scope and never emits immutable processGitBranch", async () => {
+    const response = { id: "release-uuid", yaml: "release: {}" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatch(client, "release", "update", {
+      release_id: "release-1-2.0.0-slug",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      body: {
+        yaml: "release: {}",
+        startTs: 0,
+        duration: "",
+        processIdentifier: "",
+        processInputIdentifier: "input-2",
+        processGitBranch: "must-not-be-sent",
+        ignored: true,
+      },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/release/release-1-2.0.0-slug",
+      params: {},
+      body: {
+        yaml: "release: {}",
+        startTs: 0,
+        duration: "",
+        processIdentifier: "",
+        processInputIdentifier: "input-2",
+      },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("processGitBranch");
+    expect(result).toEqual(response);
+  });
+
+  it("keeps release GET account-only even when org/project are supplied", async () => {
+    const { client, request } = makeClient({ releaseInfo: { id: "release-uuid" }, yaml: "release: {}" });
+
+    await makeRegistry().dispatch(client, "release", "get", {
+      release_id: "release-uuid",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-uuid",
+      params: {},
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("deletes only with destructive/no-retry policy and documents state restrictions", async () => {
+    const { client, request } = makeClient(null);
+    const spec = releaseResource.operations.delete!;
+
+    const result = await makeRegistry().dispatch(client, "release", "delete", {
+      release_id: "release-uuid",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/release/release-uuid",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(spec.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+    expect(spec.description).toContain("Scheduled or InputWaiting");
+    expect(spec.description).toContain("Running or Paused");
+    expect(spec.description).toContain("stub release group");
+    expect(result).toEqual({ deleted: true });
+  });
+
+  it("starts a release with exact releaseInputYaml and a raw response", async () => {
+    const response = { identifier: "release-1", yaml: "global: {}", executionId: "execution-1" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "start", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      body: { releaseInputYaml: "global:\n  with:\n    env: qa\n", ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/execution/startRelease/release-1",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: { releaseInputYaml: "global:\n  with:\n    env: qa\n" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("aborts through the release action with an empty reason preserved", async () => {
+    const response = { id: "release-1", status: "Aborted", interruptedExecutionId: "execution-1" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "action", {
+      release_id: "release-1",
+      org_id: "org-1",
+      project_id: "project-1",
+      body: { action: "Abort", message: "", ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/release-1/action",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: { action: "Abort", message: "" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("requires task_id before triggering a subprocess", async () => {
+    const { client, request } = makeClient();
+
+    await expect(makeRegistry().dispatchExecute(client, "release", "trigger_subprocess", {
+      release_id: "release-1",
+      body: {
+        subprocessInfo: {
+          processIdentifier: "child-process",
+          processInputIdentifier: "child-input",
+          releaseInput: "",
+          output: {},
+        },
+      },
+    })).rejects.toThrow(/task_id/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("triggers a subprocess with required task_id and exact body", async () => {
+    const response = { activityExecutionId: "activity-execution-1" };
+    const { client, request } = makeClient(response);
+    const subprocessInfo = {
+      processIdentifier: "child-process",
+      processInputIdentifier: "child-input",
+      releaseInput: "",
+      output: {},
+    };
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "trigger_subprocess", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      task_id: "task-reference-1",
+      body: { subprocessInfo, ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/release-1/subprocess/trigger",
+      params: {
+        orgIdentifier: "org-1",
+        projectIdentifier: "project-1",
+        task_id: "task-reference-1",
+      },
+      body: { subprocessInfo },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("requires activity time bounds and preserves zero bounds, zero limit, filters, and cursor", async () => {
+    const response = { activities: [], nextRequest: { cursor: "next" }, last: false };
+    const { client, request } = makeClient(response);
+    const registry = makeRegistry();
+
+    await expect(registry.dispatchExecute(client, "release", "list_activities", {
+      release_id: "release-1",
+    })).rejects.toThrow(/start_ts, end_ts/);
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await registry.dispatchExecute(client, "release", "list_activities", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      start_ts: 0,
+      end_ts: 0,
+      limit: 0,
+      cursor: "cursor-1",
+      status: ["RUNNING", "FAILED"],
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/activities",
+      params: {
+        orgIdentifier: "org-1",
+        projectIdentifier: "project-1",
+        startTs: 0,
+        endTs: 0,
+        limit: 0,
+        cursor: "cursor-1",
+        status: ["RUNNING", "FAILED"],
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("gets the account-only environment dashboard with exact filters", async () => {
+    const response = { environments: [{ identifier: "prod", infrastructures: [], clusters: [] }] };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "environment_dashboard", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      search_term: "prod",
+      environment_identifiers: ["prod", "qa"],
+      infrastructure_identifiers: ["infra-1"],
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/environmentDashboard",
+      params: {
+        searchTerm: "prod",
+        environmentIdentifiers: ["prod", "qa"],
+        infrastructureIdentifiers: ["infra-1"],
+      },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("lists release environments at account scope with cursor/search and compact items", async () => {
+    const { client, request } = makeClient({
+      environments: [{ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1", extra: "drop" }],
+      nextRequest: { cursor: "cursor-2" },
+      last: false,
+    });
+
+    const result = await makeRegistry().dispatch(client, "release_environment", "list", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      cursor: "cursor-1",
+      limit: 0,
+      search_term: "prod",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/environments",
+      params: { cursor: "cursor-1", limit: 0, searchTerm: "prod" },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1", extra: "drop" }],
+      total: 1,
+      pagination: { cursor: "cursor-1", next_cursor: "cursor-2", last: false },
+    });
+    expect(releaseEnvironmentResource.compactItem?.({
+      identifier: "prod",
+      orgIdentifier: "",
+      projectIdentifier: "project-1",
+      extra: "drop",
+    })).toEqual({ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1" });
+  });
+
+  it("normalizes an empty environment cursor page", () => {
+    expect(releaseEnvironmentListExtract({ environments: [], last: true }, {})).toEqual({
+      items: [],
+      total: 0,
+      pagination: { cursor: undefined, next_cursor: undefined, last: true },
+    });
+  });
+
+  it("pins lifecycle risk and retry policies", () => {
+    expect(releaseResource.operations.create?.operationPolicy).toEqual({ risk: "medium_write", retryPolicy: "do_not_retry" });
+    expect(releaseResource.operations.update?.operationPolicy).toEqual({ risk: "medium_write", retryPolicy: "do_not_retry" });
+    for (const action of ["start", "action", "trigger_subprocess"] as const) {
+      expect(releaseResource.executeActions?.[action]?.operationPolicy).toEqual({
+        risk: "high_write",
+        retryPolicy: "do_not_retry",
+      });
+    }
+    for (const action of ["list_activities", "environment_dashboard"] as const) {
+      expect(releaseResource.executeActions?.[action]?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    }
+    expect(releaseEnvironmentResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
   });
 });
 

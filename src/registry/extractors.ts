@@ -2528,6 +2528,25 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+/** GET /api/release/{id}/environments → standard list envelope with cursor pagination. */
+export function releaseEnvironmentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const r = rmgAsRecord(raw) as {
+    environments?: unknown[];
+    nextRequest?: { cursor?: string };
+    last?: boolean;
+  };
+  const items = Array.isArray(r.environments) ? r.environments : [];
+  return {
+    items,
+    total: items.length,
+    pagination: {
+      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+      next_cursor: r.nextRequest?.cursor,
+      last: r.last,
+    },
+  };
+}
+
 /** GET /api/release/{id}/execution/activities — Spring page at root. */
 export function releaseActivityExecutionListExtract(raw: unknown): unknown {
   const r = raw as {
