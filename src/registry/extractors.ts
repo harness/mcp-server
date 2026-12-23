@@ -211,7 +211,7 @@ export function vibeFrameworkDetectExtract(raw: unknown, input?: Record<string, 
   const summary = pickVibeFields(raw, ["status", "framework", "error"]);
   const result: Record<string, unknown> = { ...vibeInputContext(input), status: summary.status };
   if (summary.status === "PENDING") {
-    result.next = "Framework detection is pending; call detect_framework again.";
+    result.next = "Framework detection is pending; poll framework_status.";
     return result;
   }
   if (summary.status === "FAILED") {
