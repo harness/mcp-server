@@ -14,7 +14,7 @@ import { createHarnessServer } from "../../src/index.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import { Registry } from "../../src/registry/index.js";
 import { aiEvalsToolset } from "../../src/registry/toolsets/ai-evals.js";
-import { aiEvalsDataArrayExtract, aiEvalsListExtract, aiEvalsArrayExtract } from "../../src/registry/extractors.js";
+import { aiEvalsDataArrayExtract, aiEvalsListExtract, aiEvalsArrayExtract, aiEvalsRedactedExtract, aiEvalsTraceExtract } from "../../src/registry/extractors.js";
 import type { ResourceDefinition } from "../../src/registry/types.js";
 import { compactItems } from "../../src/utils/compact.js";
 
@@ -385,6 +385,12 @@ describe("AI Evals online_eval resource", () => {
     expect(metadataText).toContain("metric_set_id");
     expect(metadataText).toContain("eval_metric_set");
     expect(metadataText).not.toContain("metric_ids");
+  });
+
+  it("preserves key/value pairs in redacted and trace responses", () => {
+    const input = { key: "customer_id", value: "user-123", nested: [{ key: "plan", value: "pro" }] };
+    expect(aiEvalsRedactedExtract(input)).toEqual(input);
+    expect(aiEvalsTraceExtract(input)).toEqual(input);
   });
 
   it("redacts credentials and bounds large trace values", () => {

@@ -320,6 +320,7 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_impression: "flag_impression",
   fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
+  fme_sdk_api_key: "sdk_api_key",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
   iacm_variable_set: "variable_set",

@@ -4,8 +4,8 @@ import type { RequestOptions } from "./types.js";
 import { HarnessApiError } from "../utils/errors.js";
 import { RateLimiter } from "../utils/rate-limiter.js";
 import { createLogger } from "../utils/logger.js";
-import { redactJsonString, redactSensitiveFields } from "../utils/redact.js";
-import { runErrorParsers } from "./error-parsers.js";
+import { redactJsonStringForLog, redactSensitiveFields } from "../utils/redact.js";
+import { isFmeSdkApiKeyPath, runErrorParsers } from "./error-parsers.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { assertJsonEventStreamLimits, readJsonEventStream } from "./sse.js";
 import { getVersion } from "../utils/cli.js";
@@ -549,6 +549,7 @@ export class HarnessClient {
     const method = options.method ?? "GET";
     const url = this.buildUrl(options);
     const headers = this.buildHeaders(options);
+    const redactBareKey = isFmeSdkApiKeyPath(options.path);
 
     if (hasExplicitBody(options.body)) {
       if (isFormDataBody(options.body)) {
@@ -593,7 +594,7 @@ export class HarnessClient {
           log.debug("Request body", { body: "[multipart/form-data FormData]" });
         } else if (bodyString !== undefined) {
           log.debug("Request body", {
-            body: this.logUnsafeBodies ? bodyString.slice(0, 1000) : redactJsonString(bodyString),
+            body: this.logUnsafeBodies ? bodyString.slice(0, 1000) : redactJsonStringForLog(bodyString, { redactBareKey }),
           });
         }
 
@@ -616,7 +617,7 @@ export class HarnessClient {
               : parsed.message!;
           const message = enrichErrorMessage(rawMessage, parsed, options.path, response.status, options.errorPath);
           log.debug(`HTTP ${response.status} error`, {
-            body: this.logUnsafeBodies ? body.slice(0, 1000) : redactJsonString(body),
+            body: this.logUnsafeBodies ? body.slice(0, 1000) : redactJsonStringForLog(body, { redactBareKey }),
           });
           const error = new HarnessApiError(
             message,
@@ -691,7 +692,7 @@ export class HarnessClient {
           );
         }
         log.debug("Response body", {
-          body: this.logUnsafeBodies ? text.slice(0, 1000) : redactJsonString(text),
+          body: this.logUnsafeBodies ? text.slice(0, 1000) : redactJsonStringForLog(text, { redactBareKey }),
         });
         return data as T;
       } catch (err) {
