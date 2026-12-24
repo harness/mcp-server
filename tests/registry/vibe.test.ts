@@ -13,6 +13,7 @@ import {
   vibeStageLogsExtract,
   vibeLogsDownloadExtract,
   vibeFrameworkDetectExtract,
+  vibeAppConfigExtract,
 } from "../../src/registry/extractors.js";
 
 function config(overrides: Partial<Config> = {}): Config {
@@ -36,6 +37,7 @@ const sourceId = "i".repeat(22);
 const sourceVersionId = "j".repeat(22);
 const otherVersionId = "k".repeat(22);
 const workloadVersionId = "v".repeat(22);
+const workloadId = "u".repeat(22);
 
 const emptyPage = { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 };
 const runStatus = { status: "PENDING", previewReady: false, stages: [] };
@@ -50,6 +52,7 @@ function v2WirePath(path: string): string {
     .replaceAll("{workflow_id}", "{workflowId}")
     .replaceAll("{source_id}", "{sourceId}")
     .replaceAll("{source_version_id}", "{versionId}")
+    .replaceAll("{workload_id}", "{workloadId}")
     .replaceAll("{stage_key}", "{stageKey}");
 }
 
@@ -77,7 +80,7 @@ function v2SchemaValue(schema: any, path: string): any {
 
 function v2Specs() {
   return vibeToolset.resources
-    .filter(r => ["vibe_space", "vibe_app", "vibe_onboarding", "vibe_deployment"].includes(r.resourceType))
+    .filter(r => ["vibe_space", "vibe_app", "vibe_app_config", "vibe_onboarding", "vibe_deployment"].includes(r.resourceType))
     .flatMap(r => [...Object.values(r.operations), ...Object.values(r.executeActions ?? {})]);
 }
 
@@ -116,12 +119,12 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
     const expected = Object.entries(v2OpenApi.paths).flatMap(([path, methods]) =>
       Object.keys(methods as object).map(method => `${method.toUpperCase()} ${path}`));
     const specs = v2Specs();
-    const actual = specs.flatMap(spec => spec.pathBuilder
+    const actual = specs.flatMap(spec => spec.pathBuilder && spec.path.endsWith("/approvals")
       ? ["approvals", "security-approvals"].map(route => `${spec.method} ${v2WirePath(spec.path).replace(/\/approvals$/, `/${route}`)}`)
       : [`${spec.method} ${v2WirePath(spec.path)}`]);
     actual.push(`GET /vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}`);
     expect([...new Set(actual)].sort()).toEqual(expected.sort());
-    expect(specs).toHaveLength(38);
+    expect(specs).toHaveLength(41);
     for (const spec of specs) {
       if (spec.method === "GET") expect(spec.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
       else expect(spec.operationPolicy).toEqual({ risk: expect.stringMatching(/^(low|medium|high)_write$|^destructive$/), retryPolicy: "do_not_retry" });
@@ -131,7 +134,7 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
 
   it("keeps the toolset opt-in and removes the legacy resources from registration and search", () => {
     const registry = new Registry(config());
-    expect(registry.getAllResourceTypes()).toEqual(["vibe_app", "vibe_deployment", "vibe_onboarding", "vibe_space"]);
+    expect(registry.getAllResourceTypes()).toEqual(["vibe_app", "vibe_app_config", "vibe_deployment", "vibe_onboarding", "vibe_space"]);
     expect(new Registry(config({ HARNESS_TOOLSETS: undefined })).getAllResourceTypes()).not.toContain("vibe_app");
     expect(() => registry.getResource("vibe_project")).toThrow();
     expect(() => registry.getResource("vibe_app_lifecycle")).toThrow();
@@ -142,7 +145,7 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
 
   it("selects only fields present in each operation's pinned response schema", () => {
     const specs = v2Specs();
-    expect(specs).toHaveLength(38);
+    expect(specs).toHaveLength(41);
     for (const spec of specs) {
       const operation = v2Operation(spec);
       const schema = v2SuccessSchema(operation);
@@ -155,9 +158,10 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
       const raw = v2SchemaValue(v2ResolvedSchema(schema), schemaName);
       if (schemaName === "SourceVersionResponse") raw.status = "READY";
       if (schemaName === "SourceSummaryResponse") raw.status = "READY";
+      if (schemaName === "WorkloadConfigResponse") raw.env = "default";
       expect(() => spec.responseExtractor!(raw, {
         space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId, deployment_id: deploymentId,
-        workflow_id: workflowId, source_id: sourceId, source_version_id: sourceVersionId, gate: "publish",
+        workflow_id: workflowId, source_id: sourceId, source_version_id: sourceVersionId, workload_id: workloadId, env: "default", gate: "publish",
       }), `${operation.operationId}: ${schemaName}`).not.toThrow();
     }
   });
@@ -613,5 +617,237 @@ describe("Vibe Mode v2 response projections", () => {
   it("returns the signed log link and state to the caller without altering it", () => {
     const link = "https://storage.example/logs.zip?X-Goog-Signature=placeholder&X-Goog-Expires=300";
     expect(vibeLogsDownloadExtract({ status: "ready", expires: "later", link }, { space_id: spaceId })).toEqual({ space_id: spaceId, status: "ready", expires: "later", link });
+  });
+});
+
+describe("Vibe Mode v2 environment config", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const storedConfig = (env = "default", revision = 4, overrides: Record<string, unknown> = {}) => ({
+    env,
+    revision,
+    appConfigs: { hpa: { enabled: true, minReplicas: 1, maxReplicas: 3 } },
+    runtimeConfigs: { KEEP: "stored", CHANGE: "old" },
+    runtimeSecrets: { VIBE_SAT_SECRET: "vibe_sat", KEEP_SECRET: "account.keep" },
+    ...overrides,
+  });
+  const workloadPage = { content: [{ id: workloadId }], page: 0, size: 20, totalElements: 1, totalPages: 1 };
+
+  function dispatchConfig(client: HarnessClient, registry: Registry, operation: "get" | "update" | "execute", input: Record<string, unknown>, action?: string) {
+    return operation === "execute"
+      ? registry.dispatchExecute(client, "vibe_app_config", action!, input)
+      : registry.dispatch(client, "vibe_app_config", operation, input);
+  }
+
+  function mockUpdateApi(fetchSpy: ReturnType<typeof vi.spyOn>, stored: Record<string, unknown>) {
+    const puts: Record<string, unknown>[] = [];
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return response(workloadPage);
+      if (init?.method === "GET") return response(stored);
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        puts.push(body);
+        return response({ ...body, env: stored.env, revision: Number(stored.revision) + 1 });
+      }
+      throw new Error(`Unexpected request ${init?.method} ${url}`);
+    });
+    return puts;
+  }
+
+  it("gets one environment or all three in contract order after resolving the primary workload", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (rawUrl) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return response(workloadPage);
+      const env = ["default", "preview", "production"].find(name => url.endsWith(`/config/${name}`));
+      if (env) return response(storedConfig(env, env.length));
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const cfg = config({ HARNESS_MAX_RETRIES: 0 });
+    const registry = new Registry(cfg);
+    const client = new HarnessClient(cfg);
+    const one = await dispatchConfig(client, registry, "get", { space_id: spaceId, app_id: v2AppId, env: "default" }) as Record<string, unknown>;
+    expect(one).toMatchObject({ space_id: spaceId, app_id: v2AppId, workload_id: workloadId, env: "default", revision: 7 });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    fetchSpy.mockClear();
+    const all = await dispatchConfig(client, registry, "get", { space_id: spaceId, app_id: v2AppId }) as Record<string, unknown>[];
+    expect(all.map(item => item.env)).toEqual(["default", "preview", "production"]);
+    expect(all.map(item => item.revision)).toEqual([7, 7, 10]);
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it("deep-merges appConfigs, replaces arrays and scalars, deletes nested nulls, and preserves untouched variables and secrets", async () => {
+    const stored = storedConfig("default", 4, {
+      appConfigs: {
+        hpa: { enabled: true, minReplicas: 1, maxReplicas: 3, removeMe: "stored" },
+        resources: {
+          limits: { cpu: "1", memory: "1Gi" }, requests: ["old"], mapToScalar: { nested: "stored" }, scalarToMap: "stored",
+        },
+      },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const puts = mockUpdateApi(fetchSpy, stored);
+    const cfg = config({ HARNESS_MAX_RETRIES: 2 });
+    const result = await dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "update", {
+      space_id: spaceId, app_id: v2AppId, env: "default",
+      body: {
+        appConfigs: {
+          hpa: { maxReplicas: 5, removeMe: null },
+          resources: { limits: { cpu: "2" }, requests: ["new"], mapToScalar: "file", scalarToMap: { nested: "file", dropped: null } },
+          workloads: { dropFromNewObject: null, added: true },
+        },
+        runtimeConfigs: { CHANGE: "new", ADDED: "yes" },
+      },
+    }) as Record<string, unknown>;
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).toEqual({
+      revision: 4,
+      appConfigs: {
+        hpa: { enabled: true, minReplicas: 1, maxReplicas: 5 },
+        resources: { limits: { cpu: "2", memory: "1Gi" }, requests: ["new"], mapToScalar: "file", scalarToMap: { nested: "file" } },
+        workloads: { added: true },
+      },
+      runtimeConfigs: { KEEP: "stored", CHANGE: "new", ADDED: "yes" },
+      runtimeSecrets: { VIBE_SAT_SECRET: "vibe_sat", KEEP_SECRET: "account.keep" },
+    });
+    expect(result).toMatchObject({ env: "default", revision: 5, next: expect.stringContaining("not applied") });
+  });
+
+  it.each([
+    { env: "default", stored: { REMOVE: "yes", KEEP: "yes" }, want: { KEEP: "yes" } },
+    { env: "preview", stored: {}, want: { REMOVE: null } },
+    { env: "production", stored: { REMOVE: "override" }, want: { REMOVE: null } },
+  ])("applies unset in $env without changing runtimeSecrets", async ({ env, stored, want }) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const puts = mockUpdateApi(fetchSpy, storedConfig(env, 2, { runtimeConfigs: stored }));
+    const cfg = config();
+    await dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "update", {
+      space_id: spaceId, app_id: v2AppId, env, body: { unset: ["REMOVE"] },
+    });
+    expect(puts[0]?.runtimeConfigs).toEqual(want);
+    expect(puts[0]?.runtimeSecrets).toEqual({ VIBE_SAT_SECRET: "vibe_sat", KEEP_SECRET: "account.keep" });
+  });
+
+  it("refuses to update a stored config containing an unsafe integer instead of rounding it", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockUpdateApi(fetchSpy, storedConfig("default", 4, { appConfigs: { replicas: 9007199254740992 } }));
+    const cfg = config();
+    await expect(dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "update", {
+      space_id: spaceId, app_id: v2AppId, env: "default", body: { runtimeConfigs: { CHANGE: "new" } },
+    })).rejects.toThrow("Stored default config contains an integer too large");
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(0);
+  });
+
+  it("re-reads and re-merges exactly once on stale_version", async () => {
+    let gets = 0;
+    let puts = 0;
+    const bodies: Record<string, unknown>[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return response(workloadPage);
+      if (init?.method === "GET") {
+        gets += 1;
+        return response(storedConfig("default", gets, {
+          runtimeConfigs: gets === 1 ? { KEEP: "first" } : { KEEP: "second", CONCURRENT: "kept" },
+        }));
+      }
+      if (init?.method === "PUT") {
+        puts += 1;
+        const body = JSON.parse(String(init.body));
+        if (puts === 1) return new Response(JSON.stringify({ status: 409, code: "stale_version", message: "revision changed" }), { status: 409 });
+        bodies.push(body);
+        return response({ ...body, env: "default", revision: 3 });
+      }
+      throw new Error(`Unexpected request ${init?.method} ${url}`);
+    });
+    const cfg = config({ HARNESS_MAX_RETRIES: 2 });
+    await dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "update", {
+      space_id: spaceId, app_id: v2AppId, env: "default", body: { runtimeConfigs: { FLAG: "value" } },
+    });
+    expect(gets).toBe(2);
+    expect(puts).toBe(2);
+    expect(bodies[0]).toMatchObject({
+      revision: 2,
+      runtimeConfigs: { KEEP: "second", CONCURRENT: "kept", FLAG: "value" },
+      runtimeSecrets: { VIBE_SAT_SECRET: "vibe_sat", KEEP_SECRET: "account.keep" },
+    });
+  });
+
+  it("returns the second stale_version error after two GETs and two PUTs", async () => {
+    let gets = 0;
+    let puts = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return response(workloadPage);
+      if (init?.method === "GET") {
+        gets += 1;
+        return response(storedConfig("preview", gets));
+      }
+      if (init?.method === "PUT") {
+        puts += 1;
+        return new Response(JSON.stringify({ status: 409, code: "stale_version", message: "revision changed" }), { status: 409 });
+      }
+      throw new Error(`Unexpected request ${init?.method} ${url}`);
+    });
+    const cfg = config({ HARNESS_MAX_RETRIES: 2 });
+    await expect(dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "update", {
+      space_id: spaceId, app_id: v2AppId, env: "preview", body: {},
+    })).rejects.toThrow("stale_version");
+    expect(gets).toBe(2);
+    expect(puts).toBe(2);
+  });
+
+  it("sends exactly one PUT when the config write returns 503", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return response(workloadPage);
+      if (init?.method === "GET") return response(storedConfig());
+      if (init?.method === "PUT") return new Response(JSON.stringify({ status: 503, code: "internal_error", message: "unavailable" }), { status: 503 });
+      throw new Error(`Unexpected request ${init?.method} ${url}`);
+    });
+    const cfg = config({ HARNESS_MAX_RETRIES: 2 });
+    await expect(dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "update", {
+      space_id: spaceId, app_id: v2AppId, env: "default", body: {},
+    })).rejects.toThrow("unavailable");
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+  });
+
+  it("finds the live version across pages and sends one deployment POST", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (rawUrl, init) => {
+      const url = new URL(String(rawUrl));
+      if (init?.method === "POST") return response(v2Deployment);
+      const page = Number(url.searchParams.get("page"));
+      return response({
+        content: page === 0
+          ? Array.from({ length: 100 }, () => ({ id: workloadVersionId, live: false }))
+          : [{ id: otherVersionId, live: true }],
+      });
+    });
+    const cfg = config({ HARNESS_MAX_RETRIES: 2 });
+    await dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "execute", { space_id: spaceId, app_id: v2AppId }, "apply");
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    const writes = fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(String(writes[0]![1]?.body))).toEqual({ workloadVersionId: otherVersionId });
+    expect(new URL(String(fetchSpy.mock.calls[1]![0])).searchParams.get("page")).toBe("1");
+  });
+
+  it("sends no deployment POST when no version is live", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(response({ content: [] }));
+    const cfg = config();
+    await expect(dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "execute", { space_id: spaceId, app_id: v2AppId }, "apply"))
+      .rejects.toThrow("No live version");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it("projects revision and all config blocks without forwarding secret values", () => {
+    expect(vibeAppConfigExtract({
+      env: "preview", revision: 0, appConfigs: null, runtimeConfigs: { INHERIT: null }, runtimeSecrets: {},
+      updatedAt: null, updatedBy: null, secretValue: "never-forward",
+    }, { space_id: spaceId, app_id: v2AppId, workload_id: workloadId })).toEqual({
+      space_id: spaceId, app_id: v2AppId, workload_id: workloadId,
+      env: "preview", revision: 0, appConfigs: {}, runtimeConfigs: { INHERIT: null }, runtimeSecrets: {}, updatedAt: null, updatedBy: null,
+    });
   });
 });
