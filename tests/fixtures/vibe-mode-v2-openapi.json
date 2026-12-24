@@ -8162,6 +8162,480 @@
           }
         }
       }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/workloads/{workloadId}/config/{env}": {
+      "get": {
+        "tags": [
+          "Vibe Workload Config"
+        ],
+        "summary": "Read the config of a workload in one environment",
+        "description": "Returns what is stored, or an empty config at revision 0 when nothing is. Secret values are never returned, only their references. Config applies to the app's primary workload.",
+        "operationId": "getVibeWorkloadConfig",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "workloadId",
+            "in": "path",
+            "description": "Public id of the workload.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Qw8Zt3Lr5HuYb1NcXp0VmA"
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "default, preview or production.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "preview"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The config.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkloadConfigResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_environment: env is not default, preview or production.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no space, app or primary workload with this id, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Vibe Workload Config"
+        ],
+        "summary": "Replace the config of a workload in one environment",
+        "description": "Replaces the environment's config. Every secret in runtimeSecrets must exist in Harness, checked as the caller, and is recorded among the space's Harness objects. Secret values are never sent or stored. size is stored as its logical name and turned into CPU and memory when a deploy runs. Nothing is deployed by this call.",
+        "operationId": "putVibeWorkloadConfig",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "workloadId",
+            "in": "path",
+            "description": "Public id of the workload.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Qw8Zt3Lr5HuYb1NcXp0VmA"
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "default, preview or production.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "preview"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkloadConfigRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The config as stored, with its new revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkloadConfigResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: the body is malformed. invalid_environment: env is not default, preview or production. invalid_app_config: a key is not supported or a value is wrong. invalid_runtime_config: a name or value is invalid. invalid_runtime_secret: a name or a secret reference is invalid. secret_not_found: a secret does not exist or is not visible to the caller. Nothing is stored in any case.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no space, app or primary workload with this id, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale_version: the stored revision is not the one sent, or the config changed while it was being saved.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: the Content-Type is not application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10487,6 +10961,98 @@
         "required": [
           "subdomain"
         ]
+      },
+      "WorkloadConfigRequest": {
+        "type": "object",
+        "description": "The config of one workload in one environment. It replaces what is stored; a block that is not sent is cleared.",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The revision the client last read. Use 0 when nothing is stored yet. A different stored revision is refused (stale_version).",
+            "example": 0,
+            "minimum": 0
+          },
+          "appConfigs": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Chart values: size (SMALL, MEDIUM, LARGE or XLARGE, resolved to CPU and memory when the pipeline is triggered), hpa, resources, replicas and workloads. Anything else, network included, is refused.",
+            "example": {
+              "size": "MEDIUM",
+              "hpa": {
+                "maxReplicas": 4
+              }
+            }
+          },
+          "runtimeConfigs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Plain environment variables by name. In preview and production a null value removes the variable that default sets.",
+            "example": {
+              "LOG_LEVEL": "info"
+            }
+          },
+          "runtimeSecrets": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Environment variable name to the identifier of a Harness secret, never a value. <id> is a project secret, org.<id> an organization secret and account.<id> an account secret. Each must exist. The registry secret VIBE_SAT_SECRET is added to default when it is not named.",
+            "example": {
+              "DATABASE_URL": "my_database_url",
+              "API_KEY": "account.shared_api_key"
+            }
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "WorkloadConfigResponse": {
+        "type": "object",
+        "description": "The config of one workload in one environment, as stored. An environment with nothing stored is empty at revision 0.",
+        "properties": {
+          "env": {
+            "type": "string",
+            "description": "default, preview or production.",
+            "example": "preview"
+          },
+          "appConfigs": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Chart values. size is the logical name, not numbers."
+          },
+          "runtimeConfigs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Plain environment variables."
+          },
+          "runtimeSecrets": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Environment variable name to the secret reference. Never a secret value."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Send this back in the next PUT."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the config was last changed, in ISO 8601 UTC. Null when nothing is stored."
+          },
+          "updatedBy": {
+            "type": "string",
+            "description": "Who last changed it. Null when nothing is stored."
+          }
+        }
       }
     }
   }

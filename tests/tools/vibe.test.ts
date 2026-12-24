@@ -829,3 +829,103 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
   });
 });
+
+describe("Vibe Mode v2 phase-four public config tools", () => {
+  const configWorkloadId = "u".repeat(22);
+  const configWorkloadVersionId = "v".repeat(22);
+  const configStored = {
+    env: "default", revision: 4,
+    appConfigs: { hpa: { enabled: true, minReplicas: 1, maxReplicas: 3 } },
+    runtimeConfigs: { KEEP: "stored", CHANGE: "old" },
+    runtimeSecrets: { VIBE_SAT_SECRET: "vibe_sat" },
+  };
+  const configUpdateArgs = {
+    resource_type: "vibe_app_config", resource_id: v2AppId,
+    params: { space_id: spaceId, env: "default" },
+    body: { runtimeConfigs: { CHANGE: "new" } },
+  };
+  const configApplyArgs = {
+    resource_type: "vibe_app_config", action: "apply", resource_id: v2AppId,
+    params: { space_id: spaceId },
+  };
+
+  function mockConfigApi(fetchSpy: ReturnType<typeof vi.spyOn>) {
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return json({ content: [{ id: configWorkloadId }] });
+      if (url.includes(`/config/`)) {
+        if (init?.method === "PUT") return json({ ...JSON.parse(String(init.body)), env: "default", revision: 5 });
+        const env = url.endsWith("/config/default") ? "default" : url.endsWith("/config/preview") ? "preview" : "production";
+        return json({ ...configStored, env });
+      }
+      if (url.includes(`/versions`)) return json({ content: [{ id: configWorkloadVersionId, live: true }] });
+      if (init?.method === "POST") return json(phase3Deployment);
+      return json({ id: v2AppId, identifier: "demo-app", name: "Demo app", status: "ACTIVE" });
+    });
+  }
+
+  it("gets one or all environments through harness_get in read-only mode", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockConfigApi(fetchSpy);
+    const tools = setup({ HARNESS_READ_ONLY: true, HARNESS_AUTO_APPROVE_RISK: "none" });
+    const one = await tools.call("harness_get", {
+      resource_type: "vibe_app_config", resource_id: v2AppId, params: { space_id: spaceId, env: "default" },
+    });
+    expect(one.isError).toBeUndefined();
+    expect(data(one)).toMatchObject({ env: "default", revision: 4, workload_id: configWorkloadId });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    fetchSpy.mockClear();
+    const all = await tools.call("harness_get", {
+      resource_type: "vibe_app_config", resource_id: v2AppId, params: { space_id: spaceId },
+    });
+    expect(all.isError).toBeUndefined();
+    expect((data(all) as unknown as Record<string, unknown>[]).map(item => item.env)).toEqual(["default", "preview", "production"]);
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it("confirms update and apply separately with their actual consequences", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
+    mockConfigApi(fetchSpy);
+    const updatePrompt = await tools.call("harness_update", configUpdateArgs);
+    expect(confirmationMessage(updatePrompt)).toContain("Saves the default config");
+    expect(confirmationMessage(updatePrompt)).toContain("no deployment is started");
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+    fetchSpy.mockClear();
+    const updated = await tools.call("harness_update", configUpdateArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
+    expect(updated.isError).toBeUndefined();
+    expect(data(updated)).toMatchObject({ revision: 5, next: expect.stringContaining("not applied") });
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+    expect(phase2Writes(fetchSpy)[0]![1]?.method).toBe("PUT");
+    fetchSpy.mockClear();
+    const applyPrompt = await tools.call("harness_execute", configApplyArgs);
+    expect(confirmationMessage(applyPrompt)).toContain("Applies the saved config");
+    expect(confirmationMessage(applyPrompt)).toContain("production approval gate");
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+    fetchSpy.mockClear();
+    const applied = await tools.call("harness_execute", configApplyArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
+    expect(applied.isError).toBeUndefined();
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+    expect(phase2Writes(fetchSpy)[0]![1]?.method).toBe("POST");
+    expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ workloadVersionId: configWorkloadVersionId });
+  });
+
+  it.each([
+    { body: { swaroop: true }, error: "default.swaroop is unknown" },
+    { body: { appConfigs: { foo: {} } }, error: "configs.default.appConfigs.foo is unknown" },
+    { body: { appConfigs: { size: "SMALL" } }, error: "configs.default.appConfigs.size is not supported" },
+    { body: { runtimeConfigs: { FEATURE: null } }, error: "configs.default.runtimeConfigs.FEATURE must not be null in default" },
+    { body: { runtimeConfigs: { FEATURE: " " } }, error: "configs.default.runtimeConfigs.FEATURE must be 1 to 4096 characters" },
+    { body: { runtimeConfigs: { "BAD-NAME": "value" } }, error: "not a valid environment variable name" },
+    { body: { runtimeSecrets: { DATABASE_URL: "literal-secret-value" } }, error: "must be a Harness secret reference" },
+    { body: { appConfigs: { hpa: { maxReplicas: 9007199254740992 } } }, error: "contains an integer too large" },
+    { body: { unset: ["BAD-NAME"] }, error: "body.unset must contain" },
+  ])("rejects invalid config updates before any request: $error", async ({ body, error }) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const result = await setup().call("harness_update", { ...configUpdateArgs, body });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain(error);
+    expect(data(result).error).not.toContain("literal-secret-value");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
