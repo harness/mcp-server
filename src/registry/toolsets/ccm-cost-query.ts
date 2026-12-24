@@ -1,3 +1,7 @@
+/**
+ * Documented helper file: exports the `cost_query` resource that `ccm.ts` adds to the `ccm`
+ * toolset. The resource is one composed GraphQL document, so it has no ToolsetDefinition of its own.
+ */
 import type { ResourceDefinition } from "../types.js";
 import { costQueryExtract } from "../extractors.js";
 

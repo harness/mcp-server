@@ -56,6 +56,7 @@ const TOOLSET_HELPER_FILES = new Set([
   "src/registry/toolsets/activity-items.ts",
   "src/registry/toolsets/ccm-autostopping.ts",
   "src/registry/toolsets/ccm-cost-category.ts",
+  "src/registry/toolsets/ccm-cost-query.ts",
   "src/registry/toolsets/ccm-governance.ts",
   "src/registry/toolsets/chaos-descriptions.ts",
   "src/registry/toolsets/har-common.ts",
