@@ -1556,7 +1556,11 @@ const publicResources: ResourceDefinition[] = [
         },
       },
       get: {
-        ...publicEndpoint("GET", input => `/registry/${uuidPathSegment(input, "item_id")}`, "Get a registry item by UUID; pass params.type when known"),
+        ...publicEndpoint("GET", input => {
+          const id = input.item_id;
+          if (typeof id !== "string" || !id.trim()) throw new Error("item_id must be a non-empty path identifier.");
+          return `/registry/${encodePathSegment(id)}`;
+        }, "Get a registry item by its listed ID; pass params.type when known"),
         queryParams: { type: "type" },
       },
     },

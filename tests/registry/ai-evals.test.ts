@@ -1619,6 +1619,49 @@ describe("AI Evals public API audit", () => {
     expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: "GET", path: root + path, params }));
   });
 
+  it("gets a registry item using the untrimmed ID from compact harness_list output", async () => {
+    const item = { id: " skill:team checklist?rev=2 ", identifier: "team-checklist", name: "Team checklist", type: "skill" };
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ data: [{ ...item, config: { steps: ["check"] } }], total_elements: 1 }))
+      .mockResolvedValueOnce(Response.json(item));
+    vi.stubGlobal("fetch", fetchMock);
+    const { server } = createHarnessServer(makeConfig());
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "ai-evals-registry-test", version: "1.0.0" });
+
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const resource_type = "eval_registry_item";
+      const list = await client.callTool({ name: "harness_list", arguments: { resource_type, filters: { type: "skill" } } });
+      expect(list.isError).not.toBe(true);
+      expect(list.structuredContent).toMatchObject({ items: [item], total: 1 });
+      const [listed] = (list.structuredContent as { items: typeof item[] }).items;
+      expect(listed).not.toHaveProperty("config");
+
+      const get = await client.callTool({ name: "harness_get", arguments: {
+        resource_type, resource_id: listed!.id, params: { type: listed!.type },
+      } });
+      expect(get.isError).not.toBe(true);
+      expect(get.structuredContent).toMatchObject(item);
+      for (const resource_id of [" ", ".", ".."]) {
+        const invalid = await client.callTool({ name: "harness_get", arguments: { resource_type, resource_id } });
+        expect(invalid.isError).toBe(true);
+      }
+      expect(fetchMock.mock.calls.map(([url, init]) => {
+        const { pathname, searchParams } = new URL(url);
+        return [init.method, pathname, searchParams.get("type")];
+      })).toEqual([
+        ["GET", `${root}/registry`, "skill"],
+        ["GET", `${root}/registry/%20skill%3Ateam%20checklist%3Frev%3D2%20`, "skill"],
+      ]);
+    } finally {
+      await client.close();
+      await server.close();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("imports multipart and exports bounded JSONL through harness_execute", async () => {
     const jsonl = '{"input":"hello"}\n';
     const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
