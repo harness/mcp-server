@@ -9,6 +9,7 @@
  * 4. Return the filled YAML string ready for the execute API
  */
 import YAML from "yaml";
+import { stringifyRuntimeYaml } from "./runtime-yaml.js";
 import type { HarnessClient } from "../client/harness-client.js";
 import { createLogger } from "./logger.js";
 import { isRecord, asRecord, asString } from "./type-guards.js";
@@ -287,7 +288,7 @@ export function substituteInputs(
   walk(doc.contents, [], undefined, undefined);
 
   return {
-    yaml: doc.toString(),
+    yaml: stringifyRuntimeYaml(doc),
     matched,
     unmatchedRequired,
     unmatchedOptional,
@@ -515,7 +516,7 @@ export function substituteInputsIntoBaseYaml(
   walk(templateRoot, [], undefined);
 
   return {
-    yaml: YAML.stringify(outputRoot),
+    yaml: stringifyRuntimeYaml(outputRoot),
     matched,
     unmatchedRequired,
     unmatchedOptional,

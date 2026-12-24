@@ -3,6 +3,7 @@ import type { ToolsetDefinition, BodySchema, ParamsSchema, PreflightContext } fr
 import { ngExtract, pipelineGetExtract, pageExtract, passthrough, v1ListExtract, runtimeInputExtract, runtimeInputV1Extract, runtimeInputTemplatePreflight, pipelineResolvedYamlExtract, executionInputsExtract, dynamicExecutionExtract, triggerListExtract } from "../extractors.js";
 import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
+import { stringifyRuntimeYaml } from "../../utils/runtime-yaml.js";
 import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import { assertProjectScopeOnly, pipelineV1BasePathFromScope, pipelineV1ItemPath, SCOPE_BEHAVIOR_DOC } from "../scope-utils.js";
@@ -749,7 +750,7 @@ export const pipelinesToolset: ToolsetDefinition = {
               }
               input.module_type ??= input.module;
               delete input.module;
-              const yaml = typeof inputs === "string" ? inputs : inputs ? YAML.stringify(inputs) : "";
+              const yaml = typeof inputs === "string" ? inputs : inputs ? stringifyRuntimeYaml(inputs) : "";
               return { stageIdentifiers: stages, runtimeInputYaml: yaml ? selectRuntimeStageInputs(yaml, stages) : "" };
             }
             // No inline runtime inputs: send empty YAML so Harness applies

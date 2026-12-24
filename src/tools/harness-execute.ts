@@ -1,5 +1,5 @@
 import * as z from "zod/v4";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml } from "yaml";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { LEGACY_EXECUTE_REDIRECTS, type Registry } from "../registry/index.js";
 import type { HarnessClient } from "../client/harness-client.js";
@@ -15,6 +15,7 @@ import { asRecord, asString, coerceRecord } from "../utils/type-guards.js";
 import { isFlatKeyValueInputs, isResolvableInputs, flattenInputs, resolveRuntimeInputs, resolveRuntimeInputsWithBaseYaml, type ResolutionResult } from "../utils/runtime-input-resolver.js";
 import { applyInputExpansions } from "../utils/input-expander.js";
 import { materializeInputSetsToRuntimeYaml, mergeRuntimePipelineFragments } from "../utils/materialize-input-sets.js";
+import { stringifyRuntimeYaml } from "../utils/runtime-yaml.js";
 import { readStageSelection } from "../utils/pipeline-stage-selection.js";
 import { normalizeV1PipelineRunInputs } from "../utils/pipeline-v1-runtime-inputs.js";
 import { orgIdField, projectIdField, resourceScopeField, resourceTypeSchema } from "./input-schemas.js";
@@ -453,7 +454,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
               const base = extractPipelineFragment(materializedInputSetYaml);
               const override = extractPipelineFragment(args.inputs);
               const merged = mergeRuntimePipelineFragments(base, override);
-              input.inputs = stringifyYaml({ pipeline: merged });
+              input.inputs = stringifyRuntimeYaml({ pipeline: merged });
               delete input.input_set_ids;
               materializedInputSets = true;
             }
