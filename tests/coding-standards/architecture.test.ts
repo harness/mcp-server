@@ -56,6 +56,7 @@ const TOOLSET_HELPER_FILES = new Set([
   "src/registry/toolsets/activity-items.ts",
   "src/registry/toolsets/ccm-autostopping.ts",
   "src/registry/toolsets/ccm-cost-category.ts",
+  "src/registry/toolsets/ccm-cost-query.ts",
   "src/registry/toolsets/ccm-governance.ts",
   "src/registry/toolsets/chaos-descriptions.ts",
   "src/registry/toolsets/har-common.ts",
@@ -96,6 +97,7 @@ const FORBIDDEN_TOOLSET_IMPORTS: Array<{ pattern: RegExp; reason: string }> = [
 const ALLOWED_CLIENT_REQUEST_FILES = new Set([
   "src/tools/harness-execute.ts",
   "src/tools/entity-schema/live.ts",
+  "src/tools/entity-schema/graphql.ts",
   "src/tools/diagnose/pipeline.ts",
 ]);
 
@@ -366,7 +368,8 @@ describe("Coding standards — logging and HTTP", () => {
 
     for (const file of walkTsFiles(toolsDir)) {
       const content = readFileSync(file, "utf8");
-      if (!/client\.request\s*[<(]/.test(content)) continue;
+      // `\s*` around the dot also catches the formatter's `client\n  .request<T>(` chain.
+      if (!/client\s*\.\s*request\s*[<(]/.test(content)) continue;
 
       const fileRel = rel(file);
       if (!ALLOWED_CLIENT_REQUEST_FILES.has(fileRel)) {
