@@ -3,7 +3,11 @@ import { releaseManagementToolset } from "../../../src/registry/toolsets/release
 import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
 import type { HarnessClient } from "../../../src/client/harness-client.js";
+import type { ToolResult } from "../../../src/utils/response-formatter.js";
+import { registerAllTools } from "../../../src/tools/index.js";
+import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../../helpers/request-context.js";
 import {
+  releaseEnvironmentListExtract,
   releaseGetExtract,
   rmgYamlEntityExtract,
   rmgYamlEntityDeleteExtract,
@@ -32,6 +36,7 @@ function resource(type: string) {
 }
 
 const releaseResource = resource("release");
+const releaseEnvironmentResource = resource("release_environment");
 const releaseProcessResource = resource("release_process");
 const releaseDefinitionActivityResource = resource("release_activity");
 const releasePhaseResource = resource("release_execution_phase");
@@ -59,6 +64,56 @@ const extractReleaseInput = releaseInputResource.operations.get!.responseExtract
 const extractActivityInput = activityInputResource.operations.get!.responseExtractor!;
 const normalizeActivityPreflight = releaseActivityResource.operations.list!.preflight!;
 const normalizeTaskPreflight = releaseTaskResource.operations.list!.preflight!;
+
+function makeClient(response: unknown = {}) {
+  const request = vi.fn().mockResolvedValue(response);
+  const client = { account: "test-account", request } as unknown as HarnessClient;
+  return { client, request };
+}
+
+function makeRegistry(overrides: Partial<Config> = {}) {
+  return new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management", ...overrides }));
+}
+
+function makePublicServer(overrides: Partial<Config> = {}) {
+  const tools = new Map<string, { handler: (args: unknown, extra: unknown) => Promise<ToolResult> }>();
+  const server = {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn().mockResolvedValue({ action: "accept", content: { confirm: true } }),
+    },
+    registerTool: vi.fn((name: string, _schema: unknown, handler: (args: unknown, extra: unknown) => Promise<ToolResult>) => {
+      tools.set(name, { handler });
+    }),
+  };
+  const config = makeConfig({
+    HARNESS_TOOLSETS: "release-management",
+    HARNESS_SEARCH_PROVIDER: "none",
+    ...overrides,
+  });
+  const registry = new Registry(config);
+  const { client, request } = makeClient();
+  registerAllTools(server as never, registry, client, config);
+  return {
+    request,
+    call: async (name: string, args: Record<string, unknown>, confirmed = true) => {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      return tool.handler(
+        args,
+        toolHandlerContext(new AbortController().signal, confirmed ? ACCEPTED_CONFIRMATION : undefined),
+      );
+    },
+  };
+}
+
+function parseToolResult(result: ToolResult): any {
+  return JSON.parse(result.content[0]!.text);
+}
+
+function confirmationMessage(result: ToolResult): string {
+  return (result as any).inputRequests?.confirm?.params?.message ?? "";
+}
 
 describe("release-management toolset", () => {
   it("is loaded by default (not opt-in)", () => {
@@ -112,6 +167,7 @@ describe("release-management execution resources", () => {
         "release_execution_activity_output",
         "release_input",
         "release_execution_activity_input",
+        "release_environment",
       ]),
     );
   });
@@ -378,6 +434,544 @@ describe("release-management execution resources", () => {
   });
 });
 
+describe("release lifecycle and environment monitoring", () => {
+  it("creates an ad hoc release with exact Git, falsy, and project-scope serialization", async () => {
+    const response = { id: "release-uuid", identifier: "release-1" };
+    const { client, request } = makeClient(response);
+    const body = {
+      processIdentifier: "process-1",
+      processInputIdentifier: "input-1",
+      processGitBranch: "release-branch",
+      name: "Release 1",
+      version: "1.0.0",
+      identifier: "release-1",
+      description: "",
+      expectedStartTs: 0,
+      expectedEndTs: 1000,
+      autoExecuteOnSchedule: false,
+      color: "",
+      tags: {},
+      ignored: "not-in-openapi",
+    };
+
+    const result = await makeRegistry().dispatch(client, "release", "create", {
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      body,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/adhoc",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: {
+        processIdentifier: "process-1",
+        processInputIdentifier: "input-1",
+        processGitBranch: "release-branch",
+        name: "Release 1",
+        version: "1.0.0",
+        identifier: "release-1",
+        description: "",
+        expectedStartTs: 0,
+        expectedEndTs: 1000,
+        autoExecuteOnSchedule: false,
+        color: "",
+        tags: {},
+      },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("omits processGitBranch for inline creation and applies configured scope defaults", async () => {
+    const { client, request } = makeClient();
+    const body = {
+      processIdentifier: "inline-process",
+      name: "Inline release",
+      version: "2.0.0",
+      identifier: "inline-release",
+      expectedStartTs: 100,
+      expectedEndTs: 200,
+    };
+
+    await makeRegistry().dispatch(client, "release", "create", { body });
+
+    expect(request.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      params: { orgIdentifier: "default", projectIdentifier: "test-project" },
+      body,
+      headerBasedScoping: true,
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("processGitBranch");
+  });
+
+  it("updates at account scope and never emits immutable processGitBranch", async () => {
+    const response = { id: "release-uuid", yaml: "release: {}" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatch(client, "release", "update", {
+      release_id: "release-1-2.0.0-slug",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      body: {
+        yaml: "release: {}",
+        startTs: 0,
+        duration: "",
+        processIdentifier: "",
+        processInputIdentifier: "input-2",
+        processGitBranch: "must-not-be-sent",
+        ignored: true,
+      },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/release/release-1-2.0.0-slug",
+      params: {},
+      body: {
+        yaml: "release: {}",
+        startTs: 0,
+        duration: "",
+        processIdentifier: "",
+        processInputIdentifier: "input-2",
+      },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("processGitBranch");
+    expect(result).toEqual(response);
+  });
+
+  it("keeps release GET account-only even when org/project are supplied", async () => {
+    const { client, request } = makeClient({ releaseInfo: { id: "release-uuid" }, yaml: "release: {}" });
+
+    await makeRegistry().dispatch(client, "release", "get", {
+      release_id: "release-uuid",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-uuid",
+      params: {},
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("deletes only with destructive/no-retry policy and documents state restrictions", async () => {
+    const { client, request } = makeClient(null);
+    const spec = releaseResource.operations.delete!;
+
+    const result = await makeRegistry().dispatch(client, "release", "delete", {
+      release_id: "release-uuid",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/release/release-uuid",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(spec.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+    expect(spec.description).toContain("Scheduled or InputWaiting");
+    expect(spec.description).toContain("Running or Paused");
+    expect(spec.description).toContain("stub release group");
+    expect(result).toEqual({ deleted: true });
+  });
+
+  it("starts a release with exact releaseInputYaml and a raw response", async () => {
+    const response = { identifier: "release-1", yaml: "global: {}", executionId: "execution-1" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "start", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      body: { releaseInputYaml: "global:\n  with:\n    env: qa\n", ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/execution/startRelease/release-1",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: { releaseInputYaml: "global:\n  with:\n    env: qa\n" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("aborts through the release action with an empty reason preserved", async () => {
+    const response = { id: "release-1", status: "Aborted", interruptedExecutionId: "execution-1" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "action", {
+      release_id: "release-1",
+      org_id: "org-1",
+      project_id: "project-1",
+      body: { action: "Abort", message: "", ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/release-1/action",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: { action: "Abort", message: "" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("requires task_id before triggering a subprocess", async () => {
+    const { client, request } = makeClient();
+
+    await expect(makeRegistry().dispatchExecute(client, "release", "trigger_subprocess", {
+      release_id: "release-1",
+      body: {
+        subprocessInfo: {
+          processIdentifier: "child-process",
+          processInputIdentifier: "child-input",
+          releaseInput: "",
+          output: {},
+        },
+      },
+    })).rejects.toThrow(/task_id/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("triggers a subprocess with required task_id and exact body", async () => {
+    const response = { activityExecutionId: "activity-execution-1" };
+    const { client, request } = makeClient(response);
+    const subprocessInfo = {
+      processIdentifier: "child-process",
+      processInputIdentifier: "child-input",
+      releaseInput: "",
+      output: {},
+    };
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "trigger_subprocess", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      task_id: "task-reference-1",
+      body: { subprocessInfo, ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/release-1/subprocess/trigger",
+      params: {
+        orgIdentifier: "org-1",
+        projectIdentifier: "project-1",
+        task_id: "task-reference-1",
+      },
+      body: { subprocessInfo },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("requires activity time bounds and preserves zero bounds, zero limit, filters, and cursor", async () => {
+    const response = { activities: [], nextRequest: { cursor: "next" }, last: false };
+    const { client, request } = makeClient(response);
+    const registry = makeRegistry();
+
+    await expect(registry.dispatchExecute(client, "release", "list_activities", {
+      release_id: "release-1",
+    })).rejects.toThrow(/start_ts, end_ts/);
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await registry.dispatchExecute(client, "release", "list_activities", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      start_ts: 0,
+      end_ts: 0,
+      limit: 0,
+      cursor: "cursor-1",
+      status: ["RUNNING", "FAILED"],
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/activities",
+      params: {
+        orgIdentifier: "org-1",
+        projectIdentifier: "project-1",
+        startTs: 0,
+        endTs: 0,
+        limit: 0,
+        cursor: "cursor-1",
+        status: ["RUNNING", "FAILED"],
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("gets the account-only environment dashboard with exact filters", async () => {
+    const response = { environments: [{ identifier: "prod", infrastructures: [], clusters: [] }] };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "environment_dashboard", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      search_term: "prod",
+      environment_identifiers: ["prod", "qa"],
+      infrastructure_identifiers: ["infra-1"],
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/environmentDashboard",
+      params: {
+        searchTerm: "prod",
+        environmentIdentifiers: ["prod", "qa"],
+        infrastructureIdentifiers: ["infra-1"],
+      },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("lists release environments at account scope with cursor/search and compact items", async () => {
+    const { client, request } = makeClient({
+      environments: [{ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1", extra: "drop" }],
+      nextRequest: { cursor: "cursor-2" },
+      last: false,
+    });
+
+    const result = await makeRegistry().dispatch(client, "release_environment", "list", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      cursor: "cursor-1",
+      limit: 0,
+      search_term: "prod",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/environments",
+      params: { cursor: "cursor-1", limit: 0, searchTerm: "prod" },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1", extra: "drop" }],
+      total: 1,
+      total_scope: "current_page",
+      _hint: expect.stringContaining("does not return a release-wide total"),
+      pagination: { cursor: "cursor-1", next_cursor: "cursor-2", last: false },
+    });
+    expect(releaseEnvironmentResource.compactItem?.({
+      identifier: "prod",
+      orgIdentifier: "",
+      projectIdentifier: "project-1",
+      extra: "drop",
+    })).toEqual({ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1" });
+  });
+
+  it("normalizes an empty environment cursor page", () => {
+    expect(releaseEnvironmentListExtract({ environments: [], last: true }, {})).toEqual({
+      items: [],
+      total: 0,
+      total_scope: "current_page",
+      _hint: expect.stringContaining("does not return a release-wide total"),
+      pagination: { cursor: undefined, next_cursor: undefined, last: true },
+    });
+  });
+
+  it("pins lifecycle risk and retry policies", () => {
+    expect(releaseResource.operations.create?.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
+    expect(releaseResource.operations.update?.operationPolicy).toEqual({ risk: "medium_write", retryPolicy: "do_not_retry" });
+    for (const action of ["start", "action", "trigger_subprocess"] as const) {
+      expect(releaseResource.executeActions?.[action]?.operationPolicy).toEqual({
+        risk: "high_write",
+        retryPolicy: "do_not_retry",
+      });
+    }
+    for (const action of ["list_activities", "environment_dashboard"] as const) {
+      expect(releaseResource.executeActions?.[action]?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    }
+    expect(releaseEnvironmentResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+  });
+});
+
+describe("release lifecycle public tool paths", () => {
+  const createBody = {
+    processIdentifier: "process-1",
+    name: "Release 1",
+    version: "1.0.0",
+    identifier: "release-1",
+    expectedStartTs: 100,
+    expectedEndTs: 200,
+    autoExecuteOnSchedule: false,
+  };
+
+  it("harness_create applies configured scope defaults", async () => {
+    const server = makePublicServer();
+    const result = await server.call("harness_create", { resource_type: "release", body: createBody });
+    expect(result.isError).toBeUndefined();
+    expect(server.request.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/adhoc",
+      params: { orgIdentifier: "default", projectIdentifier: "test-project" },
+    }));
+  });
+
+  it("harness_create does not auto-approve scheduling-capable creation as a medium write", async () => {
+    const server = makePublicServer({ HARNESS_AUTO_APPROVE_RISK: "medium_write" });
+    const result = await server.call("harness_create", { resource_type: "release", body: createBody }, false);
+    expect(confirmationMessage(result)).toContain("Create release?");
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("public approval prompts identify lifecycle targets and the delete cascade", async () => {
+    const server = makePublicServer();
+    const cases = [
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release",
+          action: "start",
+          params: { release_id: "release-1" },
+          body: { releaseInputYaml: "global: {}\n" },
+        },
+        expected: "Starts execution for release \"release-1\"",
+      },
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release",
+          action: "action",
+          params: { release_id: "release-1" },
+          body: { action: "Abort", message: "stop" },
+        },
+        expected: "Aborts release \"release-1\"",
+      },
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release",
+          action: "trigger_subprocess",
+          params: { release_id: "release-1", task_id: "task-1" },
+          body: {
+            subprocessInfo: {
+              processIdentifier: "child-process",
+              processInputIdentifier: "child-input",
+              releaseInput: "global: {}\n",
+              output: {},
+            },
+          },
+        },
+        expected: "Triggers a subprocess for release \"release-1\" from task \"task-1\"",
+      },
+      {
+        tool: "harness_delete",
+        args: { resource_type: "release", params: { release_id: "release-1" } },
+        expected: "ADHOC also deletes its stub release group",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const result = await server.call(testCase.tool, testCase.args, false);
+      expect(confirmationMessage(result)).toContain(testCase.expected);
+      expect(confirmationMessage(result)).toContain("release-1");
+    }
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("harness_list applies environment compaction and preserves cursor semantics", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      environments: [{ identifier: "prod", orgIdentifier: "org-1", projectIdentifier: "project-1", extra: "drop" }],
+      nextRequest: { cursor: "cursor-2" },
+      last: false,
+    });
+    const result = await server.call("harness_list", {
+      resource_type: "release_environment",
+      filters: { release_id: "release-1", limit: 1 },
+    });
+    expect(result.isError).toBeUndefined();
+    expect(parseToolResult(result)).toEqual({
+      items: [{ identifier: "prod", orgIdentifier: "org-1", projectIdentifier: "project-1" }],
+      total: 1,
+      total_scope: "current_page",
+      _hint: expect.stringContaining("does not return a release-wide total"),
+      pagination: { next_cursor: "cursor-2", last: false },
+    });
+  });
+
+  it("harness_update previews and applies YAML patches with all required PUT fields", async () => {
+    const server = makePublicServer();
+    server.request.mockImplementation(async (options: { method: string }) => {
+      if (options.method === "GET") {
+        return {
+          releaseInfo: {
+            id: "release-1",
+            expectedStartTs: 1234,
+            processIdentifier: "process-1",
+            processInputIdentifier: "input-1",
+            processGitBranch: "immutable-branch",
+          },
+          yaml: "identifier: release-1\ndescription: old\ncadence:\n  duration: 2h\n",
+        };
+      }
+      return { id: "release-1" };
+    });
+    const patches = [{ op: "set", target: "root", field: "description", value: "new" }];
+
+    const preview = await server.call("harness_update", {
+      resource_type: "release",
+      resource_id: "release-1",
+      dry_run: true,
+      patches,
+    });
+    expect(preview.isError).toBeUndefined();
+    expect(parseToolResult(preview).status).toBe("ready");
+    expect(server.request).toHaveBeenCalledTimes(1);
+
+    const applied = await server.call("harness_update", {
+      resource_type: "release",
+      resource_id: "release-1",
+      patches,
+    });
+    expect(applied.isError).toBeUndefined();
+    expect(server.request).toHaveBeenCalledTimes(3);
+    const put = server.request.mock.calls[2]?.[0];
+    expect(put).toEqual(expect.objectContaining({ method: "PUT", path: "/gateway/rmg/api/release/release-1", params: {} }));
+    expect(put.body).toEqual({
+      yaml: "identifier: release-1\ndescription: new\ncadence:\n  duration: 2h\n",
+      startTs: 1234,
+      duration: "2h",
+      processIdentifier: "process-1",
+      processInputIdentifier: "input-1",
+    });
+    expect(put.body).not.toHaveProperty("processGitBranch");
+  });
+});
+
 describe("release-management extractors", () => {
   it("releaseGetExtract flattens releaseInfo envelope", () => {
     expect(releaseGetExtract({ releaseInfo: { id: "rel-1", status: "Running" } })).toEqual({
@@ -386,6 +980,33 @@ describe("release-management extractors", () => {
     expect(releaseGetExtract({ id: "rel-2", status: "Failed" })).toEqual({
       id: "rel-2",
       status: "Failed",
+    });
+  });
+
+  it("releaseGetExtract retains YAML and derives full-update metadata", () => {
+    expect(releaseGetExtract({
+      releaseInfo: {
+        id: "rel-1",
+        expectedStartTs: 1234,
+        processIdentifier: "process-1",
+        processInputIdentifier: "input-1",
+        processGitBranch: "must-not-be-carried",
+      },
+      yaml: "identifier: rel-1\ncadence:\n  duration: 2h\n",
+      parentReleases: [{ id: "parent-not-needed-for-update" }],
+    })).toEqual({
+      release: {
+        id: "rel-1",
+        expectedStartTs: 1234,
+        processIdentifier: "process-1",
+        processInputIdentifier: "input-1",
+        processGitBranch: "must-not-be-carried",
+      },
+      yaml: "identifier: rel-1\ncadence:\n  duration: 2h\n",
+      startTs: 1234,
+      duration: "2h",
+      processIdentifier: "process-1",
+      processInputIdentifier: "input-1",
     });
   });
 

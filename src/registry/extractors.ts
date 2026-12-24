@@ -2468,11 +2468,23 @@ export function releaseListExtract(raw: unknown, input?: Record<string, unknown>
   };
 }
 
-/** Flatten GET /api/release/{id} → { release: releaseInfo, ... }. */
+/** Flatten GET /api/release/{id} and retain the source plus metadata required for a full update. */
 export function releaseGetExtract(raw: unknown): unknown {
-  const r = raw as { releaseInfo?: Record<string, unknown> };
+  const r = raw as { releaseInfo?: Record<string, unknown>; yaml?: unknown };
   if (r.releaseInfo && typeof r.releaseInfo === "object") {
-    return { release: r.releaseInfo };
+    const yaml = typeof r.yaml === "string" ? r.yaml : undefined;
+    const releaseDocument = yaml === undefined ? {} : rmgAsRecord(YAML.parse(yaml));
+    const duration = rmgAsRecord(releaseDocument.cadence).duration;
+    return {
+      release: r.releaseInfo,
+      ...(yaml !== undefined ? { yaml } : {}),
+      ...(r.releaseInfo.expectedStartTs !== undefined ? { startTs: r.releaseInfo.expectedStartTs } : {}),
+      ...(typeof duration === "string" ? { duration } : {}),
+      ...(r.releaseInfo.processIdentifier !== undefined ? { processIdentifier: r.releaseInfo.processIdentifier } : {}),
+      ...(r.releaseInfo.processInputIdentifier !== undefined
+        ? { processInputIdentifier: r.releaseInfo.processInputIdentifier }
+        : {}),
+    };
   }
   return raw;
 }
@@ -2520,6 +2532,29 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
     total: items.length,
     limit_applied: limit,
     status_filter: typeof input?.status === "string" && input.status ? input.status : "all",
+    pagination: {
+      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+      next_cursor: r.nextRequest?.cursor,
+      last: r.last,
+    },
+  };
+}
+
+/** GET /api/release/{id}/environments → standard list envelope with cursor pagination. */
+export function releaseEnvironmentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const r = rmgAsRecord(raw) as {
+    environments?: unknown[];
+    nextRequest?: { cursor?: string };
+    last?: boolean;
+  };
+  const items = Array.isArray(r.environments) ? r.environments : [];
+  return {
+    items,
+    total: items.length,
+    total_scope: "current_page",
+    _hint:
+      "The API does not return a release-wide total; total is the current page's item count. " +
+      "Use pagination.next_cursor until pagination.last is true to reach all environments.",
     pagination: {
       cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
       next_cursor: r.nextRequest?.cursor,
