@@ -87,7 +87,7 @@ Results are written to `evals/schema-profile/results/` (git-ignored).
 ## Keeping it from bloating
 
 - **Budget test.** `tests/tools/schema-profile.test.ts` fails if compact-mode tool descriptions +
-  input and output schemas exceed 22,500 B in total (21,372 B today) or any tool exceeds 3,800 B, or if any
+  input and output schemas exceed 22,500 B in total (22,442 B today) or any tool exceeds 3,800 B, or if any
   compact enum has more than 20 values. If you must raise a budget, do it in the same PR, say why,
   and attach an eval run.
 - **Full mode is pinned.** Changing full-mode schemas requires updating the hash on purpose.
