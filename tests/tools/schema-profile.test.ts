@@ -8,10 +8,11 @@ import { registerAllTools } from "../../src/tools/index.js";
 
 // Pinned hash of the full-mode tool schemas (descriptions, input and output schemas as advertised by tools/list). Full mode must stay byte-identical when compact-mode
 // copy changes; update this only for an intentional full-mode contract change.
-const FULL_MODE_SCHEMA_SHA256 = "2865f3b855843f4ad6269c4d4870a73ec61ea271522c5efb2fd4e0de75773ec1";
+const FULL_MODE_SCHEMA_SHA256 = "2dcfcee543eb57293aad00ad484854177ce8d484a85103de03574b6f3d8ae77a";
 
 // Measured after merging main: compact tool schemas are 22488 B total, largest tool harness_execute at 3585 B
 // (harness_schema 2930 B). The cost_graphql sentence is kept short so this stays inside the 22500 B budget.
+// The hash above moved when cost_query joined the full-mode resource enum. Compact copy did not change.
 const COMPACT_TOTAL_BUDGET_BYTES = 22500;
 const COMPACT_PER_TOOL_BUDGET_BYTES = 3800;
 

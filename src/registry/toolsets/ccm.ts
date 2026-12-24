@@ -8,6 +8,7 @@ import {
   normalizeCostCategoryBody,
 } from "./ccm-cost-category.js";
 import { ccmAutostoppingResources } from "./ccm-autostopping.js";
+import { costQueryResource } from "./ccm-cost-query.js";
 import { ccmGovernanceResources } from "./ccm-governance.js";
 import {
   ngExtract,
@@ -2867,6 +2868,11 @@ Requires CCM_UNIT_COST_METRICS feature flag.`,
         },
       },
     },
+
+    // ------------------------------------------------------------------
+    // Composed read-only GraphQL — cost_query (see ccm-cost-query.ts)
+    // ------------------------------------------------------------------
+    costQueryResource,
 
     // ------------------------------------------------------------------
     // Cloud asset governance (Cloud Custodian) — cost_governance_* (see ccm-governance.ts)

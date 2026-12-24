@@ -1004,6 +1004,27 @@ export const gqlExtract = (field: string) => (raw: unknown): unknown => {
   return r.data?.[field] ?? raw;
 };
 
+/** A composed cost query can return a wide row set. Fail instead of handing the model a partial one. */
+export const COST_QUERY_MAX_RESPONSE_BYTES = 100_000;
+
+export function costQueryExtract(raw: unknown): unknown {
+  const encoded = JSON.stringify(raw);
+  if (encoded != null && encoded.length > COST_QUERY_MAX_RESPONSE_BYTES) {
+    throw new Error(
+      `GraphQL response is ${encoded.length} bytes, over the ${COST_QUERY_MAX_RESPONSE_BYTES} byte cap. Select fewer fields or set a limit.`,
+    );
+  }
+  if (isRecord(raw) && Array.isArray(raw.errors) && raw.errors.length > 0) {
+    const messages = raw.errors.slice(0, 5).map((entry) => {
+      const message = isRecord(entry) && typeof entry.message === "string" ? entry.message : "GraphQL error";
+      return message.length > 200 ? `${message.slice(0, 200)}…` : message;
+    });
+    throw new Error(`GraphQL query failed: ${messages.join("; ")}`);
+  }
+  if (isRecord(raw) && "data" in raw) return { data: raw.data };
+  return raw;
+}
+
 /** Keeps only the fields an agent needs to pick a runbook; steps and scripts are never included. */
 export function runbookListExtract(raw: unknown): unknown {
   const { items, total } = offsetListExtract(raw);

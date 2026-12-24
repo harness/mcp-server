@@ -50,6 +50,9 @@ const ALLOWED_SINGLE_ACTION_EXECUTE_ONLY_RESOURCES = new Set([
   "database_execute_llm_authoring_pipeline",
   "online_eval",
   "eval_git_registration",
+  // A query document, not an RPC on a parent entity (same reason hql_query is its own
+  // type). The only operation is "run this document"; the scanner rejects writes.
+  "cost_query",
 ]);
 
 /**
@@ -73,7 +76,7 @@ const ALLOWED_SINGLE_OP_COUNTS_BY_TOOLSET: Readonly<Record<string, number>> = {
   "feature-flags": 4,
   gitops: 9,
   chaos: 12,
-  ccm: 12,
+  ccm: 13, // cost_query is the composed GraphQL document; the other 12 are curated reads
   sei: 6,
   scs: 15,
   sto: 6,
