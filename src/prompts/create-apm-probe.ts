@@ -45,6 +45,8 @@ Follow this order. Pause and wait for an explicit user pick after every step. Do
 
 4. **Create.** Preview connector_ref, query, name, and vendor fields. After explicit confirmation, harness_execute resource_type="chaos_probe" action="create_apm"${projectFilter} with those fields. Do not call harness_create for this path.
 
+If the user asks to calculate a comparator for an existing connector-backed APM probe, use harness_execute resource_type="chaos_probe" action="recommend_apm_comparator"${projectFilter} with body.probeId and optional body.lookback (e.g. "1h"). Show the threshold and reasoning or explain why <+input> was returned. This is read-only; do not recreate or change the probe.
+
 A 405 means APM recommendations are disabled for the account — tell the user rather than retrying.`,
             },
           },

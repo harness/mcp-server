@@ -13,6 +13,7 @@ import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
 import { registerExecuteTool } from "../../src/tools/harness-execute.js";
+import { HarnessApiError } from "../../src/utils/errors.js";
 import { toolHandlerContext } from "../helpers/request-context.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
@@ -1077,6 +1078,106 @@ describe("chaos_probe APM actions through harness_execute", () => {
     expect(JSON.parse(resultText(result))).toMatchObject({
       results: [{ offset: 1, shown: 1, truncated: true, nextOffset: 2, queries: [{ id: "q1" }] }],
     });
+  });
+
+  it("recommend_apm_comparator samples an existing probe in read-only mode with scope in the query", async () => {
+    const recommendation = {
+      probeId: "checkout-errors",
+      comparator: { type: "float", criteria: "<=", value: "2" },
+      source: "llm",
+      direction: "upper",
+      directionSource: "request",
+      lookback: "6h0m0s",
+      stats: { count: 3, min: 0, max: 1, mean: 0.5 },
+      baseline: { typical: 0.5, envelope: 1, typicalStat: "mean", envelopeStat: "max" },
+      reasoning: "Two leaves headroom above the sampled maximum of one.",
+      baselineFailRatio: 0,
+    };
+    const t = setup(vi.fn().mockResolvedValue({ ...recommendation, apmProbe: { prometheusProbeInputs: {} } }), {
+      HARNESS_READ_ONLY: true,
+    });
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "recommend_apm_comparator",
+      org_id: "org1",
+      project_id: "p",
+      body: { probe_id: " checkout-errors ", lookback: " 6h ", projectId: "body-project" },
+    });
+
+    expect(t.mockRequest).toHaveBeenCalledOnce();
+    expect(t.mockRequest.mock.calls[0][0]).toMatchObject({
+      method: "POST",
+      path: "/chaos/manager/api/v3/probes/apm/comparator",
+      timeoutMs: 120_000,
+      retryPolicy: "safe",
+      params: { organizationIdentifier: "org1", projectIdentifier: "p" },
+    });
+    expect(t.mockRequest.mock.calls[0][0].body).toEqual({ probeId: "checkout-errors", lookback: "6h" });
+    expect(result.isError).toBeUndefined();
+    expect(result).not.toHaveProperty("inputRequests");
+    expect(JSON.parse(resultText(result))).toEqual({
+      ...recommendation,
+      openInHarness: "https://app.harness.io/ng/account/test-account/module/chaos/orgs/org1/projects/p/settings/chaos/probes/checkout-errors",
+    });
+  });
+
+  it("recommend_apm_comparator omits an unspecified lookback and returns runtime input fallback", async () => {
+    const recommendation = {
+      probeId: "checkout-errors",
+      comparator: { type: "float", criteria: "<+input>", value: "<+input>" },
+      source: "input",
+      stats: { count: 0 },
+      lookback: "1h0m0s",
+      fallback: "No data to compute a comparator.",
+    };
+    const t = setup(vi.fn().mockResolvedValue(recommendation));
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "recommend_apm_comparator",
+      body: { probeId: "checkout-errors" },
+    });
+
+    expect(t.mockRequest.mock.calls[0][0]).toMatchObject({
+      params: { organizationIdentifier: "default", projectIdentifier: "test-project" },
+    });
+    expect(t.mockRequest.mock.calls[0][0].body).toEqual({ probeId: "checkout-errors" });
+    expect(JSON.parse(resultText(result))).toEqual({
+      ...recommendation,
+      openInHarness: "https://app.harness.io/ng/account/test-account/module/chaos/orgs/default/projects/test-project/settings/chaos/probes/checkout-errors",
+    });
+  });
+
+  it.each([
+    [undefined, /probe_id is required/],
+    [{ probeId: "  " }, /probe_id is required/],
+    [{ probe_id: false }, /probe_id is required/],
+    [{ probe_id: "checkout-errors", lookback: 0 }, /lookback must be a duration string/],
+  ])("recommend_apm_comparator rejects invalid body %j before calling the API", async (body, error) => {
+    const t = setup(vi.fn());
+    const result = await t.call({ resource_type: "chaos_probe", action: "recommend_apm_comparator", body });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toMatch(error);
+    expect(t.mockRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [400, "lookback must be between 5m0s and 24h0m0s"],
+    [404, "probe not found"],
+    [405, "APM recommendations are disabled for this account"],
+  ])("recommend_apm_comparator surfaces HTTP %i as an actionable error", async (status, message) => {
+    const t = setup(vi.fn().mockRejectedValue(new HarnessApiError(message, status)));
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "recommend_apm_comparator",
+      body: { probeId: "checkout-errors" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain(message);
+    expect(t.mockRequest).toHaveBeenCalledOnce();
   });
 
   it("create_apm normalizes public input and proceeds as low_write without a confirmation response", async () => {

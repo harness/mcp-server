@@ -1795,6 +1795,19 @@ export function chaosApmQueriesExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+export function chaosApmComparatorExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  return {
+    ...pickPresent(raw, [
+      "probeId", "source", "direction", "directionSource", "lookback",
+      "reasoning", "baselineFailRatio", "fallback", "rule", "note",
+    ]),
+    ...(isRecord(raw.comparator) && { comparator: pickPresent(raw.comparator, ["type", "criteria", "value"]) }),
+    ...(isRecord(raw.stats) && { stats: pickPresent(raw.stats, ["count", "min", "max", "mean", "stdDev", "p1", "p50", "p99"]) }),
+    ...(isRecord(raw.baseline) && { baseline: pickPresent(raw.baseline, ["typical", "envelope", "typicalStat", "envelopeStat"]) }),
+  };
+}
+
 /** Keep only creation outcomes and identifiers needed for follow-up calls. */
 export function chaosApmCreateExtract(raw: unknown): unknown {
   if (!isRecord(raw)) return raw;

@@ -63,6 +63,9 @@ describe("create-apm-probe prompt", () => {
     expect(text).toContain('action="list_apm_queries"');
     expect(text).toContain("offset=nextOffset");
     expect(text).toContain('action="create_apm"');
+    expect(text).toContain('action="recommend_apm_comparator"');
+    expect(text).toContain("with body.probeId and optional body.lookback");
+    expect(text).toContain("This is read-only; do not recreate or change the probe.");
     expect(text).toContain("Do not invent queries");
   });
 });

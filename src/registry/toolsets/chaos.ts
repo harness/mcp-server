@@ -16,6 +16,7 @@ import {
   chaosProbeListExtract,
   chaosApmRecommendationsExtract,
   chaosApmQueriesExtract,
+  chaosApmComparatorExtract,
   chaosApmCreateExtract,
   chaosInfraListExtract,
   chaosK8sInfraListExtract,
@@ -120,8 +121,9 @@ import {
   // Action descriptions
   descRunExperiment, descStopExperiment, descDeleteExperiment,
   descEnableProbe, descVerifyProbe,
-  descRecommendApmProbe, descListApmProbeQueries, descCreateApmProbe,
-  descBodyRecommendApm, descBodyListApmQueries, descBodyCreateApm,
+  descRecommendApmProbe, descListApmProbeQueries, descRecommendApmComparator, descCreateApmProbe,
+  descBodyRecommendApm, descBodyListApmQueries, descBodyRecommendApmComparator, descBodyCreateApm,
+  descApmComparatorProbeId,
   descApmConnectorRef, descApmConnectorRefs, descApmListConnectorRefs, descApmPrompt, descApmTopK,
   descApmServiceId, descApmGcp, descApmQueryLimit, descApmQueryOffset, descApmQuery, descApmProbeName,
   descApmProbeId, descApmDirection, descApmAggregation, descApmResultField,
@@ -637,6 +639,17 @@ function buildApmListQueriesBody(input: Record<string, unknown>): Record<string,
   return connectorRefs.length === 1
     ? { connectorRef: connectorRefs[0] }
     : { connectorRefs };
+}
+
+function buildApmComparatorBody(input: Record<string, unknown>): Record<string, unknown> {
+  const b = coerceBody(input);
+  const probeId = trimString(b?.probe_id ?? b?.probeId);
+  if (!probeId) throw new Error("probe_id is required: use the identifier of an existing APM probe.");
+  if (b.lookback != null && typeof b.lookback !== "string") {
+    throw new Error('lookback must be a duration string, e.g. "1h".');
+  }
+  const lookback = trimString(b.lookback);
+  return { probeId, ...(lookback ? { lookback } : {}) };
 }
 
 function apmCreateProbeItem(raw: Record<string, unknown>, index: number): Record<string, unknown> {
@@ -2945,6 +2958,24 @@ export const chaosToolset: ToolsetDefinition = {
               { name: "connector_refs", type: "array", required: false, itemType: "string", description: descApmListConnectorRefs },
               { name: "limit", type: "number", required: false, description: descApmQueryLimit },
               { name: "offset", type: "number", required: false, description: descApmQueryOffset },
+            ],
+          },
+        },
+        recommend_apm_comparator: {
+          method: "POST",
+          path: `${CHAOS}/v3/probes/apm/comparator`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          skipScopeBodyInjection: true,
+          timeoutMs: APM_PROBE_TIMEOUT_MS,
+          userFixableStatuses: [405],
+          bodyBuilder: buildApmComparatorBody,
+          responseExtractor: chaosApmComparatorExtract,
+          actionDescription: descRecommendApmComparator,
+          bodySchema: {
+            description: descBodyRecommendApmComparator,
+            fields: [
+              { name: "probeId", type: "string", required: true, description: descApmComparatorProbeId },
+              { name: "lookback", type: "string", required: false, description: descApmLookback },
             ],
           },
         },

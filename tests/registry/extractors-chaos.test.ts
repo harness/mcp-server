@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chaosActionExtract,
+  chaosApmComparatorExtract,
   chaosApmCreateExtract,
   chaosApmQueriesExtract,
   chaosApmRecommendationsExtract,
@@ -328,6 +329,34 @@ describe("chaosApmQueriesExtract", () => {
     for (const offset of [-1, 1.5, "nope", true, false, [], [1], {}]) {
       expect(() => chaosApmQueriesExtract(raw, { offset })).toThrow(/offset must be a non-negative integer/);
     }
+  });
+});
+
+describe("chaosApmComparatorExtract", () => {
+  it("keeps the baseline threshold and evidence without unrelated fields", () => {
+    expect(chaosApmComparatorExtract({
+      probeId: "checkout-availability",
+      source: "baseline",
+      direction: "lower",
+      comparator: { type: "float", criteria: ">=", value: "0", internal: "metadata" },
+      baseline: { typical: 1, envelope: 0, typicalStat: "mean", envelopeStat: "min", samples: [0, 1, 2] },
+      stats: { count: 3, min: 0, max: 2, mean: 1, stdDev: 1, p1: 0, p50: 1, p99: 2, samples: [0, 1, 2] },
+      fallback: "The LLM recommendation was unavailable.",
+      rawResponse: { internal: "metadata" },
+    })).toEqual({
+      probeId: "checkout-availability",
+      source: "baseline",
+      direction: "lower",
+      comparator: { type: "float", criteria: ">=", value: "0" },
+      baseline: { typical: 1, envelope: 0, typicalStat: "mean", envelopeStat: "min" },
+      stats: { count: 3, min: 0, max: 2, mean: 1, stdDev: 1, p1: 0, p50: 1, p99: 2 },
+      fallback: "The LLM recommendation was unavailable.",
+    });
+  });
+
+  it("does not invent comparator evidence for empty results", () => {
+    expect(chaosApmComparatorExtract({})).toEqual({});
+    expect(chaosApmComparatorExtract(null)).toBeNull();
   });
 });
 

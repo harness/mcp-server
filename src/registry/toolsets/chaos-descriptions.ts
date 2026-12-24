@@ -97,8 +97,8 @@ Supports get.`;
 export const descChaosProbe = `Chaos resilience probe — declarative health checker that monitors application health before, during, and after a fault and determines the fault outcome.
 Types: HTTP, CMD, Prometheus, K8s, SLO, Datadog, Dynatrace, Container, APM. Infra: Kubernetes, Linux, Windows.
 Must be disabled before deleting; default (system) probes cannot be deleted or disabled.
-Supports list, get, create, delete, and execute actions: enable, verify, get_manifest, list_metadata, recommend_apm, list_apm_queries, create_apm. Use list_metadata when you only need identity, name, description, and tags. Probe list_metadata search matches name, not probe_id; filter by id with identifiers.
-For APM/connector probes, do not invent PromQL: ask the user to pick a connector, then recommend_apm (or list_apm_queries / a user-supplied query) and create_apm.
+Supports list, get, create, delete, and execute actions: enable, verify, get_manifest, list_metadata, recommend_apm, list_apm_queries, create_apm, recommend_apm_comparator. Use list_metadata when you only need identity, name, description, and tags. Probe list_metadata search matches name, not probe_id; filter by id with identifiers.
+For APM/connector probes, do not invent PromQL: ask the user to pick a connector, then recommend_apm (or list_apm_queries / a user-supplied query) and create_apm. Use recommend_apm_comparator to calculate a threshold for an existing APM probe without changing it.
 Note: the v2 list caps page size at 50; values above 50 are silently clipped. list_metadata uses the v3 cap of 100.`;
 
 export const descChaosExperimentTemplate = `Reusable, versioned chaos experiment template stored in a ChaosHub (Git-backed repository).
@@ -1176,6 +1176,8 @@ export const descListApmProbeQueries = `List the metrics/queries an APM connecto
 
 ASK the user to pick a connector first (same picker as recommend_apm). Then call with connector_ref or connector_refs (1-5). Show id, name, expression, kind. Responses cap queries per connector (default 50, max 200 via limit); truncated=true means continue with offset=nextOffset until all pages are read. ASK the user to pick a query, or accept a user-supplied query, then create_apm.`;
 
+export const descRecommendApmComparator = `Sample an existing connector-backed APM probe and recommend a comparator without changing the probe. Requires the account's APM recommendations feature and SRM sampling. Show the operator, threshold, source (llm, baseline, or input), and reasoning or fallback. If the result is <+input>, explain that no fixed threshold was calculated. A 405 means APM recommendations are disabled for the account.`;
+
 export const descCreateApmProbe = `Create apmProbe(s) from a chosen APM query (POST /v3/probes/apm/create). Prefer this over harness_create when the user picked a connector.
 
 Required: connector_ref (or gcp) + query + name (slug [a-z0-9-]+). query is the recommendation expression, a catalogue expression, or a user-supplied query in the vendor language (PromQL, DQL, NRQL, Datadog metrics, SPL, AppDynamics path).
@@ -1184,6 +1186,8 @@ Preview the payload and wait for explicit confirmation. Body may be one probe ob
 
 export const descBodyRecommendApm = `APM query recommendation body. Scope is the query string only (do not send accountId/orgId/projectId).`;
 export const descBodyListApmQueries = `APM query catalogue body. Scope is the query string only.`;
+export const descBodyRecommendApmComparator = `Existing APM probe and optional sampling lookback. Scope is the query string only.`;
+export const descApmComparatorProbeId = `Existing APM probe identifier (probe_id is also accepted). Discover via harness_list resource_type=chaos_probe with entity_type=apmProbe.`;
 export const descBodyCreateApm = `APM probe create body. One probe object or { probes: [...] }. Scope is the query string only.`;
 export const descApmConnectorRef = `Scoped Harness connector id: account.{identifier}, org.{identifier}, or the project-level identifier. Discover via harness_list resource_type=connector include_all_connectors_available_at_scope=true.`;
 export const descApmConnectorRefs = `1-5 connectors. Each entry is a string connector_ref or { connector_ref, queries? } (queries filters the catalogue to those metric/query names). Send either connector_ref or connector_refs, not both.`;
@@ -1201,7 +1205,7 @@ export const descApmDirection = `upper (must stay at or below — errors, latenc
 export const descApmAggregation = `Dynatrace only: mean (default), max, min, or last.`;
 export const descApmResultField = `Required for New Relic (queryMetric) and Splunk Enterprise (fieldToFetch). Use the recommendation's resultField.`;
 export const descApmApplicationName = `Required for AppDynamics. Use the recommendation's query.applicationName.`;
-export const descApmLookback = `Window used when computing a comparator from recent values, e.g. "1h" (5m-24h).`;
+export const descApmLookback = `Sampling window as a duration, e.g. "1h" (server default, usually 1h; range 5m-24h and at least the probe's metric window).`;
 export const descApmDurationInMin = `Lookback minutes for vendors that take one (default 5).`;
 export const descApmComparator = `Optional ComparatorTemplate { type, criteria, value }. Omit to let the server compute it.`;
 export const descApmCreateProbes = `Optional array of probe objects when creating more than one. Each item has the same fields as a single-probe body.`;
