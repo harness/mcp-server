@@ -932,4 +932,296 @@ describe("Integration: Registry → HarnessClient → fetch", () => {
       })).rejects.toMatchObject({ statusCode: 400, message: expected });
     });
   });
+  describe("fme_attribute native v4 wire", () => {
+    const scope = { org_id: "o1", project_id: "p1" };
+    const attribute = {
+      id: "plan_tier",
+      trafficType: { id: "tt-1", name: "user" },
+      displayName: "Plan tier",
+      description: "",
+      dataType: null,
+      isSearchable: false,
+      suggestedValues: ["free", "pro"],
+      modifiedAt: "2026-12-01T10:15:30.000Z",
+    };
+    const governance = { status: "NONE", details: [] };
+
+    function problem(status: number, errorType: string, title: string, detail: string, errors?: unknown[]): Response {
+      return new Response(JSON.stringify({
+        type: "https://developer.harness.io/docs/api-reference/errors",
+        status,
+        title,
+        errorType,
+        detail,
+        ...(errors ? { errors } : {}),
+      }), { status, headers: { "Content-Type": "application/problem+json" } });
+    }
+
+    function request(index = 0) {
+      const [url, options] = fetchSpy.mock.calls[index]!;
+      const init = options as RequestInit;
+      return {
+        url: new URL(url instanceof URL ? url.toString() : String(url)),
+        init,
+        headers: init.headers as Record<string, string>,
+        body: typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : init.body,
+      };
+    }
+
+    function expectNativeScope(index = 0) {
+      const { url, headers, body } = request(index);
+      expect(url.origin).toBe("https://app.harness.io");
+      expect(url.searchParams.get("account_id")).toBe("testaccount");
+      expect(url.searchParams.get("organization_identifier")).toBe("o1");
+      expect(url.searchParams.get("project_identifier")).toBe("p1");
+      for (const key of ["workspace_id", "orgIdentifier", "projectIdentifier"]) {
+        expect(url.searchParams.has(key)).toBe(false);
+        if (body && typeof body === "object") expect(body).not.toHaveProperty(key);
+      }
+      expect(Object.keys(headers).some((key) => key.toLowerCase() === "authorization")).toBe(false);
+      expect(headers["x-api-key"] === makeConfig().HARNESS_API_KEY).toBe(true);
+    }
+
+    async function dispatch(operation: string, input: Record<string, unknown>, overrides: Partial<Config> = {}) {
+      const config = makeConfig(overrides);
+      return new Registry(config).dispatch(new HarnessClient(config), "fme_attribute", operation, { ...scope, ...input });
+    }
+
+    it("lists with FME scope, traffic_type, name prefix, offset, and limit, and extracts items and the exact total", async () => {
+      fetchSpy.mockResolvedValueOnce(mockFetchResponse({ data: [attribute], limit: 1, offset: 2, totalCount: 7 }));
+
+      const result = await dispatch("list", { traffic_type: "user", name: "plan", offset: 2, size: 1 });
+
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      const { url, init } = request();
+      expect(init.method).toBe("GET");
+      expect(url.pathname).toBe("/fme/api/v4/attributes");
+      expect(url.searchParams.get("traffic_type")).toBe("user");
+      expect(url.searchParams.get("name")).toBe("plan");
+      expect(url.searchParams.get("offset")).toBe("2");
+      expect(url.searchParams.get("limit")).toBe("1");
+      expect(init.body).toBeUndefined();
+      expectNativeScope();
+      expect(result).toEqual({ items: [attribute], total: 7 });
+    });
+
+    it("returns an empty page with the real total when offset is beyond the total", async () => {
+      fetchSpy.mockResolvedValueOnce(mockFetchResponse({ data: [], limit: 100, offset: 500, totalCount: 3 }));
+
+      const result = await dispatch("list", { traffic_type: "tt-1", offset: 500 });
+
+      expect(request().url.searchParams.get("offset")).toBe("500");
+      expect(result).toEqual({ items: [], total: 3 });
+    });
+
+    it("gets one attribute with an encoded path and traffic_type query and returns the bare attribute", async () => {
+      fetchSpy.mockResolvedValueOnce(mockFetchResponse(attribute));
+
+      const result = await dispatch("get", { attribute_id: "a/b?c", traffic_type: "user" });
+
+      const { url, init } = request();
+      expect(init.method).toBe("GET");
+      expect(url.pathname).toBe("/fme/api/v4/attributes/a%2Fb%3Fc");
+      expect(url.searchParams.get("traffic_type")).toBe("user");
+      expectNativeScope();
+      expect(result).toEqual(attribute);
+    });
+
+    it("creates with trafficType in the JSON body (not the query) and flattens the 201 entity", async () => {
+      fetchSpy.mockResolvedValueOnce(mockFetchResponse({ entity: attribute, governance }, 201));
+
+      const result = await dispatch("create", {
+        body: {
+          id: "plan_tier",
+          trafficType: "user",
+          displayName: "Plan tier",
+          description: "",
+          dataType: null,
+          isSearchable: false,
+          suggestedValues: ["free", "pro"],
+          title: "t",
+          comment: "c",
+          workspace_id: "ws-should-drop",
+        },
+      });
+
+      const { url, init, headers, body } = request();
+      expect(init.method).toBe("POST");
+      expect(url.pathname).toBe("/fme/api/v4/attributes");
+      expect(url.searchParams.has("traffic_type")).toBe(false);
+      expect(url.searchParams.has("trafficType")).toBe(false);
+      expect(headers["Content-Type"]).toBe("application/json");
+      expect(body).toEqual({
+        id: "plan_tier",
+        trafficType: "user",
+        displayName: "Plan tier",
+        description: "",
+        dataType: null,
+        isSearchable: false,
+        suggestedValues: ["free", "pro"],
+        title: "t",
+        comment: "c",
+      });
+      expectNativeScope();
+      expect(result).toEqual({ ...attribute, governance });
+    });
+
+    it("updates with a merge-patch body sent unchanged and flattens the entity", async () => {
+      fetchSpy.mockResolvedValueOnce(mockFetchResponse({ entity: { ...attribute, displayName: "plan_tier" }, governance }));
+      const patch = { displayName: null, isSearchable: false, suggestedValues: [], id: "renamed", foo: 1, title: "t" };
+
+      const result = await dispatch("update", { attribute_id: "plan_tier", traffic_type: "tt-1", body: patch });
+
+      const { url, init, headers } = request();
+      expect(init.method).toBe("PATCH");
+      expect(url.pathname).toBe("/fme/api/v4/attributes/plan_tier");
+      expect(url.searchParams.get("traffic_type")).toBe("tt-1");
+      expect(headers["Content-Type"]).toBe("application/merge-patch+json");
+      expect(init.body).toBe(JSON.stringify(patch));
+      expectNativeScope();
+      expect(result).toEqual({ ...attribute, displayName: "plan_tier", governance });
+    });
+
+    it("deletes with optional params.body metadata and passes the governance response through", async () => {
+      fetchSpy
+        .mockResolvedValueOnce(mockFetchResponse({ governance }))
+        .mockResolvedValueOnce(mockFetchResponse({ governance }));
+
+      const withMetadata = await dispatch("delete", {
+        attribute_id: "plan_tier",
+        traffic_type: "user",
+        body: { title: "cleanup", comment: "unused" },
+      });
+      await dispatch("delete", { attribute_id: "plan_tier", traffic_type: "user" });
+
+      const first = request(0);
+      expect(first.init.method).toBe("DELETE");
+      expect(first.url.pathname).toBe("/fme/api/v4/attributes/plan_tier");
+      expect(first.url.searchParams.get("traffic_type")).toBe("user");
+      expect(first.headers["Content-Type"]).toBe("application/json");
+      expect(first.body).toEqual({ title: "cleanup", comment: "unused" });
+      expectNativeScope(0);
+      expect(withMetadata).toEqual({ governance });
+
+      const second = request(1);
+      expect(second.init.body).toBeUndefined();
+      expect(second.headers["Content-Type"]).toBeUndefined();
+      expectNativeScope(1);
+    });
+
+    it("uses x-api-key and no Bearer even when a legacy FME key is configured", async () => {
+      fetchSpy.mockResolvedValueOnce(mockFetchResponse(attribute));
+
+      await dispatch("get", { attribute_id: "plan_tier", traffic_type: "user" }, { HARNESS_FME_API_KEY: "legacy-split-admin-key" });
+
+      expectNativeScope();
+    });
+
+    it.each([
+      { operation: "create", status: 500, input: { body: { id: "plan_tier", trafficType: "user" } } },
+      { operation: "create", status: 503, input: { body: { id: "plan_tier", trafficType: "user" } } },
+      { operation: "delete", status: 500, input: { attribute_id: "plan_tier", traffic_type: "user" } },
+      { operation: "delete", status: 503, input: { attribute_id: "plan_tier", traffic_type: "user" } },
+    ])("does not retry $operation on $status", async ({ operation, status, input }) => {
+      fetchSpy.mockResolvedValue(mockFetchResponse({ message: "unavailable" }, status));
+
+      await expect(dispatch(operation, input, { HARNESS_MAX_RETRIES: 2 })).rejects.toMatchObject({ statusCode: status });
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      {
+        name: "validation 400",
+        operation: "create",
+        input: { body: { id: "1bad", trafficType: "user" } },
+        response: () => problem(400, "validationError", "Validation Error", "One or more fields failed validation", [
+          { errorType: "invalidFormat", title: "Invalid format", detail: "must match ^[A-Za-z][-_A-Za-z0-9]*$", field: "id" },
+        ]),
+        status: 400,
+        message: "HTTP 400 validationError: One or more fields failed validation — id: Invalid format: must match ^[A-Za-z][-_A-Za-z0-9]*$",
+      },
+      {
+        name: "collection 403",
+        operation: "list",
+        input: { traffic_type: "user" },
+        response: () => problem(403, "forbidden", "Forbidden", "Missing VIEW permission on traffic type"),
+        status: 403,
+        message: "HTTP 403 forbidden: Missing VIEW permission on traffic type",
+      },
+      {
+        name: "named no-VIEW 404",
+        operation: "get",
+        input: { attribute_id: "plan_tier", traffic_type: "user" },
+        response: () => problem(404, "notFound", "Not Found", "Attribute not found"),
+        status: 404,
+        message: "HTTP 404 notFound: Attribute not found",
+      },
+      {
+        name: "gate-off 404",
+        operation: "list",
+        input: { traffic_type: "user" },
+        response: () => problem(404, "notFound", "Not Found", "Not Found"),
+        status: 404,
+        message: "HTTP 404 notFound: Not Found",
+      },
+      {
+        name: "D0 402",
+        operation: "update",
+        input: { attribute_id: "plan_tier", traffic_type: "user", body: { description: "x" } },
+        response: () => problem(402, "paymentRequired", "Payment Required", "Account is in read-only mode"),
+        status: 402,
+        message: "HTTP 402 paymentRequired: Account is in read-only mode",
+      },
+      {
+        name: "wrong PATCH media type 415",
+        operation: "update",
+        input: { attribute_id: "plan_tier", traffic_type: "user", body: { description: "x" } },
+        response: () => problem(415, "unsupportedMediaType", "Unsupported Media Type", "Content-Type 'application/json' is not supported"),
+        status: 415,
+        message: "HTTP 415 unsupportedMediaType: Content-Type 'application/json' is not supported",
+      },
+      {
+        name: "duplicate 409",
+        operation: "create",
+        input: { body: { id: "plan_tier", trafficType: "user" } },
+        response: () => problem(409, "resourceAlreadyExists", "Resource Already Exists", "Resource already exists"),
+        status: 409,
+        message: "HTTP 409 resourceAlreadyExists: Resource already exists",
+        userFixable: true,
+      },
+      {
+        name: "repeat-DELETE 404",
+        operation: "delete",
+        input: { attribute_id: "plan_tier", traffic_type: "user" },
+        response: () => problem(404, "notFound", "Not Found", "Attribute 'plan_tier' not found"),
+        status: 404,
+        message: "HTTP 404 notFound: Attribute 'plan_tier' not found",
+      },
+    ])("surfaces the $name problem payload", async ({ operation, input, response, status, message, userFixable }) => {
+      fetchSpy.mockResolvedValueOnce(response());
+
+      const error = await dispatch(operation, input).then(() => expect.unreachable(), (err: unknown) => err as Error);
+      // create declares userFixableStatuses [409]: the registry rethrows a plain Error wrapping the API error.
+      expect(error instanceof HarnessApiError).toBe(!userFixable);
+      const apiError = (userFixable ? error.cause : error) as HarnessApiError;
+      expect(apiError).toBeInstanceOf(HarnessApiError);
+      expect(apiError).toMatchObject({ statusCode: status, message });
+      expect(error.message).toBe(message);
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    });
+
+    it("returns 404 on a repeated DELETE after a successful one", async () => {
+      fetchSpy
+        .mockResolvedValueOnce(mockFetchResponse({ governance }))
+        .mockResolvedValueOnce(problem(404, "notFound", "Not Found", "Attribute 'plan_tier' not found"));
+      const input = { attribute_id: "plan_tier", traffic_type: "user" };
+
+      await expect(dispatch("delete", input)).resolves.toEqual({ governance });
+      await expect(dispatch("delete", input)).rejects.toMatchObject({
+        statusCode: 404,
+        message: "HTTP 404 notFound: Attribute 'plan_tier' not found",
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+  });
 });
