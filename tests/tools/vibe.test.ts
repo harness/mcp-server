@@ -879,7 +879,8 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
       resource_type: "vibe_app_config", resource_id: v2AppId, params: { space_id: spaceId },
     });
     expect(all.isError).toBeUndefined();
-    expect((data(all) as unknown as Record<string, unknown>[]).map(item => item.env)).toEqual(["default", "preview", "production"]);
+    expect(data(all)).toMatchObject({ workload_id: configWorkloadId });
+    expect((data(all).items as Record<string, unknown>[]).map(item => item.env)).toEqual(["default", "preview", "production"]);
     expect(fetchSpy).toHaveBeenCalledTimes(4);
   });
 

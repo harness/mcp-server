@@ -670,9 +670,11 @@ describe("Vibe Mode v2 environment config", () => {
     expect(one).toMatchObject({ space_id: spaceId, app_id: v2AppId, workload_id: workloadId, env: "default", revision: 7 });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     fetchSpy.mockClear();
-    const all = await dispatchConfig(client, registry, "get", { space_id: spaceId, app_id: v2AppId }) as Record<string, unknown>[];
-    expect(all.map(item => item.env)).toEqual(["default", "preview", "production"]);
-    expect(all.map(item => item.revision)).toEqual([7, 7, 10]);
+    const all = await dispatchConfig(client, registry, "get", { space_id: spaceId, app_id: v2AppId }) as Record<string, unknown>;
+    expect(all).toMatchObject({ space_id: spaceId, app_id: v2AppId, workload_id: workloadId });
+    const items = all.items as Record<string, unknown>[];
+    expect(items.map(item => item.env)).toEqual(["default", "preview", "production"]);
+    expect(items.map(item => item.revision)).toEqual([7, 7, 10]);
     expect(fetchSpy).toHaveBeenCalledTimes(4);
   });
 
