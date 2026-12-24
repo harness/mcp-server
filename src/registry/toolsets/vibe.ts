@@ -317,7 +317,7 @@ async function getVibeConfigPreflight(ctx: PreflightContext): Promise<void | { r
   if (ctx.input.env !== undefined) return;
   const configs = [];
   for (const env of VIBE_CONFIG_ENVIRONMENTS) configs.push(await readVibeConfig(ctx, env));
-  return { result: configs };
+  return { result: { space_id: ctx.input.space_id, app_id: ctx.input.app_id, workload_id: ctx.input.workload_id, items: configs } };
 }
 
 function mergeVibeAppConfigs(stored: Record<string, unknown>, changes: Record<string, unknown>): Record<string, unknown> {
