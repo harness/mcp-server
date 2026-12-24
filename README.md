@@ -1646,9 +1646,9 @@ Every write asks for approval first, and the prompt says what will change and wh
 
 ### Release Management
 
-Release Management (RMG) resources are default-enabled. Definition resources (`release_process`, `release_activity`) support list/get/create/update/delete with `body.yaml`; call `harness_schema(resource_type="release_process"|"release_activity")` before create/update. Execution resources monitor running releases — most list operations require `release_id` (UUID from `harness_list resource_type=release`, or the UI URL slug such as `identifier-1.0.0-abc`). Paste an RMG release URL into `harness_list` to auto-fill `release_id`.
+Release Management (RMG) resources are default-enabled. Definition resources (`release_process`, `release_activity`) support list/get/create/update/delete with `body.yaml`; call `harness_schema(resource_type="release_process"|"release_activity")` before create/update. Live schemas are also available for `release_process_input` and `release_catalog`. Execution resources monitor running releases — most list operations require `release_id` (UUID from `harness_list resource_type=release`, or the UI URL slug such as `identifier-1.0.0-abc`). Paste an RMG release URL into `harness_list` to auto-fill `release_id`.
 
-RMG calls use `${HARNESS_BASE_URL}/gateway/rmg` with account scoping via the `Harness-Account` header. Org/project scope uses header-based scoping when `org_id`/`project_id` are provided. `release_execution_phase` is list-only — use each phase item's `identifier` field as `params.phase_identifier` when calling `harness_get` on phase input/output resources (do not call `harness_get` on `release_execution_phase` itself). Release list `status` filtering is applied client-side on the current page only; keep paging with the same filters when results may span pages.
+RMG calls use `${HARNESS_BASE_URL}/gateway/rmg` with account scoping via the `Harness-Account` header. Org/project scope uses header-based scoping when `org_id`/`project_id` are provided. `release_execution_phase` is list-only — use each phase item's `identifier` field as `params.phase_identifier` when calling `harness_get` on phase input/output resources (do not call `harness_get` on `release_execution_phase` itself). Release list `status`, `source`, `release_group_ids`, and `type` filters are applied server-side. Use `time_range` for a predefined UTC window; `CUSTOM` requires both `start_ts` and `end_ts` (epoch ms).
 
 | Resource Type                         | List | Get | Create | Update | Delete | Execute Actions |
 | ------------------------------------- | ---- | --- | ------ | ------ | ------ | --------------- |
@@ -1667,8 +1667,8 @@ RMG calls use `${HARNESS_BASE_URL}/gateway/rmg` with account scoping via the `Ha
 Typical workflow:
 
 1. `harness_list(resource_type="release_process", org_id="...", project_id="...")` to discover orchestration process definitions.
-2. `harness_schema(resource_type="release_process")` (or `release_activity`) before create/update; then `harness_create` / `harness_update` with `body.yaml`.
-3. `harness_list(resource_type="release", org_id="...", project_id="...")` to find active or recent releases (default 30-day look-back; optional `filters.status`, `filters.search_term`, `filters.days_back`).
+2. `harness_schema(resource_type="release_process")` (or `release_activity`) before create/update; use `release_process_input` or `release_catalog` for their live YAML schemas. Then `harness_create` / `harness_update` with `body.yaml`.
+3. `harness_list(resource_type="release", org_id="...", project_id="...")` to find active or recent releases (default 30-day look-back; optional server-side `filters.status`, `filters.source`, `filters.release_group_ids`, `filters.type`, plus `filters.time_range` or `filters.days_back`).
 4. `harness_get(resource_type="release", release_id="...")` for release details.
 5. `harness_list(resource_type="release_execution_phase", filters={ release_id: "..." })` for phase status; same `release_id` for `release_execution_task` and `release_execution_activity`.
 6. `harness_get` on `release_input`, `release_execution_phase_input`, `release_execution_phase_output`, `release_execution_activity_output`, or `release_execution_activity_input` using `release_id` plus `params.phase_identifier` / `params.activity_identifier` / `activity_execution_id` as documented on each resource.
