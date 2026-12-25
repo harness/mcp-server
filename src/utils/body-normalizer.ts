@@ -10,7 +10,8 @@
  * ``ensureYamlWrapper`` for those operations (``"service"`` or ``"infrastructureDefinition"``).
  */
 
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml } from "yaml";
+import { stringifyRuntimeYaml } from "./runtime-yaml.js";
 
 /** Recursively remove null and undefined so they are omitted from JSON. */
 export function stripNulls(obj: unknown): unknown {
@@ -60,13 +61,13 @@ export function ensureYamlField(body: unknown, wrapperKey: string): unknown {
       wrapperKey in (existing as Record<string, unknown>)
         ? existing
         : { [wrapperKey]: existing };
-    return { ...rec, yaml: stringifyYaml(yamlObj) };
+    return { ...rec, yaml: stringifyRuntimeYaml(yamlObj) };
   }
 
   const { yaml: _ignored, ...fields } = rec;
   return {
     ...fields,
-    yaml: stringifyYaml({ [wrapperKey]: fields }),
+    yaml: stringifyRuntimeYaml({ [wrapperKey]: fields }),
   };
 }
 
