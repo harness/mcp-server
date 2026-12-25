@@ -11,6 +11,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Registry } from "../../src/registry/index.js";
 import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
+import type { ToolResult } from "../../src/utils/response-formatter.js";
+import { registerExecuteTool } from "../../src/tools/harness-execute.js";
+import { HarnessApiError } from "../../src/utils/errors.js";
+import { toolHandlerContext } from "../helpers/request-context.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -770,6 +774,465 @@ describe("chaos_probe create — apmProbe (Prometheus)", () => {
 
     expect(call.body.variables).toEqual([]);
     expect(call.body.inputs).toEqual([]);
+  });
+});
+
+describe("chaos_probe APM recommendation flow", () => {
+  let registry: Registry;
+
+  beforeEach(() => {
+    registry = new Registry(makeConfig());
+  });
+
+  it("recommend_apm: POSTs scoped connectorRef + prompt and does not inject scope into the body", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ prompt: "up", succeeded: 1, failed: 0, results: [] });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+      org_id: "default",
+      project_id: "ChaosDev1",
+      body: { connector_ref: "account.prom", prompt: "checkout error rate stays under 1%", top_k: 5, service_id: "checkout" },
+    });
+
+    expect(mockRequest).toHaveBeenCalledOnce();
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/chaos/manager/api/v3/probes/apm/recommendations");
+    expect(call.timeoutMs).toBe(120_000);
+    expect(call.params).toMatchObject({
+      organizationIdentifier: "default",
+      projectIdentifier: "ChaosDev1",
+    });
+    expect(call.body).toEqual({
+      prompt: "checkout error rate stays under 1%",
+      connectorRef: "account.prom",
+      serviceId: "checkout",
+      topK: 5,
+    });
+    expect(call.body).not.toHaveProperty("orgIdentifier");
+    expect(call.body).not.toHaveProperty("projectIdentifier");
+  });
+
+  it("recommend_apm: maps connector_refs with per-connector query filters", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ prompt: "up", succeeded: 1, failed: 0, results: [] });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: {
+        prompt: "latency",
+        connector_refs: [{ connector_ref: "prom", queries: ["http_requests_total", ""] }, "dynatrace"],
+      },
+    });
+
+    expect(mockRequest.mock.calls[0][0].body).toEqual({
+      prompt: "latency",
+      connectorRefs: [
+        { connectorRef: "prom", queries: ["http_requests_total"] },
+        { connectorRef: "dynatrace" },
+      ],
+    });
+  });
+
+  it("recommend_apm: rejects missing prompt and connector", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+    await expect(
+      registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+        org_id: "default",
+        project_id: "p",
+        body: { prompt: "up" },
+      }),
+    ).rejects.toThrow(/connector_ref/);
+    await expect(
+      registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+        org_id: "default",
+        project_id: "p",
+        body: { connector_ref: "prom" },
+      }),
+    ).rejects.toThrow(/prompt is required/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("list_apm_queries: POSTs connectorRef and passes limit only to the extractor", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      succeeded: 1,
+      failed: 0,
+      results: [{ index: 0, connectorRef: "prom", status: 200, totalQueries: 2, queries: [{ id: "up" }, { id: "http_requests_total" }] }],
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", limit: 1 },
+    })) as { results: Array<{ truncated: boolean; shown: number }> };
+
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.path).toBe("/chaos/manager/api/v3/probes/apm/queries");
+    expect(call.params).toMatchObject({ organizationIdentifier: "default", projectIdentifier: "p" });
+    expect(call.body).toEqual({ connectorRef: "prom" });
+    expect(result.results[0]).toMatchObject({ truncated: true, shown: 1 });
+  });
+
+  it("list_apm_queries: applies offset locally and returns the next page cursor", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({
+      succeeded: 1,
+      failed: 0,
+      results: [{ index: 0, connectorRef: "prom", status: 200, totalQueries: 3, queries: [{ id: "q0" }, { id: "q1" }, { id: "q2" }] }],
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", limit: 1, offset: 1 },
+    })) as { results: Array<{ offset: number; shown: number; truncated: boolean; nextOffset: number; queries: Array<{ id: string }> }> };
+
+    expect(mockRequest.mock.calls[0][0].body).toEqual({ connectorRef: "prom" });
+    expect(result.results[0]).toMatchObject({ offset: 1, shown: 1, truncated: true, nextOffset: 2 });
+    expect(result.results[0]!.queries).toEqual([{ id: "q1" }]);
+  });
+
+  it("list_apm_queries: rejects invalid offsets without calling the API", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+
+    for (const offset of [-1, 1.5, "nope", true, false, [], [1], {}]) {
+      await expect(registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
+        org_id: "default",
+        project_id: "p",
+        body: { connector_ref: "prom", offset },
+      })).rejects.toThrow(/offset must be a non-negative integer/);
+    }
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("list_apm_queries: rejects object connector_refs instead of stringifying them", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+
+    await expect(registry.dispatchExecute(client, "chaos_probe", "list_apm_queries", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_refs: [{ connector_ref: "prom" }] },
+    })).rejects.toThrow(/connector_refs\[0\] must be a non-empty string/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("create_apm: POSTs a JSON array and maps snake_case vendor fields", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ created: 1, failed: 0, results: [{ index: 0, status: 201 }] });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "chaos_probe", "create_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: {
+        connector_ref: "account.prom",
+        query: "sum(rate(http_requests_total[5m]))",
+        name: "checkout-error-rate",
+        direction: "upper",
+        application_name: "checkout",
+        result_field: "value",
+        duration_in_min: 5,
+      },
+    });
+
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.method).toBe("POST");
+    expect(call.path).toBe("/chaos/manager/api/v3/probes/apm/create");
+    expect(call.params).toMatchObject({ organizationIdentifier: "default", projectIdentifier: "p" });
+    expect(call.body).toEqual([
+      {
+        name: "checkout-error-rate",
+        query: "sum(rate(http_requests_total[5m]))",
+        connectorRef: "account.prom",
+        direction: "upper",
+        applicationName: "checkout",
+        resultField: "value",
+        durationInMin: 5,
+      },
+    ]);
+    expect(Array.isArray(call.body)).toBe(true);
+    expect(call.body[0]).not.toHaveProperty("orgIdentifier");
+  });
+
+  it("create_apm: accepts probes[] and a user-supplied query without a recommendation", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ created: 1, failed: 0, results: [] });
+    const client = makeClient(mockRequest);
+
+    await registry.dispatchExecute(client, "chaos_probe", "create_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: {
+        probes: [{ connector_ref: "prom", query: "up", name: "custom-up" }],
+      },
+    });
+
+    expect(mockRequest.mock.calls[0][0].body).toEqual([
+      { name: "custom-up", query: "up", connectorRef: "prom" },
+    ]);
+  });
+
+  it("create_apm: rejects a probe with no connector or query", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+    await expect(
+      registry.dispatchExecute(client, "chaos_probe", "create_apm", {
+        org_id: "default",
+        project_id: "p",
+        body: { name: "x" },
+      }),
+    ).rejects.toThrow(/query is required/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("rejects zero numeric options without calling the API", async () => {
+    const mockRequest = vi.fn();
+    const client = makeClient(mockRequest);
+
+    await expect(registry.dispatchExecute(client, "chaos_probe", "recommend_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", prompt: "availability", top_k: 0 },
+    })).rejects.toThrow(/top_k must be an integer from 1 to 10/);
+    await expect(registry.dispatchExecute(client, "chaos_probe", "create_apm", {
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", query: "up", name: "up", duration_in_min: 0 },
+    })).rejects.toThrow(/duration_in_min must be an integer >= 1/);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("chaos_probe APM actions through harness_execute", () => {
+  type Tool = { handler: (...args: unknown[]) => Promise<ToolResult> };
+
+  function setup(mockRequest: ReturnType<typeof vi.fn>, overrides: Partial<Config> = {}) {
+    const tools = new Map<string, Tool>();
+    const server = {
+      server: { getClientCapabilities: () => ({ elicitation: { form: {} } }) },
+      registerTool: vi.fn((name: string, _schema: unknown, handler: Tool["handler"]) => tools.set(name, { handler })),
+    };
+    const config = makeConfig({ HARNESS_TOOLSETS: "chaos", ...overrides });
+    registerExecuteTool(server as never, new Registry(config), makeClient(mockRequest), config);
+    return {
+      mockRequest,
+      call: (args: Record<string, unknown>) =>
+        tools.get("harness_execute")!.handler(args, toolHandlerContext()),
+    };
+  }
+
+  function resultText(result: ToolResult): string {
+    return result.content.map((part) => ("text" in part ? part.text : "")).join("");
+  }
+
+  it("recommend_apm normalizes public body fields and scope", async () => {
+    const t = setup(vi.fn().mockResolvedValue({ prompt: "latency", succeeded: 1, failed: 0, results: [] }));
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "recommend_apm",
+      org_id: "default",
+      project_id: "p",
+      body: {
+        prompt: "latency",
+        connector_refs: [{ connector_ref: "prom", queries: ["http_requests_total"] }],
+        service_id: "checkout",
+        top_k: 5,
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(t.mockRequest.mock.calls[0][0]).toMatchObject({
+      method: "POST",
+      path: "/chaos/manager/api/v3/probes/apm/recommendations",
+      params: { organizationIdentifier: "default", projectIdentifier: "p" },
+      body: {
+        prompt: "latency",
+        connectorRefs: [{ connectorRef: "prom", queries: ["http_requests_total"] }],
+        serviceId: "checkout",
+        topK: 5,
+      },
+    });
+  });
+
+  it("list_apm_queries applies public limit and offset fields locally", async () => {
+    const t = setup(vi.fn().mockResolvedValue({
+      succeeded: 1,
+      failed: 0,
+      results: [{ index: 0, connectorRef: "prom", status: 200, totalQueries: 3, queries: [{ id: "q0" }, { id: "q1" }, { id: "q2" }] }],
+    }));
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "list_apm_queries",
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", limit: 1, offset: 1 },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(t.mockRequest.mock.calls[0][0].body).toEqual({ connectorRef: "prom" });
+    expect(JSON.parse(resultText(result))).toMatchObject({
+      results: [{ offset: 1, shown: 1, truncated: true, nextOffset: 2, queries: [{ id: "q1" }] }],
+    });
+  });
+
+  it("recommend_apm_comparator samples an existing probe in read-only mode with scope in the query", async () => {
+    const recommendation = {
+      probeId: "checkout-errors",
+      comparator: { type: "float", criteria: "<=", value: "2" },
+      source: "llm",
+      direction: "upper",
+      directionSource: "request",
+      lookback: "6h0m0s",
+      stats: { count: 3, min: 0, max: 1, mean: 0.5 },
+      baseline: { typical: 0.5, envelope: 1, typicalStat: "mean", envelopeStat: "max" },
+      reasoning: "Two leaves headroom above the sampled maximum of one.",
+      baselineFailRatio: 0,
+    };
+    const t = setup(vi.fn().mockResolvedValue({ ...recommendation, apmProbe: { prometheusProbeInputs: {} } }), {
+      HARNESS_READ_ONLY: true,
+    });
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "recommend_apm_comparator",
+      org_id: "org1",
+      project_id: "p",
+      body: { probe_id: " checkout-errors ", lookback: " 6h ", projectId: "body-project" },
+    });
+
+    expect(t.mockRequest).toHaveBeenCalledOnce();
+    expect(t.mockRequest.mock.calls[0][0]).toMatchObject({
+      method: "POST",
+      path: "/chaos/manager/api/v3/probes/apm/comparator",
+      timeoutMs: 120_000,
+      retryPolicy: "safe",
+      params: { organizationIdentifier: "org1", projectIdentifier: "p" },
+    });
+    expect(t.mockRequest.mock.calls[0][0].body).toEqual({ probeId: "checkout-errors", lookback: "6h" });
+    expect(result.isError).toBeUndefined();
+    expect(result).not.toHaveProperty("inputRequests");
+    expect(JSON.parse(resultText(result))).toEqual({
+      ...recommendation,
+      openInHarness: "https://app.harness.io/ng/account/test-account/module/chaos/orgs/org1/projects/p/settings/chaos/probes/checkout-errors",
+    });
+  });
+
+  it("recommend_apm_comparator omits an unspecified lookback and returns runtime input fallback", async () => {
+    const recommendation = {
+      probeId: "checkout-errors",
+      comparator: { type: "float", criteria: "<+input>", value: "<+input>" },
+      source: "input",
+      stats: { count: 0 },
+      lookback: "1h0m0s",
+      fallback: "No data to compute a comparator.",
+    };
+    const t = setup(vi.fn().mockResolvedValue(recommendation));
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "recommend_apm_comparator",
+      body: { probeId: "checkout-errors" },
+    });
+
+    expect(t.mockRequest.mock.calls[0][0]).toMatchObject({
+      params: { organizationIdentifier: "default", projectIdentifier: "test-project" },
+    });
+    expect(t.mockRequest.mock.calls[0][0].body).toEqual({ probeId: "checkout-errors" });
+    expect(JSON.parse(resultText(result))).toEqual({
+      ...recommendation,
+      openInHarness: "https://app.harness.io/ng/account/test-account/module/chaos/orgs/default/projects/test-project/settings/chaos/probes/checkout-errors",
+    });
+  });
+
+  it.each([
+    [undefined, /probe_id is required/],
+    [{ probeId: "  " }, /probe_id is required/],
+    [{ probe_id: false }, /probe_id is required/],
+    [{ probe_id: "checkout-errors", lookback: 0 }, /lookback must be a duration string/],
+  ])("recommend_apm_comparator rejects invalid body %j before calling the API", async (body, error) => {
+    const t = setup(vi.fn());
+    const result = await t.call({ resource_type: "chaos_probe", action: "recommend_apm_comparator", body });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toMatch(error);
+    expect(t.mockRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [400, "lookback must be between 5m0s and 24h0m0s"],
+    [404, "probe not found"],
+    [405, "APM recommendations are disabled for this account"],
+  ])("recommend_apm_comparator surfaces HTTP %i as an actionable error", async (status, message) => {
+    const t = setup(vi.fn().mockRejectedValue(new HarnessApiError(message, status)));
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "recommend_apm_comparator",
+      body: { probeId: "checkout-errors" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain(message);
+    expect(t.mockRequest).toHaveBeenCalledOnce();
+  });
+
+  it("create_apm normalizes public input and proceeds as low_write without a confirmation response", async () => {
+    const t = setup(vi.fn().mockResolvedValue({ created: 1, failed: 0, results: [{ index: 0, status: 201 }] }));
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "create_apm",
+      org_id: "default",
+      project_id: "p",
+      body: {
+        connector_ref: "account.prom",
+        query: "sum(rate(http_requests_total[5m]))",
+        name: "checkout-error-rate",
+        direction: "upper",
+        application_name: "checkout",
+        result_field: "value",
+        duration_in_min: 5,
+      },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(result).not.toHaveProperty("inputRequests");
+    expect(t.mockRequest).toHaveBeenCalledOnce();
+    expect(t.mockRequest.mock.calls[0][0]).toMatchObject({
+      method: "POST",
+      path: "/chaos/manager/api/v3/probes/apm/create",
+      params: { organizationIdentifier: "default", projectIdentifier: "p" },
+      body: [{
+        name: "checkout-error-rate",
+        query: "sum(rate(http_requests_total[5m]))",
+        connectorRef: "account.prom",
+        direction: "upper",
+        applicationName: "checkout",
+        resultField: "value",
+        durationInMin: 5,
+      }],
+    });
+  });
+
+  it("create_apm is blocked by read-only mode before confirmation or API I/O", async () => {
+    const t = setup(vi.fn(), { HARNESS_READ_ONLY: true });
+
+    const result = await t.call({
+      resource_type: "chaos_probe",
+      action: "create_apm",
+      org_id: "default",
+      project_id: "p",
+      body: { connector_ref: "prom", query: "up", name: "up" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toMatch(/Read-only mode is enabled/);
+    expect(result).not.toHaveProperty("inputRequests");
+    expect(t.mockRequest).not.toHaveBeenCalled();
   });
 });
 

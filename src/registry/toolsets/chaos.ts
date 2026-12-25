@@ -14,6 +14,10 @@ import {
   chaosOnboardingListExtract,
   chaosPipelineOnboardingListExtract,
   chaosProbeListExtract,
+  chaosApmRecommendationsExtract,
+  chaosApmQueriesExtract,
+  chaosApmComparatorExtract,
+  chaosApmCreateExtract,
   chaosInfraListExtract,
   chaosK8sInfraListExtract,
   chaosLoadTestListExtract,
@@ -122,6 +126,14 @@ import {
   // Action descriptions
   descRunExperiment, descStopExperiment, descDeleteExperiment,
   descEnableProbe, descVerifyProbe,
+  descRecommendApmProbe, descListApmProbeQueries, descRecommendApmComparator, descCreateApmProbe,
+  descBodyRecommendApm, descBodyListApmQueries, descBodyRecommendApmComparator, descBodyCreateApm,
+  descApmComparatorProbeId,
+  descApmConnectorRef, descApmConnectorRefs, descApmListConnectorRefs, descApmPrompt, descApmTopK,
+  descApmServiceId, descApmGcp, descApmQueryLimit, descApmQueryOffset, descApmQuery, descApmProbeName,
+  descApmProbeId, descApmDirection, descApmAggregation, descApmResultField,
+  descApmApplicationName, descApmLookback, descApmDurationInMin, descApmComparator,
+  descApmCreateProbes,
   descCreateFromTemplate,
   descListRevisions, descListExperimentTemplateRevisions, descGetVariables, descGetYaml, descCompareRevisions,
   descRunLoadtest, descStopLoadtest, descCheckK8sHealth, descEstimateWorkers, descConvertHar,
@@ -526,6 +538,215 @@ function coerceBody(input: Record<string, unknown>): Record<string, unknown> {
     }
   }
   return raw as Record<string, unknown>;
+}
+
+const APM_PROBE_TIMEOUT_MS = 120_000;
+const MAX_APM_CONNECTORS = 5;
+const MAX_APM_PROBES_PER_CREATE = 25;
+
+function trimString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function asStringList(value: unknown): string[] {
+  if (value == null || value === "") return [];
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  return String(value).split(",").map((item) => item.trim()).filter(Boolean);
+}
+
+function apmGcpTarget(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const g = value as Record<string, unknown>;
+  const serviceAccountKeyRef = trimString(g.service_account_key_ref ?? g.serviceAccountKeyRef);
+  if (!serviceAccountKeyRef) {
+    throw new Error("gcp.service_account_key_ref is required for GCP Cloud Monitoring.");
+  }
+  const projectId = trimString(g.project_id ?? g.projectId);
+  return { serviceAccountKeyRef, ...(projectId ? { projectId } : {}) };
+}
+
+function apmConnectorSources(body: Record<string, unknown>): Array<Record<string, unknown>> {
+  const shorthand = trimString(body.connector_ref ?? body.connectorRef);
+  const raw = body.connector_refs ?? body.connectorRefs;
+  if (shorthand && raw != null) {
+    throw new Error("send either connector_ref or connector_refs, not both");
+  }
+  if (shorthand) return [{ connectorRef: shorthand }];
+  if (raw == null) return [];
+  const items = Array.isArray(raw) ? raw : [raw];
+  return items.map((item, i) => {
+    if (typeof item === "string") {
+      const connectorRef = item.trim();
+      if (!connectorRef) throw new Error(`connector_refs[${i}] is empty`);
+      return { connectorRef };
+    }
+    if (!item || typeof item !== "object") {
+      throw new Error(`connector_refs[${i}] must be a string or { connector_ref, queries? }`);
+    }
+    const rec = item as Record<string, unknown>;
+    const connectorRef = trimString(rec.connector_ref ?? rec.connectorRef);
+    if (!connectorRef) throw new Error(`connector_refs[${i}].connector_ref is required`);
+    const queries = asStringList(rec.queries);
+    return queries.length > 0 ? { connectorRef, queries } : { connectorRef };
+  });
+}
+
+function buildApmRecommendBody(input: Record<string, unknown>): Record<string, unknown> {
+  const b = coerceBody(input);
+  const prompt = trimString(b.prompt);
+  if (!prompt) throw new Error("prompt is required: the natural-language check to rank queries against.");
+  const sources = apmConnectorSources(b);
+  const gcp = apmGcpTarget(b.gcp);
+  if (sources.length === 0 && !gcp) {
+    throw new Error("connector_ref (or connector_refs or gcp) is required.");
+  }
+  const total = sources.length + (gcp ? 1 : 0);
+  if (total > MAX_APM_CONNECTORS) {
+    throw new Error(`at most ${MAX_APM_CONNECTORS} connectors per request (gcp counts as one).`);
+  }
+  const topKRaw = b.top_k ?? b.topK;
+  const topK = typeof topKRaw === "number" ? topKRaw : topKRaw != null && topKRaw !== "" ? Number(topKRaw) : undefined;
+  if (topK != null && (!Number.isInteger(topK) || topK < 1 || topK > 10)) {
+    throw new Error("top_k must be an integer from 1 to 10.");
+  }
+  const serviceId = trimString(b.service_id ?? b.serviceId);
+  const body: Record<string, unknown> = { prompt };
+  if (sources.length === 1 && !("queries" in sources[0]!) && !gcp) {
+    body.connectorRef = sources[0]!.connectorRef;
+  } else if (sources.length > 0) {
+    body.connectorRefs = sources;
+  }
+  if (gcp) body.gcp = gcp;
+  if (serviceId) body.serviceId = serviceId;
+  if (topK != null) body.topK = topK;
+  return body;
+}
+
+function apmConnectorRefList(value: unknown): string[] {
+  if (value == null || value === "") return [];
+  if (!Array.isArray(value) && typeof value !== "string") {
+    throw new Error("connector_refs must be a string or an array of non-empty strings");
+  }
+  const items = Array.isArray(value) ? value : value.split(",");
+  return items.map((item, i) => {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new Error(`connector_refs[${i}] must be a non-empty string`);
+    }
+    return item.trim();
+  });
+}
+
+function buildApmListQueriesBody(input: Record<string, unknown>): Record<string, unknown> {
+  const b = coerceBody(input);
+  const shorthand = trimString(b.connector_ref ?? b.connectorRef);
+  const refs = apmConnectorRefList(b.connector_refs ?? b.connectorRefs);
+  if (shorthand && refs.length > 0) {
+    throw new Error("send either connector_ref or connector_refs, not both");
+  }
+  const connectorRefs = shorthand ? [shorthand] : refs;
+  if (connectorRefs.length === 0) throw new Error("connector_ref (or connector_refs) is required.");
+  if (connectorRefs.length > MAX_APM_CONNECTORS) {
+    throw new Error(`at most ${MAX_APM_CONNECTORS} connectors per request.`);
+  }
+  const rawOffset = b.offset;
+  if (rawOffset != null && rawOffset !== "") {
+    if (typeof rawOffset !== "number" && typeof rawOffset !== "string") {
+      throw new Error("offset must be a non-negative integer.");
+    }
+    const offset = typeof rawOffset === "number" ? rawOffset : Number(rawOffset);
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new Error("offset must be a non-negative integer.");
+    }
+  }
+  return connectorRefs.length === 1
+    ? { connectorRef: connectorRefs[0] }
+    : { connectorRefs };
+}
+
+function buildApmComparatorBody(input: Record<string, unknown>): Record<string, unknown> {
+  const b = coerceBody(input);
+  const probeId = trimString(b?.probe_id ?? b?.probeId);
+  if (!probeId) throw new Error("probe_id is required: use the identifier of an existing APM probe.");
+  if (b.lookback != null && typeof b.lookback !== "string") {
+    throw new Error('lookback must be a duration string, e.g. "1h".');
+  }
+  const lookback = trimString(b.lookback);
+  return { probeId, ...(lookback ? { lookback } : {}) };
+}
+
+function apmCreateProbeItem(raw: Record<string, unknown>, index: number): Record<string, unknown> {
+  const name = trimString(raw.name);
+  const query = trimString(raw.query);
+  const connectorRef = trimString(raw.connector_ref ?? raw.connectorRef);
+  const gcp = raw.gcp != null ? apmGcpTarget(raw.gcp) : undefined;
+  if (!name) throw new Error(`probes[${index}].name is required`);
+  if (!query) throw new Error(`probes[${index}].query is required`);
+  if (!connectorRef && !gcp) throw new Error(`probes[${index}].connector_ref (or gcp) is required`);
+  const probeId = trimString(raw.probe_id ?? raw.probeId);
+  const description = trimString(raw.description);
+  const tags = asStringList(raw.tags);
+  const direction = trimString(raw.direction);
+  const lookback = trimString(raw.lookback);
+  const applicationName = trimString(raw.application_name ?? raw.applicationName);
+  const resultField = trimString(raw.result_field ?? raw.resultField);
+  const aggregation = trimString(raw.aggregation);
+  const durationRaw = raw.duration_in_min ?? raw.durationInMin;
+  const durationInMin = typeof durationRaw === "number" ? durationRaw : durationRaw != null && durationRaw !== "" ? Number(durationRaw) : undefined;
+  const infrastructureType = trimString(raw.infrastructure_type ?? raw.infrastructureType);
+  const item: Record<string, unknown> = { name, query };
+  if (connectorRef) item.connectorRef = connectorRef;
+  if (gcp) item.gcp = gcp;
+  if (probeId) item.probeId = probeId;
+  if (description) item.description = description;
+  if (tags.length > 0) item.tags = tags;
+  if (raw.comparator != null) item.comparator = raw.comparator;
+  if (direction) item.direction = direction;
+  if (lookback) item.lookback = lookback;
+  if (applicationName) item.applicationName = applicationName;
+  if (resultField) item.resultField = resultField;
+  if (aggregation) item.aggregation = aggregation;
+  if (durationInMin != null) {
+    if (!Number.isInteger(durationInMin) || durationInMin < 1) {
+      throw new Error(`probes[${index}].duration_in_min must be an integer >= 1`);
+    }
+    item.durationInMin = durationInMin;
+  }
+  if (infrastructureType) item.infrastructureType = infrastructureType;
+  if (raw.run_properties != null || raw.runProperties != null) {
+    item.runProperties = raw.run_properties ?? raw.runProperties;
+  }
+  return item;
+}
+
+function parseJsonBody(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Invalid JSON in 'body': ${detail}. Pass 'body' as an object, array, or a valid JSON-encoded string.`,
+    );
+  }
+}
+
+function buildApmCreateBody(input: Record<string, unknown>): Record<string, unknown>[] {
+  const parsed = parseJsonBody(input.body ?? input);
+  const items: unknown[] = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray((parsed as Record<string, unknown>).probes)
+      ? (parsed as Record<string, unknown>).probes as unknown[]
+      : [parsed];
+  if (items.length === 0) throw new Error("at least one probe is required (name + query + connector_ref).");
+  if (items.length > MAX_APM_PROBES_PER_CREATE) {
+    throw new Error(`at most ${MAX_APM_PROBES_PER_CREATE} probes per request.`);
+  }
+  return items.map((item, i) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`probes[${i}] must be an object`);
+    }
+    return apmCreateProbeItem(item as Record<string, unknown>, i);
+  });
 }
 
 const MAX_RISK_SCAN_FINDINGS = 100;
@@ -2226,6 +2447,10 @@ export const chaosToolset: ToolsetDefinition = {
         { name: "sort_ascending", description: descSortAsc, type: "boolean" as const },
         { name: "entity_type", description: descEntityTypeProbe },
       ],
+      relatedResources: [
+        { resourceType: "connector", relationship: "uses", description: "APM probes use a Harness observability connector. List with include_all_connectors_available_at_scope=true and type Prometheus|Dynatrace|AppDynamics|SignalFX|NewRelic|Datadog|Splunk, then recommend_apm / list_apm_queries / create_apm." },
+        { resourceType: "chaos_service", relationship: "associates", description: "Optional service_id on recommend_apm so ranking can filter queries to a discovered workload." },
+      ],
       operations: {
         list: {
           method: "GET",
@@ -2727,6 +2952,99 @@ export const chaosToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           actionDescription: descGetProbeManifest,
           bodySchema: { description: descBodyNoBody, fields: [] },
+        },
+        recommend_apm: {
+          method: "POST",
+          path: `${CHAOS}/v3/probes/apm/recommendations`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          skipScopeBodyInjection: true,
+          timeoutMs: APM_PROBE_TIMEOUT_MS,
+          userFixableStatuses: [405],
+          bodyBuilder: buildApmRecommendBody,
+          responseExtractor: chaosApmRecommendationsExtract,
+          actionDescription: descRecommendApmProbe,
+          bodySchema: {
+            description: descBodyRecommendApm,
+            fields: [
+              { name: "prompt", type: "string", required: true, description: descApmPrompt },
+              { name: "connector_ref", type: "string", required: false, description: descApmConnectorRef },
+              { name: "connector_refs", type: "array", required: false, description: descApmConnectorRefs },
+              { name: "gcp", type: "object", required: false, description: descApmGcp },
+              { name: "service_id", type: "string", required: false, description: descApmServiceId },
+              { name: "top_k", type: "number", required: false, description: descApmTopK },
+            ],
+          },
+        },
+        list_apm_queries: {
+          method: "POST",
+          path: `${CHAOS}/v3/probes/apm/queries`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          skipScopeBodyInjection: true,
+          timeoutMs: APM_PROBE_TIMEOUT_MS,
+          userFixableStatuses: [405],
+          bodyBuilder: buildApmListQueriesBody,
+          responseExtractor: chaosApmQueriesExtract,
+          actionDescription: descListApmProbeQueries,
+          bodySchema: {
+            description: descBodyListApmQueries,
+            fields: [
+              { name: "connector_ref", type: "string", required: false, description: descApmConnectorRef },
+              { name: "connector_refs", type: "array", required: false, itemType: "string", description: descApmListConnectorRefs },
+              { name: "limit", type: "number", required: false, description: descApmQueryLimit },
+              { name: "offset", type: "number", required: false, description: descApmQueryOffset },
+            ],
+          },
+        },
+        recommend_apm_comparator: {
+          method: "POST",
+          path: `${CHAOS}/v3/probes/apm/comparator`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          skipScopeBodyInjection: true,
+          timeoutMs: APM_PROBE_TIMEOUT_MS,
+          userFixableStatuses: [405],
+          bodyBuilder: buildApmComparatorBody,
+          responseExtractor: chaosApmComparatorExtract,
+          actionDescription: descRecommendApmComparator,
+          bodySchema: {
+            description: descBodyRecommendApmComparator,
+            fields: [
+              { name: "probeId", type: "string", required: true, description: descApmComparatorProbeId },
+              { name: "lookback", type: "string", required: false, description: descApmLookback },
+            ],
+          },
+        },
+        create_apm: {
+          method: "POST",
+          path: `${CHAOS}/v3/probes/apm/create`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          skipScopeBodyInjection: true,
+          timeoutMs: APM_PROBE_TIMEOUT_MS,
+          userFixableStatuses: [405],
+          bodyBuilder: buildApmCreateBody,
+          responseExtractor: chaosApmCreateExtract,
+          actionDescription: descCreateApmProbe,
+          bodySchema: {
+            description: descBodyCreateApm,
+            fields: [
+              { name: "connector_ref", type: "string", required: false, description: descApmConnectorRef },
+              { name: "gcp", type: "object", required: false, description: descApmGcp },
+              { name: "query", type: "string", required: false, description: descApmQuery },
+              { name: "name", type: "string", required: false, description: descApmProbeName },
+              { name: "probe_id", type: "string", required: false, description: descApmProbeId },
+              { name: "description", type: "string", required: false, description: "Free-form probe description." },
+              { name: "tags", type: "array", required: false, itemType: "string", description: "Tags array or comma-separated string." },
+              { name: "direction", type: "string", required: false, description: descApmDirection },
+              { name: "aggregation", type: "string", required: false, description: descApmAggregation },
+              { name: "result_field", type: "string", required: false, description: descApmResultField },
+              { name: "application_name", type: "string", required: false, description: descApmApplicationName },
+              { name: "lookback", type: "string", required: false, description: descApmLookback },
+              { name: "duration_in_min", type: "number", required: false, description: descApmDurationInMin },
+              { name: "infrastructure_type", type: "string", required: false, description: "Kubernetes | KubernetesV2 | Linux | Windows | Container. Default Kubernetes." },
+              { name: "comparator", type: "object", required: false, description: descApmComparator },
+              { name: "run_properties", type: "object", required: false, description: descRunPropertiesField },
+              { name: "probes", type: "array", required: false, description: descApmCreateProbes },
+            ],
+          },
         },
       },
     },
