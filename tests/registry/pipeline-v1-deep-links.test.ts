@@ -21,7 +21,6 @@ function makeV1Config(): Config {
     HARNESS_API_TIMEOUT_MS: 5000,
     HARNESS_MAX_RETRIES: 0,
     LOG_LEVEL: "error",
-    HARNESS_PIPELINE_VERSION: "1",
   } as Config;
 }
 

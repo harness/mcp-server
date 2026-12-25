@@ -64,7 +64,6 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     HARNESS_MCP_ALLOWED_HOSTS: undefined,
     HARNESS_FME_BASE_URL: "https://api.split.io",
     HARNESS_LOG_UNSAFE_BODIES: false,
-    HARNESS_PIPELINE_VERSION: "0",
     HARNESS_AUDIT_FILE: undefined,
     HARNESS_AUDIT_WEBHOOK_URL: undefined,
     HARNESS_AUDIT_WEBHOOK_TOKEN: undefined,
@@ -91,20 +90,33 @@ function setupResource(configOverrides: Partial<Config> = {}) {
     makeConfig(configOverrides),
   );
 
-  const template = resourceTemplates.at(-1);
-  if (!template) {
-    throw new Error("Expected pipeline YAML resource template to be registered");
+  const template = resourceTemplates.at(-2);
+  const v1Template = resourceTemplates.at(-1);
+  if (!template || !v1Template) {
+    throw new Error("Expected v0 and v1 pipeline YAML resource templates to be registered");
   }
 
   const readHandler = server.registerResource.mock.calls[0][3] as (uri: URL) => Promise<ResourceReadResult>;
+  const v1ReadHandler = server.registerResource.mock.calls[1][3] as (uri: URL) => Promise<ResourceReadResult>;
 
-  return { client, registry, server, template, readHandler };
+  return { client, registry, server, template, v1Template, readHandler, v1ReadHandler };
 }
 
 describe("pipeline-yaml resource", () => {
   beforeEach(() => {
     resourceTemplates.length = 0;
     vi.clearAllMocks();
+  });
+
+  it("registers explicit v0 and v1 resource templates", () => {
+    const { server, template, v1Template } = setupResource();
+
+    expect(server.registerResource.mock.calls.map((call) => call[0])).toEqual([
+      "pipeline-yaml",
+      "pipeline-v1-yaml",
+    ]);
+    expect(template.uriTemplate).toBe("pipeline:///{pipelineId}");
+    expect(v1Template.uriTemplate).toBe("pipeline-v1:///{pipelineId}");
   });
 
   it("skips project-scoped discovery when default project is missing", async () => {
@@ -204,11 +216,11 @@ describe("pipeline-yaml resource", () => {
     expect(registry.dispatch).toHaveBeenCalled();
   });
 
-  it("uses pipeline_v1 resource type when HARNESS_PIPELINE_VERSION is v1", async () => {
-    const { registry, template } = setupResource({ HARNESS_PIPELINE_VERSION: "1" });
-    registry.dispatch.mockResolvedValue({ items: [{ identifier: "v1-pipe", name: "V1 Pipe" }] });
+  it("lists v1 pipelines through the explicit v1 resource", async () => {
+    const { registry, v1Template } = setupResource();
+    registry.dispatch.mockResolvedValue({ items: [{ id: "v1-pipe", name: "V1 Pipe" }] });
 
-    const result = await template.list();
+    const result = await v1Template.list();
 
     expect(registry.getResource).toHaveBeenCalledWith("pipeline_v1");
     expect(registry.dispatch).toHaveBeenCalledWith(
@@ -218,6 +230,27 @@ describe("pipeline-yaml resource", () => {
       expect.objectContaining({ size: 20, page: 0 }),
       { tool: "pipeline_yaml_resource" },
     );
-    expect(result.resources).toEqual([{ uri: "pipeline:///v1-pipe", name: "V1 Pipe" }]);
+    expect(result.resources).toEqual([{ uri: "pipeline-v1:///v1-pipe", name: "V1 Pipe" }]);
+  });
+
+  it("reads pipeline_yaml from the explicit v1 resource", async () => {
+    const { client, registry, v1ReadHandler } = setupResource();
+    const yaml = "pipeline:\n  id: v1-pipe\n  name: V1 Pipe\n  stages: []\n";
+    registry.dispatch.mockResolvedValue({ pipeline_yaml: yaml });
+
+    const result = await v1ReadHandler(new URL("pipeline-v1:///org/project/v1-pipe"));
+
+    expect(registry.dispatch).toHaveBeenCalledWith(
+      client,
+      "pipeline_v1",
+      "get",
+      { pipeline_id: "v1-pipe", org_id: "org", project_id: "project" },
+      { tool: "pipeline_yaml_resource" },
+    );
+    expect(result.contents[0]).toMatchObject({
+      uri: "pipeline-v1:///org/project/v1-pipe",
+      mimeType: "application/x-yaml",
+      text: yaml,
+    });
   });
 });

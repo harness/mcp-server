@@ -36,7 +36,6 @@ async function main() {
     ...baseConfig,
     ...(process.env.HARNESS_TOOLSETS ? { HARNESS_TOOLSETS: process.env.HARNESS_TOOLSETS } : {}),
     ...(process.env.HARNESS_READ_ONLY ? { HARNESS_READ_ONLY: process.env.HARNESS_READ_ONLY === "true" } : {}),
-    ...(process.env.HARNESS_PIPELINE_VERSION ? { HARNESS_PIPELINE_VERSION: process.env.HARNESS_PIPELINE_VERSION } : {}),
     ...(process.env.HARNESS_MCP_SKILLS ? { HARNESS_MCP_SKILLS: process.env.HARNESS_MCP_SKILLS } : {}),
   };
 
@@ -131,7 +130,6 @@ async function main() {
     LOG_LEVEL: "error",
     ...(process.env.HARNESS_TOOLSETS ? { HARNESS_TOOLSETS: process.env.HARNESS_TOOLSETS } : {}),
     ...(process.env.HARNESS_READ_ONLY ? { HARNESS_READ_ONLY: process.env.HARNESS_READ_ONLY } : {}),
-    ...(process.env.HARNESS_PIPELINE_VERSION ? { HARNESS_PIPELINE_VERSION: process.env.HARNESS_PIPELINE_VERSION } : {}),
     ...(process.env.HARNESS_MCP_SKILLS ? { HARNESS_MCP_SKILLS: process.env.HARNESS_MCP_SKILLS } : {}),
   };
 
