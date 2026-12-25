@@ -115,4 +115,16 @@ describe("trigger YAML string bodies keep the caller's quoting", () => {
       },
     });
   });
+
+  it.each(['""', "false", "0"])("keeps pipelineIdentifier %s in the trigger, as a JSON body does", async (value) => {
+    const yaml = `trigger:\n  identifier: t\n  pipelineIdentifier: ${value}\npipelineIdentifier: other\n`;
+    const sent = [];
+    for (const body of [yaml, YAML.parse(yaml)]) {
+      const { registry, client, sentBody } = setup();
+      await registry.dispatch(client, "trigger", "create", { pipeline_id: "p", body });
+      sent.push(readAsHarness(sentBody()));
+    }
+    expect(sent[0]).toEqual({ trigger: { identifier: "t", pipelineIdentifier: YAML.parse(value) } });
+    expect(sent[0]).toEqual(sent[1]);
+  });
 });
