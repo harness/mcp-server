@@ -4,6 +4,7 @@ import { ngExtract, pipelineGetExtract, pageExtract, passthrough, v1ListExtract,
 import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
 import { stringifyRuntimeYaml } from "../../utils/runtime-yaml.js";
+import { wrapTriggerYaml } from "../../utils/trigger-yaml.js";
 import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import { assertProjectScopeOnly, pipelineV1BasePathFromScope, pipelineV1ItemPath, SCOPE_BEHAVIOR_DOC } from "../scope-utils.js";
@@ -80,21 +81,7 @@ function buildTriggerYaml(input: Record<string, unknown>): string {
   const { body } = input;
   if (body == null || body === "") return "";
   const normalized = normalizeTriggerBody(body, input);
-  if (typeof body !== "string") return stringifyRuntimeYaml(normalized);
-
-  // Edit the caller's YAML in place: writing it again from parsed values would lose the quotes
-  // that tell "No" (a string) from No (false).
-  const doc: YAML.Document = YAML.parseDocument(body);
-  if (YAML.isCollection(doc.get("trigger"))) {
-    const sibling = doc.get("pipelineIdentifier", true);
-    if (sibling && !doc.getIn(["trigger", "pipelineIdentifier"])) {
-      doc.setIn(["trigger", "pipelineIdentifier"], sibling);
-    }
-    doc.delete("pipelineIdentifier");
-  } else {
-    doc.contents = doc.createNode({ trigger: doc.contents });
-  }
-  return doc.toString();
+  return typeof body === "string" ? wrapTriggerYaml(body) : stringifyRuntimeYaml(normalized);
 }
 
 // ---------------------------------------------------------------------------
