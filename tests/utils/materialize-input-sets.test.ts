@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import YAML from "yaml";
 import type { HarnessClient } from "../../src/client/harness-client.js";
 import { HarnessApiError } from "../../src/utils/errors.js";
 import {
@@ -138,6 +139,37 @@ describe("materializeInputSetsToRuntimeYaml", () => {
     expect(yaml).toContain("env");
     expect(yaml).toContain("prod");
     expect(yaml).not.toContain("dev");
+  });
+
+  async function materializeVariables(variables: string): Promise<string> {
+    const inputSetYaml = `inputSet:\n  pipeline:\n    identifier: my-pipe\n    variables:\n${variables}`;
+    const client = makeClient(vi.fn().mockResolvedValueOnce({ status: "SUCCESS", data: { inputSetYaml } }));
+    return (await materializeInputSetsToRuntimeYaml(client, { ...baseParams, inputSetIds: ["set-a"] }))!;
+  }
+
+  it.each(["Yes", "No", "on", "OFF", "y", "N", "010", "1_000", "12:30", "2026-12-24"])(
+    "keeps the string %s a string for a YAML 1.1 reader",
+    async (value) => {
+      const yaml = await materializeVariables(`      - name: x\n        value: "${value}"\n`);
+      expect(YAML.parse(yaml, { version: "1.1" }).pipeline.variables).toEqual([{ name: "x", value }]);
+      expect(YAML.parse(yaml).pipeline.variables).toEqual([{ name: "x", value }]);
+    },
+  );
+
+  it("leaves real scalars, ordinary strings and merge keys unquoted", async () => {
+    const yaml = await materializeVariables(`      - &base
+        flag: false
+        count: 10
+        empty: null
+        text: main
+      - <<: *base
+        name: x
+`);
+    expect(yaml).toContain("flag: false\n");
+    expect(yaml).toContain("count: 10\n");
+    expect(yaml).toContain("empty: null\n");
+    expect(yaml).toContain("text: main\n");
+    expect(yaml).toMatch(/^\s+(- )?<<: \*/m);
   });
 
   it("throws HarnessApiError when input set GET returns ERROR status", async () => {

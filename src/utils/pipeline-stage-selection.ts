@@ -1,5 +1,6 @@
 import YAML from "yaml";
 import { asRecord, asString } from "./type-guards.js";
+import { stringifyRuntimeYaml } from "./runtime-yaml.js";
 
 export function readStageSelection(input: Record<string, unknown>): string[] | undefined {
   const ids = input.stage_identifiers;
@@ -59,7 +60,7 @@ export function selectRuntimeStageInputs(yaml: string, ids: readonly string[]): 
   if (!Array.isArray(pipeline?.stages)) return yaml;
   const { stages, ...shared } = pipeline;
   const selected = selectEntries(stages, id => ids.includes(id));
-  return YAML.stringify({
+  return stringifyRuntimeYaml({
     ...root,
     pipeline: { ...shared, ...(selected.length ? { stages: selected } : {}) },
   });
@@ -117,5 +118,5 @@ export function alignRuntimeInputSetStages(templateYaml: string, baseYaml: strin
   if (Array.isArray(pipeline.stages)) {
     stages.push(...selectEntries(pipeline.stages, id => !templateIds.has(id)));
   }
-  return YAML.stringify({ ...base, pipeline: { ...pipeline, stages } });
+  return stringifyRuntimeYaml({ ...base, pipeline: { ...pipeline, stages } });
 }
