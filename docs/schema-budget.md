@@ -189,6 +189,18 @@ Measured through the public `harness_describe(resource_type=...)` handler on the
 | `vibe_onboarding` | 4,763 B | 4,763 B | 0 B |
 | `vibe_deployment` | 2,366 B | 4,445 B | +2,079 B |
 
+## Vibe Mode v2 config describe cost
+
+Measured through the public `harness_describe(resource_type=...)` handler on the operations base and this PR head. `vibe_app_config` was not registered on the base.
+
+| resource | operations base | this PR | delta |
+|---|---:|---:|---:|
+| `vibe_space` | 863 B | 863 B | 0 B |
+| `vibe_app` | 9,827 B | 9,827 B | 0 B |
+| `vibe_app_config` | not registered | 2,619 B | +2,619 B |
+| `vibe_onboarding` | 4,763 B | 4,766 B | +3 B |
+| `vibe_deployment` | 4,445 B | 4,445 B | 0 B |
+
 ## Not done / ideas
 
 - Required-field hints in error messages so a failed write is self-correcting.
