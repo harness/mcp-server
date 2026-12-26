@@ -727,6 +727,7 @@ describe("Vibe Mode v2 response projections", () => {
       expect(vibeFrameworkDetectExtract({ status: "READY", framework, error: null })).not.toHaveProperty("framework");
     }
     expect(vibeFrameworkDetectExtract({ status: "FAILED", framework: null, error: "Detection failed" })).toEqual({ status: "FAILED", error: "Detection failed", next: "Omit framework when creating onboarding to use backend detection." });
+    expect(vibeFrameworkDetectExtract({ status: "READY", framework: [{ id: "nextjs", detected: true }], db: [{ type: "supabase", supported: true }, { type: "neon-postgres", supported: false }] })).toMatchObject({ db: [{ type: "supabase", supported: true }, { type: "neon-postgres", supported: false }] });
   });
 
   it("keeps only the last 200 log lines and points to the download action", () => {
