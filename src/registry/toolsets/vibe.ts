@@ -173,15 +173,16 @@ function validateVibeAppUpdateInput(input: Readonly<Record<string, unknown>>): v
     const name = requiredString(body.name, "body.name");
     if (name.length > 63) throw new Error("body.name must be at most 63 characters.");
   }
-  if (body.description !== undefined) {
-    if (typeof body.description !== "string") throw new Error("body.description must be a string.");
+  if (body.description !== undefined && body.description !== null) {
+    if (typeof body.description !== "string") throw new Error("body.description must be a string or null.");
     if (body.description.length > 512) throw new Error("body.description must be at most 512 characters.");
   }
 }
 
 function vibeAppUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
-  validateVibeAppUpdateInput(input);
   const body = objectBody(input);
+  if (body.description === null) body.description = "";
+  validateVibeAppUpdateInput(input);
   return {
     ...(body.name !== undefined ? { name: body.name } : {}),
     ...(body.description !== undefined ? { description: body.description } : {}),
@@ -396,19 +397,23 @@ function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSp
       if (action === "onboard") return `Starts onboarding for Vibe app ${app}; a preview is built before any production gate is reached.`;
       if (action === "deployment_approve" || action === "deployment_reject") {
         const gate = input.gate === "security" ? "security" : "publish";
-        if (action === "deployment_approve") return `Approves the ${gate} gate for the deployment of Vibe app ${app}; deployment continues, so poll its status for the next gate or outcome.`;
-        return `Rejects the ${gate} gate for the deployment of Vibe app ${app}; deployment ends without publishing that version to production.`;
+        const deployment = String(input.deployment_id ?? input.resource_id);
+        if (action === "deployment_approve") return `Approves the ${gate} gate for deployment ${deployment} of Vibe app ${app}; deployment continues, so poll its status for the next gate or outcome.`;
+        return `Rejects the ${gate} gate for deployment ${deployment} of Vibe app ${app}; deployment ends without publishing that version to production.`;
       }
       if (action === "approve" || action === "reject") {
         const gate = input.gate === "security" ? "security" : "publish";
         if (action === "approve") return `Approves the ${gate} gate for Vibe app ${app}; onboarding continues, so poll its status for the next gate or outcome.`;
         return `Rejects the ${gate} gate for Vibe app ${app}; onboarding ends without publishing to production.`;
       }
-      if (action === "deploy") return `Requests the selected or newest source for Vibe app ${app} using the current saved config; an unchanged version follows its existing run, and a new run waits at its approval gate.`;
-      if (action === "deploy_version") return `Deploys the selected built version of Vibe app ${app} using the current saved config; the run waits at its production approval gate.`;
+      if (action === "deploy") {
+        const source = vibeDeploySourceVersionId(input);
+        return `Requests ${source === undefined ? "the newest source" : `source ${source}`} for Vibe app ${app} using the current saved config; an unchanged version follows its existing run, and a new run waits at its approval gate.`;
+      }
+      if (action === "deploy_version") return `Deploys built version ${vibeWorkloadVersionId(input)} of Vibe app ${app} using the current saved config; the run waits at its production approval gate.`;
       if (action === "rollback") return `Rolls back Vibe app ${app} to its previous successful version using the current saved config; the run waits at its production approval gate.`;
-      if (action === "pause") return `Immediately pauses Vibe app ${app}, scales its current releases to zero, and applies any saved config changes to preview and production without an approval gate.`;
-      if (action === "resume") return `Immediately resumes Vibe app ${app}, restores autoscaling for its current releases, and applies any saved config changes to preview and production without an approval gate.`;
+      if (action === "pause") return `Immediately pauses Vibe app ${app}, scales its current releases to zero, discards custom HPA/replica overrides, and applies saved config changes to preview and production without an approval gate.`;
+      if (action === "resume") return `Immediately resumes Vibe app ${app} with backend-managed autoscaling, discards custom HPA/replica overrides, and applies saved config changes to preview and production without an approval gate.`;
       if (action === "scale") return `Immediately changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)} and applies any saved config changes to preview and production without an approval gate.`;
       if (action === "set_subdomain") return `Changes the subdomain of Vibe app ${app} to ${vibeSubdomain(input)}; its preview and production URLs change when the workflow succeeds.`;
       if (action === "update") return `Updates the display metadata of Vibe app ${app}; no source or runtime settings are changed.`;
@@ -461,6 +466,7 @@ const vibeV2Resources: ResourceDefinition[] = [
     identifierFields: ["app_id"],
     deepLinkTemplate: "/ng/account/{accountId}/all/vibe-mode/rvc/apps/{app_id}",
     compactItem: compactVibeApp,
+    codeSpec: { format: "json", writeShape: "root_object" },
     searchAliases: ["vibe application", "vibe versions", "vibe environments", "vibe workflow"],
     listFilterFields: [
       { name: "status", description: "App status or EXPIRING; comma-separated values are accepted.", enum: ["PROVISIONING", "DEPLOYING", "ADMIN_APPROVAL_WAITING", "ACTIVE", "FAILED", "STOPPED", "DEGRADED", "EXPIRING"] },
@@ -595,7 +601,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           skipDeepLink: true,
         }, "medium_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Immediately pause the app by scaling its current releases to zero and apply saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
+        actionDescription: "Immediately pause the app by scaling its current releases to zero, discard custom HPA/replica overrides, and apply saved config changes without an approval gate; poll workflow_status with the returned workflow_id.",
       },
       resume: {
         ...vibeWrite({
@@ -610,7 +616,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           skipDeepLink: true,
         }, "medium_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Immediately resume the app and restore autoscaling, applying saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
+        actionDescription: "Immediately resume the app with backend-managed autoscaling, discard custom HPA/replica overrides, and apply saved config changes without an approval gate; poll workflow_status with the returned workflow_id.",
       },
       scale: {
         ...vibeWrite({
@@ -862,7 +868,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }, "high_write"),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
           { name: "gate", required: true, description: "publish uses approvals; security uses security-approvals." },
         ] },
         actionDescription: "Record APPROVED once at the selected onboarding gate, then poll status for the result.",
@@ -882,7 +888,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }, "high_write"),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
           { name: "gate", required: true, description: "publish uses approvals; security uses security-approvals." },
         ] },
         actionDescription: "Record REJECTED once at the selected onboarding gate, ending it without production publication.",
@@ -898,7 +904,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
         ] },
         actionDescription: "Read onboarding stages, preview readiness, failures, and the current approval gate. Read vibe_app get for preview and production URLs.",
       },
@@ -913,7 +919,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
           { name: "stage_key", required: true, description: "Stage key such as BUILD, PREVIEW, SECURITY, PUBLISH_GATE, or PUBLISH." },
         ] },
         actionDescription: "Read the last 200 lines for one onboarding stage; use download_logs for the archive.",
@@ -929,7 +935,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         }),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "onboarding_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
         ] },
         actionDescription: "Get the state and signed link for this onboarding run's log archive; later production-publish logs are not included.",
       },
@@ -962,7 +968,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         ...vibeAppConfirmation("deploy_version"),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
-          { name: "workload_version_id", required: true, description: "22-character built workload version id; body.workloadVersionId is also accepted." },
+          { name: "workload_version_id", required: false, description: "Required 22-character built workload version id; supply it here or as body.workloadVersionId." },
         ] },
         bodySchema: { description: "Built workload version to deploy again.", fields: [{ name: "workloadVersionId", type: "string", required: true, description: "22-character workload version id; params.workload_version_id is also accepted." }] },
         description: "Deploy one built workload version to production; poll status with its deployment id and approve its gate explicitly.",
