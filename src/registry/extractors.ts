@@ -208,7 +208,7 @@ export function vibeCompleteUploadExtract(raw: unknown, input?: Record<string, u
 }
 
 export function vibeFrameworkDetectExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const summary = pickVibeFields(raw, ["status", "framework", "error"]);
+  const summary = pickVibeFields(raw, ["status", "framework", "db", "error"]);
   const result: Record<string, unknown> = { ...vibeInputContext(input), status: summary.status };
   if (summary.status === "PENDING") {
     result.next = "Framework detection is pending; poll framework_status.";
@@ -225,6 +225,7 @@ export function vibeFrameworkDetectExtract(raw: unknown, input?: Record<string, 
   if (!Array.isArray(summary.framework)) {
     throw new HarnessApiError("Unexpected Vibe framework detection response: framework must be an array", 502);
   }
+  if (Array.isArray(summary.db)) result.db = summary.db.map(option => pickVibeFields(option, ["type", "supported"]));
   const detected = summary.framework
     .map(option => pickVibeFields(option, ["id", "name", "detected"]))
     .filter(option => option.detected === true);
