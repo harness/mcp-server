@@ -110,12 +110,16 @@ function projectVibeLatestProgress(value: unknown): unknown {
 
 function projectVibeApp(value: unknown, detail: boolean): Record<string, unknown> {
   const fields = detail
-    ? ["id", "identifier", "name", "description", "status", "expiresAt", "previewUrl", "productionUrl", "repositoryUrl", "source", "versions", "subdomain", "createdBy", "createdAt", "updatedBy", "updatedAt"]
+    ? ["id", "identifier", "name", "description", "status", "expiresAt", "previewUrl", "productionUrl", "repositoryUrl", "source", "subdomain", "createdBy", "createdAt", "updatedBy", "updatedAt"]
     : ["id", "identifier", "name", "description", "status", "size", "expiresAt", "previewUrl", "productionUrl", "recentDeployments", "latestProgress", "createdBy", "createdAt", "updatedBy", "updatedAt"];
   const app = pickVibeFields(value, fields);
   if (app.latestProgress !== undefined) app.latestProgress = projectVibeLatestProgress(app.latestProgress);
   app.app_id = app.id;
   return app;
+}
+
+export function vibeSpaceCompactItem(item: Record<string, unknown>): Record<string, unknown> {
+  return pickVibeFields(item, ["id", "scope", "account", "organization", "project", "status"]);
 }
 
 export function vibeSpaceListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
@@ -262,7 +266,7 @@ export function vibeStageLogsExtract(raw: unknown, input?: Record<string, unknow
     lines: logs.lines.slice(-VIBE_LOG_LINE_LIMIT),
     total_lines: logs.lines.length,
     truncated: logs.lines.length > VIBE_LOG_LINE_LIMIT,
-    note: "Use download_logs for the complete log archive.",
+    note: "Use download_logs for this run's log archive; later production-publish logs are not included.",
   };
 }
 
