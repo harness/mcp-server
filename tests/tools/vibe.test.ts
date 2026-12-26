@@ -404,9 +404,9 @@ describe("Vibe Mode v2 onboarding config discovery", () => {
     const create = (described.operations as Array<Record<string, unknown>>).find(operation => operation.operation === "create");
     const fields = (create?.bodySchema as { fields?: Array<{ name: string; description?: string }> } | undefined)?.fields;
     const configs = fields?.find(field => field.name === "configs");
-    expect(create?.description).toContain("later changes are not applied by another onboarding create");
+    expect(create?.description).toContain("later changes require vibe_app_config.update");
     expect(configs?.description).toContain("stored only on the first onboarding");
-    expect(JSON.stringify(described)).not.toContain("vibe_app_config.update");
+    expect(JSON.stringify(described)).toContain("vibe_app_config.update");
   });
 });
 
@@ -835,9 +835,9 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
   const configWorkloadVersionId = "v".repeat(22);
   const configStored = {
     env: "default", revision: 4,
-    appConfigs: { hpa: { enabled: true, minReplicas: 1, maxReplicas: 3 } },
+    appConfigs: { size: "MEDIUM", hpa: { enabled: true, minReplicas: 1, maxReplicas: 3 } },
     runtimeConfigs: { KEEP: "stored", CHANGE: "old" },
-    runtimeSecrets: { VIBE_SAT_SECRET: "vibe_sat" },
+    runtimeSecrets: { API_KEY: "account.api_key", VIBE_SAT_SECRET: "vibe_sat" },
   };
   const configUpdateArgs = {
     resource_type: "vibe_app_config", resource_id: v2AppId,
@@ -892,6 +892,9 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     expect(confirmationMessage(updatePrompt)).toContain("Saves the default config");
     expect(confirmationMessage(updatePrompt)).toContain("no deployment is started");
     expect(confirmationMessage(updatePrompt)).toContain("later deploy, rollback, scale, pause, or resume");
+    expect(confirmationMessage(updatePrompt)).toContain(configWorkloadId);
+    expect(confirmationMessage(updatePrompt)).toContain("default revision 4");
+    expect(confirmationMessage(updatePrompt)).toContain("account.api_key");
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
     fetchSpy.mockClear();
     const updated = await tools.call("harness_update", configUpdateArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
@@ -904,6 +907,10 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     const applyPrompt = await tools.call("harness_execute", configApplyArgs);
     expect(confirmationMessage(applyPrompt)).toContain("Applies the saved config");
     expect(confirmationMessage(applyPrompt)).toContain("production approval gate");
+    expect(confirmationMessage(applyPrompt)).toContain(configWorkloadVersionId);
+    expect(confirmationMessage(applyPrompt)).toContain("default revision 4");
+    expect(confirmationMessage(applyPrompt)).toContain("preview revision 4");
+    expect(confirmationMessage(applyPrompt)).toContain("production revision 4");
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
     fetchSpy.mockClear();
     const applied = await tools.call("harness_execute", configApplyArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
@@ -913,10 +920,39 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ workloadVersionId: configWorkloadVersionId });
   });
 
+  it("unsets secret references and removes legacy stored size", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockConfigApi(fetchSpy);
+    const result = await setup().call("harness_update", { ...configUpdateArgs, body: { unset: ["API_KEY"] } });
+    expect(result.isError, JSON.stringify(data(result))).toBeUndefined();
+    const request = JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body));
+    expect(request.runtimeSecrets).not.toHaveProperty("API_KEY");
+    expect(request.runtimeSecrets).toHaveProperty("VIBE_SAT_SECRET");
+    expect(request.appConfigs).not.toHaveProperty("size");
+    expect(request.appConfigs).toHaveProperty("hpa");
+  });
+
+  it("supports JSON patches without sending read-only config fields", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockConfigApi(fetchSpy);
+    const result = await setup().call("harness_update", {
+      resource_type: "vibe_app_config", resource_id: v2AppId,
+      params: { space_id: spaceId, env: "default" },
+      patches: [{ op: "set", field: "runtimeConfigs.CHANGE", value: "patched" }],
+    });
+    expect(result.isError, JSON.stringify(data(result))).toBeUndefined();
+    const request = JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body));
+    expect(request).toMatchObject({ revision: 4, runtimeConfigs: { KEEP: "stored", CHANGE: "patched" } });
+    expect(request).not.toHaveProperty("env");
+    expect(request).not.toHaveProperty("space_id");
+    expect(request).not.toHaveProperty("workload_id");
+  });
+
   it.each([
     { body: { swaroop: true }, error: "default.swaroop is unknown" },
     { body: { appConfigs: { foo: {} } }, error: "configs.default.appConfigs.foo is unknown" },
     { body: { appConfigs: { size: "SMALL" } }, error: "configs.default.appConfigs.size is not supported" },
+    { body: { runtimeConfigs: null }, error: "default.runtimeConfigs must not be null" },
     { body: { runtimeConfigs: { FEATURE: null } }, error: "configs.default.runtimeConfigs.FEATURE must not be null in default" },
     { body: { runtimeConfigs: { FEATURE: " " } }, error: "configs.default.runtimeConfigs.FEATURE must be 1 to 4096 characters" },
     { body: { runtimeConfigs: { "BAD-NAME": "value" } }, error: "not a valid environment variable name" },

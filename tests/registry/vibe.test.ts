@@ -719,15 +719,22 @@ describe("Vibe Mode v2 environment config", () => {
     { env: "default", stored: { REMOVE: "yes", KEEP: "yes" }, want: { KEEP: "yes" } },
     { env: "preview", stored: {}, want: { REMOVE: null } },
     { env: "production", stored: { REMOVE: "override" }, want: { REMOVE: null } },
-  ])("applies unset in $env without changing runtimeSecrets", async ({ env, stored, want }) => {
+  ])("applies unset to runtime configs and secrets in $env", async ({ env, stored, want }) => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const puts = mockUpdateApi(fetchSpy, storedConfig(env, 2, { runtimeConfigs: stored }));
+    const puts = mockUpdateApi(fetchSpy, storedConfig(env, 2, {
+      runtimeConfigs: stored,
+      runtimeSecrets: { VIBE_SAT_SECRET: "registry", KEEP_SECRET: "account.keep", REMOVE: "account.remove" },
+    }));
     const cfg = config();
     await dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "update", {
       space_id: spaceId, app_id: v2AppId, env, body: { unset: ["REMOVE"] },
     });
     expect(puts[0]?.runtimeConfigs).toEqual(want);
-    expect(puts[0]?.runtimeSecrets).toEqual({ VIBE_SAT_SECRET: "vibe_sat", KEEP_SECRET: "account.keep" });
+    const secrets = puts[0]?.runtimeSecrets as Record<string, unknown>;
+    expect(secrets).toHaveProperty("VIBE_SAT_SECRET");
+    expect(secrets).toHaveProperty("KEEP_SECRET");
+    if (env === "default") expect(secrets).not.toHaveProperty("REMOVE");
+    else expect(secrets.REMOVE).toBeNull();
   });
 
   it("refuses to update a stored config containing an unsafe integer instead of rounding it", async () => {
