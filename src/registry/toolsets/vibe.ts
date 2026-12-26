@@ -383,7 +383,7 @@ async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<{ resul
         for (const block of VIBE_CONFIG_BLOCKS) if (updated[block] === undefined) updated[block] = merged[block];
       }
       const result = vibeAppConfigExtract(updated, { ...ctx.input, env });
-      return { result: { ...result as Record<string, unknown>, next: "Config saved but not applied; use the vibe_app_config apply action as a separate confirmed call." } };
+      return { result: { ...result as Record<string, unknown>, next: "Config saved but not applied by this call; use vibe_app_config apply to deploy with a gate. Deploy and rollback also use saved config with gates; scale, pause, and resume apply it without an approval gate." } };
     } catch (error) {
       if (attempt === 0 && isVibeErrorCode(error, "stale_version")) continue;
       throw error;
@@ -694,7 +694,7 @@ function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSp
       if (action === "resume") return `Immediately resumes Vibe app ${app} with backend-managed autoscaling, discards custom HPA/replica overrides, and applies saved config changes to preview and production without an approval gate.`;
       if (action === "scale") return `Immediately changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)} and applies any saved config changes to preview and production without an approval gate.`;
       if (action === "set_subdomain") return `Changes the subdomain of Vibe app ${app} to ${vibeSubdomain(input)}; its preview and production URLs change when the workflow succeeds.`;
-      if (action === "config_update") return `Saves the ${String(input.env)} config for Vibe app ${app}; no deployment is started, so apply it separately.`;
+      if (action === "config_update") return `Saves the ${String(input.env)} config for Vibe app ${app}; no deployment is started by this call, but a later deploy, rollback, scale, pause, or resume can apply the saved config.`;
       if (action === "config_apply") return `Applies the saved config to the live version of Vibe app ${app}; the deployment waits at its production approval gate.`;
       if (action === "update") return `Updates the display metadata of Vibe app ${app}; no source or runtime settings are changed.`;
       return `Archives Vibe app ${app}, removing it and its sources, workloads, onboarding runs, and deployments from normal reads. Version lists omit archived apps.`;
@@ -1080,7 +1080,7 @@ const vibeV2Resources: ResourceDefinition[] = [
   {
     resourceType: "vibe_app_config",
     displayName: "Vibe App Config",
-    description: "Environment-specific runtime and chart config for an app's primary workload. Saving and applying are separate confirmed operations.",
+    description: "Environment-specific runtime and chart config for an app's primary workload. Saving starts no deployment; apply deploys with a gate, while later app operations can also consume saved config.",
     toolset: "vibe",
     scope: "account",
     headerBasedScoping: true,
