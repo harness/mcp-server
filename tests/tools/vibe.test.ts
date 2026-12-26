@@ -306,6 +306,17 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     }
   });
 
+  it("discloses immediate runtime operations and archived-app version reads", async () => {
+    const described = data(await setup().call("harness_describe", { resource_type: "vibe_app" }));
+    const operations = described.operations as Array<{ operation: string; description?: string }>;
+    expect(operations.find(operation => operation.operation === "delete")?.description).toContain("Archive an app");
+    const actions = described.executeActions as Array<{ action: string; description?: string; paramsSchema?: { fields: Array<{ name: string; enum?: string[] }> } }>;
+    expect(actions.find(action => action.action === "versions")?.description).toContain("Archived apps are omitted");
+    for (const name of ["pause", "resume", "scale"]) expect(actions.find(action => action.action === name)?.description).toContain("Immediately");
+    const size = actions.find(action => action.action === "scale")?.paramsSchema?.fields.find(field => field.name === "size");
+    expect(size?.enum).toEqual(["SMALL", "MEDIUM", "LARGE", "XLARGE"]);
+  });
+
   it("does not advertise PENDING_ONBOARDING as a supported app list filter", async () => {
     const described = data(await setup().call("harness_describe", { resource_type: "vibe_app" }));
     const status = (described.listFilterFields as Array<{ name: string; enum?: string[] }>).find(field => field.name === "status");
@@ -642,12 +653,16 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
       expect(message, testCase.name).toContain("Demo app");
       expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(0);
       if (["pause", "resume", "scale"].includes(testCase.name)) {
+        expect(message, testCase.name).toContain("Immediately");
         expect(message, testCase.name).toContain("saved config");
         expect(message, testCase.name).toContain("without an approval gate");
       }
       if (["deploy", "rollback"].includes(testCase.name)) expect(message, testCase.name).toContain("saved config");
       if (testCase.name === "set_subdomain") expect(message.toLowerCase(), testCase.name).not.toContain("deploy");
-      if (testCase.name === "delete") expect(message).toContain("Deletes Vibe app");
+      if (testCase.name === "delete") {
+        expect(message).toContain("Archives Vibe app");
+        expect(message).toContain("Version lists omit archived apps");
+      }
       if (testCase.name === "rollback") expect(message).toContain("previous successful version");
       if (testCase.name === "deployment create") expect(message).toContain("selected built version");
       if (testCase.name === "deployment approve") expect(message).toContain("deployment of Vibe app");
