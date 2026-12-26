@@ -343,10 +343,10 @@ async function resumeVibeUpload(ctx: PreflightContext): Promise<void> {
   ctx.input._vibe_version = selected;
 }
 
-function vibeGatePath(input: Record<string, unknown>): string {
-  const deployment = input.deployment_id !== undefined;
-  const base = `${VIBE_SPACE_PATH}/apps/{app_id}/${deployment ? "deployments/{deployment_id}" : "onboardings/{onboarding_id}"}`;
-  for (const field of ["space_id", "app_id", deployment ? "deployment_id" : "onboarding_id"] as const) {
+function vibeGatePath(kind: "onboarding" | "deployment", input: Record<string, unknown>): string {
+  const idField = kind === "deployment" ? "deployment_id" : "onboarding_id";
+  const base = `${VIBE_SPACE_PATH}/apps/{app_id}/${kind === "deployment" ? "deployments/{deployment_id}" : "onboardings/{onboarding_id}"}`;
+  for (const field of ["space_id", "app_id", idField] as const) {
     if (typeof input[field] !== "string") throw new Error(`${field} must be a 22-character base64url id.`);
   }
   const route = input.gate === "security" ? "security-approvals" : input.gate === "publish" ? "approvals" : undefined;
@@ -354,13 +354,11 @@ function vibeGatePath(input: Record<string, unknown>): string {
   return base
     .replace("{space_id}", encodePathSegment(String(input.space_id)))
     .replace("{app_id}", encodePathSegment(String(input.app_id)))
-    .replace("{onboarding_id}", encodePathSegment(String(input.onboarding_id)))
-    .replace("{deployment_id}", encodePathSegment(String(input.deployment_id))) + `/${route}`;
+    .replace(`{${idField}}`, encodePathSegment(String(input[idField]))) + `/${route}`;
 }
 
-function validateVibeGateInput(input: Readonly<Record<string, unknown>>): void {
-  validateVibeInput(["app_id"])(input);
-  if (input.deployment_id === undefined && input.onboarding_id === undefined) throw new Error("deployment_id or onboarding_id is required.");
+function validateVibeGateInput(kind: "onboarding" | "deployment", input: Readonly<Record<string, unknown>>): void {
+  validateVibeInput(["app_id", kind === "deployment" ? "deployment_id" : "onboarding_id"])(input);
   if (input.gate !== "publish" && input.gate !== "security") throw new Error("gate must be publish or security.");
 }
 
@@ -406,12 +404,12 @@ function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSp
         if (action === "approve") return `Approves the ${gate} gate for Vibe app ${app}; onboarding continues, so poll its status for the next gate or outcome.`;
         return `Rejects the ${gate} gate for Vibe app ${app}; onboarding ends without publishing to production.`;
       }
-      if (action === "deploy") return `Requests the selected or newest source for Vibe app ${app}; an unchanged version follows its existing run, and a new run waits at its approval gate.`;
-      if (action === "deploy_version") return `Deploys the selected built version of Vibe app ${app}; the run waits at its production approval gate.`;
-      if (action === "rollback") return `Rolls back Vibe app ${app} to its previous successful version; the run waits at its production approval gate.`;
-      if (action === "pause") return `Pauses Vibe app ${app} and scales its current releases to zero.`;
-      if (action === "resume") return `Resumes Vibe app ${app} and restores autoscaling for its current releases.`;
-      if (action === "scale") return `Changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)}.`;
+      if (action === "deploy") return `Requests the selected or newest source for Vibe app ${app} using the current saved config; an unchanged version follows its existing run, and a new run waits at its approval gate.`;
+      if (action === "deploy_version") return `Deploys the selected built version of Vibe app ${app} using the current saved config; the run waits at its production approval gate.`;
+      if (action === "rollback") return `Rolls back Vibe app ${app} to its previous successful version using the current saved config; the run waits at its production approval gate.`;
+      if (action === "pause") return `Pauses Vibe app ${app}, scales its current releases to zero, and applies any saved config changes to preview and production without an approval gate.`;
+      if (action === "resume") return `Resumes Vibe app ${app}, restores autoscaling for its current releases, and applies any saved config changes to preview and production without an approval gate.`;
+      if (action === "scale") return `Changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)} and applies any saved config changes to preview and production without an approval gate.`;
       if (action === "set_subdomain") return `Changes the subdomain of Vibe app ${app} to ${vibeSubdomain(input)}; its preview and production URLs change when the workflow succeeds.`;
       if (action === "update") return `Updates the display metadata of Vibe app ${app}; no source or runtime settings are changed.`;
       return `Deletes Vibe app ${app} and removes its sources, workloads, onboarding runs, and deployments from normal reads.`;
@@ -567,7 +565,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
           { name: "source_version_id", required: false, description: "Optional 22-character ZIP source version id; omit for newest READY ZIP or Git HEAD." },
         ] },
-        actionDescription: "Build and deploy a new source version once, or follow the existing deployment/onboarding when nothing new starts.",
+        actionDescription: "Build and deploy a new source version once using the current saved config, or follow the existing deployment/onboarding when nothing new starts.",
       },
       rollback: {
         ...vibeWrite({
@@ -582,7 +580,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           skipDeepLink: true,
         }, "high_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Start one rollback to the previous successful version; follow the returned deployment id and approve its gate explicitly.",
+        actionDescription: "Start one rollback to the previous successful version using the current saved config; follow the returned deployment id and approve its gate explicitly.",
       },
       pause: {
         ...vibeWrite({
@@ -597,7 +595,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           skipDeepLink: true,
         }, "medium_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Pause the app by scaling its current releases to zero; poll workflow_status with the returned workflow_id.",
+        actionDescription: "Pause the app by scaling its current releases to zero and apply saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
       },
       resume: {
         ...vibeWrite({
@@ -612,7 +610,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           skipDeepLink: true,
         }, "medium_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Resume the app and restore autoscaling; poll workflow_status with the returned workflow_id.",
+        actionDescription: "Resume the app and restore autoscaling, applying saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
       },
       scale: {
         ...vibeWrite({
@@ -631,7 +629,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
           { name: "size", required: true, description: "SMALL, MEDIUM, LARGE, or XLARGE; body.size is also accepted." },
         ] },
-        actionDescription: "Change the app's resource size; poll workflow_status with the returned workflow_id.",
+        actionDescription: "Change the app's resource size and apply saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
       },
       set_subdomain: {
         ...vibeWrite({
@@ -853,9 +851,9 @@ const vibeV2Resources: ResourceDefinition[] = [
         ...vibeWrite({
           method: "POST",
           path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}/approvals`,
-          pathBuilder: vibeGatePath,
+          pathBuilder: input => vibeGatePath("onboarding", input),
           preflight: resolveVibeSpace,
-          validateInput: validateVibeGateInput,
+          validateInput: input => validateVibeGateInput("onboarding", input),
           bodyBuilder: vibeApproveBody,
           responseExtractor: vibeGateDecisionExtract,
           bodySchema: { description: "The approve action fixes the decision; params.gate selects the route.", fields: [{ name: "decision", type: "string", required: true, description: "Always APPROVED.", enum: ["APPROVED"] }] },
@@ -873,9 +871,9 @@ const vibeV2Resources: ResourceDefinition[] = [
         ...vibeWrite({
           method: "POST",
           path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}/approvals`,
-          pathBuilder: vibeGatePath,
+          pathBuilder: input => vibeGatePath("onboarding", input),
           preflight: resolveVibeSpace,
-          validateInput: validateVibeGateInput,
+          validateInput: input => validateVibeGateInput("onboarding", input),
           bodyBuilder: vibeRejectBody,
           responseExtractor: vibeGateDecisionExtract,
           bodySchema: { description: "The reject action fixes the decision; params.gate selects the route.", fields: [{ name: "decision", type: "string", required: true, description: "Always REJECTED.", enum: ["REJECTED"] }] },
@@ -994,9 +992,9 @@ const vibeV2Resources: ResourceDefinition[] = [
         ...vibeWrite({
           method: "POST",
           path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}/approvals`,
-          pathBuilder: vibeGatePath,
+          pathBuilder: input => vibeGatePath("deployment", input),
           preflight: resolveVibeSpace,
-          validateInput: validateVibeGateInput,
+          validateInput: input => validateVibeGateInput("deployment", input),
           bodyBuilder: vibeApproveBody,
           responseExtractor: vibeDeploymentGateDecisionExtract,
           bodySchema: { description: "The approve action fixes the decision; params.gate selects the route.", fields: [{ name: "decision", type: "string", required: true, description: "Always APPROVED.", enum: ["APPROVED"] }] },
@@ -1014,9 +1012,9 @@ const vibeV2Resources: ResourceDefinition[] = [
         ...vibeWrite({
           method: "POST",
           path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}/approvals`,
-          pathBuilder: vibeGatePath,
+          pathBuilder: input => vibeGatePath("deployment", input),
           preflight: resolveVibeSpace,
-          validateInput: validateVibeGateInput,
+          validateInput: input => validateVibeGateInput("deployment", input),
           bodyBuilder: vibeRejectBody,
           responseExtractor: vibeDeploymentGateDecisionExtract,
           bodySchema: { description: "The reject action fixes the decision; params.gate selects the route.", fields: [{ name: "decision", type: "string", required: true, description: "Always REJECTED.", enum: ["REJECTED"] }] },
