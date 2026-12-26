@@ -641,7 +641,12 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
       const message = confirmationMessage(result);
       expect(message, testCase.name).toContain("Demo app");
       expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(0);
-      if (["pause", "resume", "scale", "set_subdomain"].includes(testCase.name)) expect(message.toLowerCase(), testCase.name).not.toContain("deploy");
+      if (["pause", "resume", "scale"].includes(testCase.name)) {
+        expect(message, testCase.name).toContain("saved config");
+        expect(message, testCase.name).toContain("without an approval gate");
+      }
+      if (["deploy", "rollback"].includes(testCase.name)) expect(message, testCase.name).toContain("saved config");
+      if (testCase.name === "set_subdomain") expect(message.toLowerCase(), testCase.name).not.toContain("deploy");
       if (testCase.name === "delete") expect(message).toContain("Deletes Vibe app");
       if (testCase.name === "rollback") expect(message).toContain("previous successful version");
       if (testCase.name === "deployment create") expect(message).toContain("selected built version");
