@@ -891,11 +891,13 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     const updatePrompt = await tools.call("harness_update", configUpdateArgs);
     expect(confirmationMessage(updatePrompt)).toContain("Saves the default config");
     expect(confirmationMessage(updatePrompt)).toContain("no deployment is started");
+    expect(confirmationMessage(updatePrompt)).toContain("later deploy, rollback, scale, pause, or resume");
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
     fetchSpy.mockClear();
     const updated = await tools.call("harness_update", configUpdateArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
     expect(updated.isError).toBeUndefined();
     expect(data(updated)).toMatchObject({ revision: 5, next: expect.stringContaining("not applied") });
+    expect(data(updated).next).toContain("scale, pause, and resume apply it without an approval gate");
     expect(phase2Writes(fetchSpy)).toHaveLength(1);
     expect(phase2Writes(fetchSpy)[0]![1]?.method).toBe("PUT");
     fetchSpy.mockClear();
