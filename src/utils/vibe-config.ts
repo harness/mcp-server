@@ -1,4 +1,10 @@
 import { isRecord } from "./type-guards.js";
+import type { PreflightContext } from "../registry/types.js";
+import { vibeAppConfigExtract } from "../registry/extractors.js";
+import { HarnessApiError } from "./errors.js";
+import { encodePathSegment } from "./path.js";
+import { objectBody, requiredString, VIBE_ID_PATTERN, VIBE_SPACE_PATH, validateVibeInput, vibePreflightRequest, resolveVibeSpace } from "./vibe-shared.js";
+
 
 const VIBE_CONFIG_ENVIRONMENTS = ["default", "preview", "production"] as const;
 const VIBE_CONFIG_BLOCKS = ["appConfigs", "runtimeConfigs", "runtimeSecrets"] as const;
@@ -87,5 +93,231 @@ export function validateVibeConfigs(value: unknown): void {
       }
     }
   }
+}
+
+
+function vibeConfigEnvironment(input: Readonly<Record<string, unknown>>, required: boolean): string | undefined {
+  if (input.env === undefined && !required) return undefined;
+  requiredString(input.env, "env");
+  if (typeof input.env !== "string" || !(VIBE_CONFIG_ENVIRONMENTS as readonly string[]).includes(input.env)) {
+    throw new Error("env must be default, preview, or production.");
+  }
+  return input.env;
+}
+
+export function validateVibeConfigGetInput(input: Readonly<Record<string, unknown>>): void {
+  validateVibeInput(["app_id"])(input);
+  vibeConfigEnvironment(input, false);
+}
+
+function vibeConfigUpdateBody(input: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const body = objectBody(input as Record<string, unknown>);
+  const isPatchedDocument = input.patches !== undefined || (body.env !== undefined && body.revision !== undefined);
+  if (!isPatchedDocument) return body;
+  const changes: Record<string, unknown> = {};
+  for (const key of [...VIBE_CONFIG_BLOCKS, "unset"]) if (body[key] !== undefined) changes[key] = body[key];
+  if (isRecord(changes.appConfigs) && "size" in changes.appConfigs) {
+    const appConfigs = { ...changes.appConfigs };
+    delete appConfigs.size;
+    changes.appConfigs = appConfigs;
+  }
+  return changes;
+}
+
+export function validateVibeConfigUpdateInput(input: Readonly<Record<string, unknown>>): void {
+  validateVibeInput(["app_id"])(input);
+  const env = vibeConfigEnvironment(input, true)!;
+  const body = vibeConfigUpdateBody(input);
+  const blocks: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (key === "unset") continue;
+    if (!(VIBE_CONFIG_BLOCKS as readonly string[]).includes(key)) {
+      throw new Error(`${env}.${key} is unknown; use appConfigs, runtimeConfigs, runtimeSecrets, or unset.`);
+    }
+    if (value === null) throw new Error(`${env}.${key} must not be null.`);
+    blocks[key] = value;
+  }
+  validateVibeConfigs({ [env]: blocks });
+  if (body.unset !== undefined) {
+    if (!Array.isArray(body.unset) || body.unset.length > 100
+      || body.unset.some(name => typeof name !== "string" || !VIBE_ENV_NAME.test(name))) {
+      throw new Error("body.unset must contain at most 100 valid environment variable names.");
+    }
+    if (body.unset.includes("VIBE_SAT_SECRET")) throw new Error("body.unset cannot remove the required VIBE_SAT_SECRET.");
+  }
+}
+
+function vibeConfigPath(input: Readonly<Record<string, unknown>>, env: string): string {
+  for (const field of ["space_id", "app_id", "workload_id"] as const) requiredString(input[field], field);
+  return `${VIBE_SPACE_PATH}/apps/{app_id}/workloads/{workload_id}/config/{env}`
+    .replace("{space_id}", encodePathSegment(String(input.space_id)))
+    .replace("{app_id}", encodePathSegment(String(input.app_id)))
+    .replace("{workload_id}", encodePathSegment(String(input.workload_id)))
+    .replace("{env}", encodePathSegment(env));
+}
+
+async function resolveVibePrimaryWorkload(ctx: PreflightContext): Promise<void> {
+  await resolveVibeSpace(ctx);
+  const path = `${VIBE_SPACE_PATH}/apps/{app_id}/workloads`
+    .replace("{space_id}", encodePathSegment(String(ctx.input.space_id)))
+    .replace("{app_id}", encodePathSegment(String(ctx.input.app_id)));
+  const page = await vibePreflightRequest<unknown>(ctx, { method: "GET", path, retryPolicy: "safe" });
+  if (!isRecord(page) || !Array.isArray(page.content)) {
+    throw new HarnessApiError("Unexpected Vibe workload response: content must be an array", 502);
+  }
+  if (page.content.length === 0) {
+    throw new Error("The app has no primary workload; onboard it before reading or changing its config.");
+  }
+  if (page.content.length !== 1 || !isRecord(page.content[0])
+    || typeof page.content[0].id !== "string" || !VIBE_ID_PATTERN.test(page.content[0].id)) {
+    throw new HarnessApiError("Unexpected Vibe workload response: expected exactly one primary workload with a valid id", 502);
+  }
+  ctx.input.workload_id = page.content[0].id;
+}
+
+async function readVibeConfig(ctx: PreflightContext, env: string): Promise<Record<string, unknown>> {
+  const raw = await vibePreflightRequest<unknown>(ctx, {
+    method: "GET",
+    path: vibeConfigPath(ctx.input, env),
+    retryPolicy: "safe",
+  });
+  const config = vibeAppConfigExtract(raw, { ...ctx.input, env });
+  if (!isRecord(config)) throw new HarnessApiError("Unexpected Vibe config response: expected an object", 502);
+  return config;
+}
+
+export async function getVibeConfigPreflight(ctx: PreflightContext): Promise<void | { result: unknown }> {
+  await resolveVibePrimaryWorkload(ctx);
+  if (ctx.input.env !== undefined) return;
+  const configs = [];
+  for (const env of VIBE_CONFIG_ENVIRONMENTS) configs.push(await readVibeConfig(ctx, env));
+  return { result: { space_id: ctx.input.space_id, app_id: ctx.input.app_id, workload_id: ctx.input.workload_id, items: configs } };
+}
+
+function mergeVibeAppConfigs(stored: Record<string, unknown>, changes: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...stored };
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === null) {
+      delete merged[key];
+      continue;
+    }
+    if (isRecord(value)) {
+      const current = isRecord(merged[key]) ? merged[key] as Record<string, unknown> : {};
+      merged[key] = mergeVibeAppConfigs(current, value);
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+function mergeVibeConfig(stored: Record<string, unknown>, body: Record<string, unknown>): Record<string, unknown> {
+  const appChanges = isRecord(body.appConfigs) ? body.appConfigs : {};
+  const runtimeChanges = isRecord(body.runtimeConfigs) ? body.runtimeConfigs : {};
+  const secretChanges = isRecord(body.runtimeSecrets) ? body.runtimeSecrets : {};
+  const merged: Record<string, unknown> = {
+    appConfigs: mergeVibeAppConfigs(stored.appConfigs as Record<string, unknown>, appChanges),
+    runtimeConfigs: { ...stored.runtimeConfigs as Record<string, unknown>, ...runtimeChanges },
+    runtimeSecrets: { ...stored.runtimeSecrets as Record<string, unknown>, ...secretChanges },
+  };
+  const runtimeConfigs = merged.runtimeConfigs as Record<string, unknown>;
+  const runtimeSecrets = merged.runtimeSecrets as Record<string, unknown>;
+  for (const name of Array.isArray(body.unset) ? body.unset : []) {
+    if (stored.env === "default") {
+      delete runtimeConfigs[name as string];
+      delete runtimeSecrets[name as string];
+    } else {
+      runtimeConfigs[name as string] = null;
+      runtimeSecrets[name as string] = null;
+    }
+  }
+  return merged;
+}
+
+function isVibeErrorCode(error: unknown, code: string): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error instanceof HarnessApiError && error.harnessCode === code) return true;
+  return isVibeErrorCode(error.cause, code);
+}
+
+export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<{ result: unknown }> {
+  await resolveVibePrimaryWorkload(ctx);
+  const env = vibeConfigEnvironment(ctx.input, true)!;
+  const body = vibeConfigUpdateBody(ctx.input);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const stored = await readVibeConfig(ctx, env);
+    if (isRecord(stored.appConfigs) && "size" in stored.appConfigs) {
+      const appConfigs = { ...stored.appConfigs };
+      delete appConfigs.size;
+      stored.appConfigs = appConfigs;
+    }
+    if (vibeHasUnsafeInteger(stored)) {
+      throw new Error(`Stored ${env} config contains an integer too large to update exactly; replace it through the API with safe integers first.`);
+    }
+    const merged = mergeVibeConfig(stored, body);
+    try {
+      const raw = await vibePreflightRequest<unknown>(ctx, {
+        method: "PUT",
+        path: vibeConfigPath(ctx.input, env),
+        body: { revision: stored.revision, ...merged },
+        retryPolicy: "do_not_retry",
+      });
+      const updated = isRecord(raw) ? { ...raw } : raw;
+      if (isRecord(updated)) {
+        if (updated.env === undefined) updated.env = stored.env;
+        for (const block of VIBE_CONFIG_BLOCKS) if (updated[block] === undefined) updated[block] = merged[block];
+      }
+      const result = vibeAppConfigExtract(updated, { ...ctx.input, env });
+      return { result: { ...result as Record<string, unknown>, next: "Config saved but not applied by this call; use vibe_app_config apply to deploy with a gate. Deploy and rollback also use saved config with gates; scale, pause, and resume apply it without an approval gate." } };
+    } catch (error) {
+      if (attempt === 0 && isVibeErrorCode(error, "stale_version")) continue;
+      throw error;
+    }
+  }
+  throw new Error(`Updating ${env} config failed after one stale_version retry.`);
+}
+
+export async function applyVibeConfigPreflight(ctx: PreflightContext): Promise<void> {
+  await resolveVibeSpace(ctx);
+  const base = `${VIBE_SPACE_PATH}/apps/{app_id}/versions`
+    .replace("{space_id}", encodePathSegment(String(ctx.input.space_id)))
+    .replace("{app_id}", encodePathSegment(String(ctx.input.app_id)));
+  for (let pageNumber = 0; ; pageNumber += 1) {
+    const page = await vibePreflightRequest<unknown>(ctx, {
+      method: "GET",
+      path: base,
+      params: { page: pageNumber, size: 100 },
+      retryPolicy: "safe",
+    });
+    if (!isRecord(page) || !Array.isArray(page.content)) {
+      throw new HarnessApiError("Unexpected Vibe versions response: content must be an array", 502);
+    }
+    for (const version of page.content) {
+      if (!isRecord(version) || version.live !== true) continue;
+      if (typeof version.id !== "string" || !VIBE_ID_PATTERN.test(version.id)) {
+        throw new HarnessApiError("Unexpected Vibe versions response: live version has an invalid id", 502);
+      }
+      ctx.input.workload_version_id = version.id;
+      return;
+    }
+    if (page.content.length < 100) break;
+  }
+  throw new Error("No live version is available to apply the saved config; deploy a new source version first.");
+}
+
+export const VIBE_CONFIRM_CONFIG = "_vibe_confirm_config";
+
+export async function prefetchVibeConfigUpdate(ctx: PreflightContext): Promise<void> {
+  await resolveVibePrimaryWorkload(ctx);
+  const env = vibeConfigEnvironment(ctx.input, true)!;
+  ctx.input[VIBE_CONFIRM_CONFIG] = await readVibeConfig(ctx, env);
+}
+
+export async function prefetchVibeConfigApply(ctx: PreflightContext): Promise<void> {
+  await resolveVibePrimaryWorkload(ctx);
+  await applyVibeConfigPreflight(ctx);
+  const items = [];
+  for (const env of VIBE_CONFIG_ENVIRONMENTS) items.push(await readVibeConfig(ctx, env));
+  ctx.input[VIBE_CONFIRM_CONFIG] = { items };
 }
 
