@@ -400,6 +400,15 @@ const v2ReadCases: V2ReadCase[] = [
   { resource: "vibe_deployment", operation: "download_logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/logs/download`, out: { status: "not_available" } },
 ];
 
+describe("Vibe fixture curation", () => {
+  it("does not show appConfigs.size in onboarding examples that the backend rejects", () => {
+    const requestExample = v2OpenApi.components.schemas.CreateOnboardingRequest.properties.configs.example;
+    const environmentExample = v2OpenApi.components.schemas.OnboardingEnvConfig.properties.appConfigs.example;
+    expect(JSON.stringify(requestExample)).not.toContain('"size"');
+    expect(JSON.stringify(environmentExample)).not.toContain('"size"');
+  });
+});
+
 describe("Vibe Mode v2 wire contracts", () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>;
   beforeEach(() => { fetchSpy = vi.spyOn(globalThis, "fetch"); });

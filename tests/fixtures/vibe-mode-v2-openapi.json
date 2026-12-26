@@ -7,7 +7,7 @@
   },
   "x-source-sha": "06315a1dbd6f07d7b62ea03cf77dc2e1912436bd",
   "x-curation-notes": [
-    "OnboardingEnvConfig removes the stale appConfigs.size example because backend WorkloadConfigRules rejects size during onboarding and config update; use the scale operation or config.resource_size instead."
+    "CreateOnboardingRequest and OnboardingEnvConfig remove stale appConfigs.size examples because backend WorkloadConfigRules rejects size during onboarding and config update; use the scale operation or config.resource_size instead."
   ],
   "servers": [
     {
@@ -7610,7 +7610,9 @@
             "example": {
               "default": {
                 "appConfigs": {
-                  "size": "MEDIUM"
+                  "hpa": {
+                    "maxReplicas": 4
+                  }
                 },
                 "runtimeConfigs": {
                   "LOG_LEVEL": "info"
