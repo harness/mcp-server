@@ -13,9 +13,10 @@ import { registerDescribeTool } from "../../src/tools/harness-describe.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 import type { ConfirmationAnswer } from "../helpers/request-context.js";
 import { setLogLevel } from "../../src/utils/logger.js";
+import { AuditManager } from "../../src/audit/manager.js";
 
 const appId = "08aff27b-6108-4589-bc39-eb32f94c8d5e";
-function setup(overrides: Partial<Config> = {}, supportsElicitation = false) {
+function setup(overrides: Partial<Config> = {}, supportsElicitation = false, auditManager?: AuditManager) {
   const config = {
     HARNESS_MCP_MODE: "single-user", HARNESS_API_KEY: "pat.account.id.secret", HARNESS_ACCOUNT_ID: "account",
     HARNESS_BASE_URL: "https://app.harness.io", HARNESS_ORG: "ambient-org", HARNESS_PROJECT: "ambient-project",
@@ -26,7 +27,7 @@ function setup(overrides: Partial<Config> = {}, supportsElicitation = false) {
   const registrations = new Map<string, { schema: { inputSchema: z.ZodRawShape }; handler: Handler }>();
   const stub = { server: { getClientCapabilities: () => supportsElicitation ? { elicitation: { form: {} } } : {} }, registerTool: (name: string, schema: { inputSchema: z.ZodRawShape }, handler: Handler) => { registrations.set(name, { schema, handler }); } };
   const server = stub as unknown as McpServer;
-  const registry = new Registry(config);
+  const registry = new Registry(config, auditManager ? { auditManager } : undefined);
   const client = new HarnessClient(config);
   registerCreateTool(server, registry, client, config);
   registerExecuteTool(server, registry, client, config);
@@ -263,6 +264,25 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(data(result).error).toContain("requestId: request-preflight");
   });
 
+  it.each(["approve", "reject"] as const)("preserves the space error and audits the failed %s when path inputs are unresolved", async action => {
+    const events: Array<{ outcome?: string; action?: string; resource_type?: string; http_path?: string }> = [];
+    const auditManager = new AuditManager();
+    auditManager.addSink({ name: "test", emit: event => { events.push(event); } });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(emptyPage));
+    const result = await setup({}, false, auditManager).call("harness_execute", {
+      resource_type: "vibe_onboarding", action, resource_id: onboardingId,
+      params: { app_id: v2AppId, onboarding_id: onboardingId, org_id: "missing-org", project_id: "missing-project", gate: "publish" },
+    });
+    expect(result.isError).toBe(true);
+    const message = data(result).error;
+    expect(message).toContain("No Vibe space matches");
+    expect(message).not.toContain("space_id must be a 22-character base64url id");
+    const gateEvents = events.filter(event => event.resource_type === "vibe_onboarding");
+    expect(gateEvents).toHaveLength(1);
+    expect(gateEvents[0]).toMatchObject({ outcome: "error", action, resource_type: "vibe_onboarding" });
+    expect(gateEvents[0]?.http_path).toContain("/onboardings/{onboarding_id}");
+  });
+
   it("keeps a 5xx as a protocol error after the configured read retries", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ status: 503, code: "upstream_unavailable", message: "Later", requestId: "request-5xx" }), { status: 503 }));
     const call = setup({ HARNESS_MAX_RETRIES: 0 }).call("harness_get", { resource_type: "vibe_app", resource_id: v2AppId, params: { space_id: spaceId } });
@@ -430,6 +450,22 @@ function confirmationMessage(result: unknown): string {
 }
 
 describe("Vibe Mode v2 phase-two public tool writes", () => {
+  it("retries the confirmation app-name lookup with all owners only after a 404", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async rawUrl => {
+      const url = new URL(String(rawUrl));
+      if (url.searchParams.get("includeOwnedByAll") === "true") return json({ id: v2AppId, name: "Colleague app" });
+      return new Response(JSON.stringify({ status: 404, code: "not_found", message: "App not found" }), { status: 404 });
+    });
+    const result = await setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true).call("harness_execute", {
+      resource_type: "vibe_onboarding", action: "approve", resource_id: onboardingId,
+      params: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId, gate: "publish" },
+    });
+    expect(confirmationMessage(result)).toContain("Colleague app");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).not.toContain("includeOwnedByAll=true");
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain("includeOwnedByAll=true");
+  });
+
   it("prompts for every write that changes the app and names the app and next effect in create and gate prompts", async () => {
     expect(promptedCalls).toHaveLength(6);
     const fetchSpy = vi.spyOn(globalThis, "fetch");
