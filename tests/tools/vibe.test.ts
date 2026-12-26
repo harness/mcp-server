@@ -294,6 +294,32 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(item.name).toContain("Demo app");
   });
 
+  it("keeps project ownership in compact space lists", async () => {
+    const space = {
+      id: spaceId,
+      scope: "PROJECT",
+      account: { identifier: "account" },
+      organization: { identifier: "org" },
+      project: { identifier: "project", name: "Project" },
+      status: "ACTIVE",
+      harnessObjects: [{ payload: "x".repeat(5000) }],
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ ...emptyPage, content: [space], totalElements: 1, totalPages: 1 }));
+    const result = await setup().call("harness_list", { resource_type: "vibe_space" });
+    const item = (data(result).items as Record<string, unknown>[])[0]!;
+    expect(item).toMatchObject({ id: spaceId, scope: "PROJECT", project: { identifier: "project", name: "Project" } });
+    expect(item).not.toHaveProperty("harnessObjects");
+  });
+
+  it("omits placeholder latest-version metadata from app get", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ id: v2AppId, name: "Demo app", status: "ACTIVE", versions: { latestVersion: "v1" } }));
+    const result = await setup().call("harness_get", { resource_type: "vibe_app", resource_id: v2AppId, params: { space_id: spaceId } });
+    expect(data(result)).not.toHaveProperty("versions");
+    const described = data(await setup().call("harness_describe", { resource_type: "vibe_app" }));
+    const get = (described.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "get");
+    expect(get?.description).toContain("Use the versions action");
+  });
+
   it("describes every v2 resource and its read actions", async () => {
     const tools = setup();
     const expectations = [

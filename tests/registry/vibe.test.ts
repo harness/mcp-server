@@ -476,6 +476,8 @@ describe("Vibe Mode v2 response projections", () => {
     expect(result.total_lines).toBe(205);
     expect(result.truncated).toBe(true);
     expect(result.note).toContain("download_logs");
+    expect(result.note).toContain("production-publish logs are not included");
+    expect(result.note).not.toContain("complete log archive");
   });
 
   it("returns the signed log link and state to the caller without altering it", () => {
