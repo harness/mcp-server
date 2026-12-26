@@ -97,4 +97,3 @@ export async function resolveVibeSpace(ctx: PreflightContext): Promise<void> {
   }
   ctx.input.space_id = space.id;
 }
-

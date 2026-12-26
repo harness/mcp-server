@@ -302,9 +302,10 @@ async function prefetchVibeAppName(ctx: PreflightContext): Promise<void> {
 
 type VibeAppConfirmationAction = "onboard" | "approve" | "reject" | "deployment_approve" | "deployment_reject" | "deploy" | "deploy_version" | "rollback" | "pause" | "resume" | "scale" | "set_subdomain" | "config_update" | "config_apply" | "update" | "delete";
 
-function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmNote"> {
+function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmPrefetchRequired" | "confirmNote"> {
   return {
     confirmPrefetch: action === "config_update" ? prefetchVibeConfigUpdate : action === "config_apply" ? prefetchVibeConfigApply : prefetchVibeAppName,
+    confirmPrefetchRequired: action === "config_update" || action === "config_apply",
     confirmNote: input => {
       const app = typeof input[VIBE_CONFIRM_APP_NAME] === "string" ? `"${String(input[VIBE_CONFIRM_APP_NAME])}"` : String(input.app_id);
       if (action === "onboard") return `Starts onboarding for Vibe app ${app}; a preview is built before any production gate is reached.`;
