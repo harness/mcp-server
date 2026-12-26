@@ -449,6 +449,18 @@ function confirmationMessage(result: unknown): string {
   return (result as { inputRequests?: { confirm?: { params?: { message?: string } } } }).inputRequests?.confirm?.params?.message ?? "";
 }
 
+describe("Vibe Mode v2 onboarding config discovery", () => {
+  it("documents that initial configs are stored only on the first onboarding", async () => {
+    const described = data(await setup().call("harness_describe", { resource_type: "vibe_onboarding" }));
+    const create = (described.operations as Array<Record<string, unknown>>).find(operation => operation.operation === "create");
+    const fields = (create?.bodySchema as { fields?: Array<{ name: string; description?: string }> } | undefined)?.fields;
+    const configs = fields?.find(field => field.name === "configs");
+    expect(create?.description).toContain("later changes require vibe_app_config.update");
+    expect(configs?.description).toContain("stored only on the first onboarding");
+    expect(configs?.description).toContain("vibe_app_config.update");
+  });
+});
+
 describe("Vibe Mode v2 phase-two public tool writes", () => {
   it("retries the confirmation app-name lookup with all owners only after a 404", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async rawUrl => {
