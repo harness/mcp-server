@@ -223,7 +223,7 @@ const vibeV2Resources: ResourceDefinition[] = [
     compactItem: compactVibeApp,
     searchAliases: ["vibe application", "vibe versions", "vibe environments", "vibe workflow"],
     listFilterFields: [
-      { name: "status", description: "App status or EXPIRING; comma-separated values are accepted.", enum: ["PENDING_ONBOARDING", "PROVISIONING", "DEPLOYING", "ADMIN_APPROVAL_WAITING", "ACTIVE", "FAILED", "STOPPED", "DEGRADED", "EXPIRING"] },
+      { name: "status", description: "App status or EXPIRING; comma-separated values are accepted.", enum: ["PROVISIONING", "DEPLOYING", "ADMIN_APPROVAL_WAITING", "ACTIVE", "FAILED", "STOPPED", "DEGRADED", "EXPIRING"] },
       { name: "created_by", description: "Creator id or email." },
       { name: "sort_by", description: "Sort by createdAt or updatedAt." },
       { name: "order", description: "Sort direction; used with sort_by.", enum: ["asc", "desc"] },
@@ -238,7 +238,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         preflight: resolveVibeSpace,
         validateInput: validateVibeInput(),
         responseExtractor: vibeAppListExtract,
-        description: "List apps in the resolved Vibe space.",
+        description: "List apps in the resolved Vibe space. Apps that have not started their first onboarding can be omitted, so retain the app_id returned by create.",
       }),
       get: vibeRead({
         method: "GET",
