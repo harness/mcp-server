@@ -263,6 +263,10 @@ export interface ParamsSchema {
     required: boolean;
     /** Brief description shown to agents */
     description: string;
+    /** Data type hint */
+    type?: BodyFieldSpec["type"];
+    /** Allowed values for a constrained string param. Advisory, surfaced by harness_describe. */
+    enum?: string[];
   }>;
 }
 

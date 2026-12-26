@@ -407,12 +407,12 @@ function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSp
       if (action === "deploy") return `Requests the selected or newest source for Vibe app ${app} using the current saved config; an unchanged version follows its existing run, and a new run waits at its approval gate.`;
       if (action === "deploy_version") return `Deploys the selected built version of Vibe app ${app} using the current saved config; the run waits at its production approval gate.`;
       if (action === "rollback") return `Rolls back Vibe app ${app} to its previous successful version using the current saved config; the run waits at its production approval gate.`;
-      if (action === "pause") return `Pauses Vibe app ${app}, scales its current releases to zero, and applies any saved config changes to preview and production without an approval gate.`;
-      if (action === "resume") return `Resumes Vibe app ${app}, restores autoscaling for its current releases, and applies any saved config changes to preview and production without an approval gate.`;
-      if (action === "scale") return `Changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)} and applies any saved config changes to preview and production without an approval gate.`;
+      if (action === "pause") return `Immediately pauses Vibe app ${app}, scales its current releases to zero, and applies any saved config changes to preview and production without an approval gate.`;
+      if (action === "resume") return `Immediately resumes Vibe app ${app}, restores autoscaling for its current releases, and applies any saved config changes to preview and production without an approval gate.`;
+      if (action === "scale") return `Immediately changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)} and applies any saved config changes to preview and production without an approval gate.`;
       if (action === "set_subdomain") return `Changes the subdomain of Vibe app ${app} to ${vibeSubdomain(input)}; its preview and production URLs change when the workflow succeeds.`;
       if (action === "update") return `Updates the display metadata of Vibe app ${app}; no source or runtime settings are changed.`;
-      return `Deletes Vibe app ${app} and removes its sources, workloads, onboarding runs, and deployments from normal reads.`;
+      return `Archives Vibe app ${app}, removing it and its sources, workloads, onboarding runs, and deployments from normal reads. Version lists omit archived apps.`;
     },
   };
 }
@@ -541,7 +541,7 @@ const vibeV2Resources: ResourceDefinition[] = [
         validateInput: validateVibeInput(["app_id"]),
         responseExtractor: vibeAppDeleteExtract,
         ...vibeAppConfirmation("delete"),
-        description: "Delete an app and its source, workload, onboarding, and deployment records from normal reads.",
+        description: "Archive an app, removing it and its source, workload, onboarding, and deployment records from normal reads. Version lists omit archived apps.",
       }, "destructive"),
     },
     executeActions: {
@@ -595,7 +595,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           skipDeepLink: true,
         }, "medium_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Pause the app by scaling its current releases to zero and apply saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
+        actionDescription: "Immediately pause the app by scaling its current releases to zero and apply saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
       },
       resume: {
         ...vibeWrite({
@@ -610,7 +610,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           skipDeepLink: true,
         }, "medium_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Resume the app and restore autoscaling, applying saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
+        actionDescription: "Immediately resume the app and restore autoscaling, applying saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
       },
       scale: {
         ...vibeWrite({
@@ -627,9 +627,9 @@ const vibeV2Resources: ResourceDefinition[] = [
         }, "medium_write"),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
-          { name: "size", required: true, description: "SMALL, MEDIUM, LARGE, or XLARGE; body.size is also accepted." },
+          { name: "size", type: "string", required: true, description: "SMALL, MEDIUM, LARGE, or XLARGE; body.size is also accepted.", enum: [...VIBE_SCALE_SIZES] },
         ] },
-        actionDescription: "Change the app's resource size and apply saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
+        actionDescription: "Immediately change the app's resource size and apply saved config changes to preview and production without an approval gate; poll workflow_status with the returned workflow_id.",
       },
       set_subdomain: {
         ...vibeWrite({
@@ -760,7 +760,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           skipDeepLink: true,
         }),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "List built app versions with live/preview flags and related run ids.",
+        actionDescription: "List built app versions with live/preview flags and related run ids. Archived apps are omitted from version lists.",
       },
       environments: {
         ...vibeRead({
