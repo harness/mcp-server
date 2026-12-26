@@ -156,6 +156,17 @@ tasks never load the catalog and the tool schemas still dominate. Models used `o
 20–56% of describe calls. Task success stayed at or above the before run. A couple of points is
 noise at this sample size.
 
+## Vibe Mode v2 read-model describe cost
+
+Measured through the public `harness_describe(resource_type=...)` handler on this PR head. The v2 resource types were not registered on the base, so their cost is new rather than a textual delta. `tools/list` remains unchanged by resource registration in compact mode.
+
+| resource | base | this PR | delta |
+|---|---:|---:|---:|
+| `vibe_space` | not registered | 863 B | +863 B |
+| `vibe_app` | not registered | 2,463 B | +2,463 B |
+| `vibe_onboarding` | not registered | 1,934 B | +1,934 B |
+| `vibe_deployment` | not registered | 2,366 B | +2,366 B |
+
 ## Not done / ideas
 
 - Required-field hints in error messages so a failed write is self-correcting.
