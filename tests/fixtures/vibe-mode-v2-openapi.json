@@ -7,7 +7,8 @@
   },
   "x-source-sha": "06315a1dbd6f07d7b62ea03cf77dc2e1912436bd",
   "x-curation-notes": [
-    "CreateOnboardingRequest and OnboardingEnvConfig remove stale appConfigs.size examples because backend WorkloadConfigRules rejects size during onboarding and config update; use the scale operation or config.resource_size instead."
+    "CreateOnboardingRequest and OnboardingEnvConfig remove stale appConfigs.size examples because backend WorkloadConfigRules rejects size during onboarding and config update; use the scale operation or config.resource_size instead.",
+    "Deployment publish-approval summary and description are clarified to match the Java controller's deployment-specific semantics."
   ],
   "servers": [
     {

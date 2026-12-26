@@ -317,6 +317,12 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(size?.enum).toEqual(["SMALL", "MEDIUM", "LARGE", "XLARGE"]);
   });
 
+  it("labels onboarding identifiers consistently across discovery", async () => {
+    const described = data(await setup().call("harness_describe", { resource_type: "vibe_onboarding" }));
+    expect(JSON.stringify(described)).not.toContain("22-character deployment id");
+    expect(JSON.stringify(described)).toContain("22-character onboarding id");
+  });
+
   it("does not advertise PENDING_ONBOARDING as a supported app list filter", async () => {
     const described = data(await setup().call("harness_describe", { resource_type: "vibe_app" }));
     const status = (described.listFilterFields as Array<{ name: string; enum?: string[] }>).find(field => field.name === "status");
@@ -657,6 +663,7 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
         expect(message, testCase.name).toContain("saved config");
         expect(message, testCase.name).toContain("without an approval gate");
       }
+      if (["pause", "resume"].includes(testCase.name)) expect(message).toContain("discards custom HPA/replica overrides");
       if (["deploy", "rollback"].includes(testCase.name)) expect(message, testCase.name).toContain("saved config");
       if (testCase.name === "set_subdomain") expect(message.toLowerCase(), testCase.name).not.toContain("deploy");
       if (testCase.name === "delete") {
@@ -664,9 +671,12 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
         expect(message).toContain("Version lists omit archived apps");
       }
       if (testCase.name === "rollback") expect(message).toContain("previous successful version");
-      if (testCase.name === "deployment create") expect(message).toContain("selected built version");
-      if (testCase.name === "deployment approve") expect(message).toContain("deployment of Vibe app");
-      if (testCase.name === "deployment reject") expect(message).toContain("without publishing that version");
+      if (testCase.name === "deployment create") expect(message).toContain(workloadVersionId);
+      if (testCase.name === "deployment approve") expect(message).toContain(deploymentId);
+      if (testCase.name === "deployment reject") {
+        expect(message).toContain(deploymentId);
+        expect(message).toContain("without publishing that version");
+      }
     }
   });
 
@@ -683,6 +693,32 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
       if (testCase.name === "scale") expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ size: "SMALL" });
       if (testCase.name === "delete") expect(data(result)).toMatchObject({ deleted: true, resource_id: v2AppId, details: { space_id: spaceId, app_id: v2AppId } });
     }
+  });
+
+  it("accepts a body-only chosen-version deployment", async () => {
+    const testCase = phase3Calls.find(testCase => testCase.name === "deployment create")!;
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockPhase3Api(fetchSpy, testCase);
+    const result = await setup().call("harness_create", {
+      resource_type: "vibe_deployment",
+      params: { space_id: spaceId, app_id: v2AppId },
+      body: { workloadVersionId },
+    });
+    expect(result.isError, JSON.stringify(data(result))).toBeUndefined();
+    expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ workloadVersionId });
+  });
+
+  it("supports JSON patches for app metadata without sending read-only fields", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_rawUrl, init) => {
+      if (init?.method === "PATCH") return json({ id: v2AppId, name: "Patched app", description: null, status: "ACTIVE" });
+      return json({ id: v2AppId, name: "Demo app", description: null, status: "ACTIVE" });
+    });
+    const result = await setup().call("harness_update", {
+      resource_type: "vibe_app", resource_id: v2AppId, params: { space_id: spaceId },
+      patches: [{ op: "set", field: "name", value: "Patched app" }],
+    });
+    expect(result.isError, JSON.stringify(data(result))).toBeUndefined();
+    expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ name: "Patched app", description: "" });
   });
 
   it("allows the low-write update without a prompt", async () => {
@@ -783,5 +819,13 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
     expect(data(explicit).error).toContain("redeploy Git-sourced apps from their Git source");
     expect(phase2Writes(fetchSpy)).toHaveLength(2);
     expect(JSON.parse(String(phase2Writes(fetchSpy)[1]![1]?.body))).toEqual({ sourceVersionId });
+
+    fetchSpy.mockClear().mockResolvedValue(json({ id: v2AppId, name: "Demo app", status: "ACTIVE" }));
+    const prompted = await setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true).call("harness_execute", {
+      resource_type: "vibe_app", action: "deploy", resource_id: v2AppId,
+      params: { space_id: spaceId, source_version_id: sourceVersionId },
+    });
+    expect(confirmationMessage(prompted)).toContain(sourceVersionId);
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
   });
 });
