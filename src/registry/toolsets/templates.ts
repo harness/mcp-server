@@ -368,7 +368,7 @@ const templateV1ListFilterFields = [
   {
     name: "template_type",
     description: "Template entity type (v1 query: entity_types)",
-    enum: ["Pipeline", "Stage", "Step", "StepGroup"],
+    enum: ["Pipeline", "Stage", "Step"],
   },
   {
     name: "type",
@@ -635,6 +635,7 @@ export const templatesToolset: ToolsetDefinition = {
             sort: "sort",
             order: "order",
             global: "global_template",
+            template_type: "entity_types",
             entity_type: "entity_types",
           },
           responseExtractor: v1ListExtract(),

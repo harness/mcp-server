@@ -284,7 +284,7 @@ export const registriesToolset: ToolsetDefinition = {
       scope: "project",
       identifierFields: ["registry_id", "artifact_id"],
       listFilterFields: [
-        { name: "search", description: "Filter artifacts by name or keyword" },
+        { name: "search_term", description: "Filter artifacts by name or keyword" },
       ],
       deepLinkTemplate: "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/registries/{registryIdentifier}/artifacts/{artifactIdentifier}",
       operations: {
@@ -313,7 +313,7 @@ export const registriesToolset: ToolsetDefinition = {
       scope: "project",
       identifierFields: ["registry_id", "artifact_id", "version"],
       listFilterFields: [
-        { name: "search", description: "Filter artifact versions by name or keyword" },
+        { name: "search_term", description: "Filter artifact versions by name or keyword" },
       ],
       operations: {
         list: {
