@@ -320,6 +320,21 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(get?.description).toContain("Use the versions action");
   });
 
+  it.each(["vibe_onboarding", "vibe_deployment"])("exposes archive limits for %s through public tools", async resource_type => {
+    const isOnboarding = resource_type === "vibe_onboarding";
+    const runId = isOnboarding ? onboardingId : deploymentId;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ status: "SUCCESS", lines: Array.from({ length: 205 }, (_, index) => `line-${index}`) }));
+    const tools = setup();
+    const result = await tools.call("harness_execute", {
+      resource_type, action: "logs", resource_id: runId,
+      params: { space_id: spaceId, app_id: v2AppId, stage_key: "BUILD" },
+    });
+    expect(data(result).note).toContain("production-publish logs are not included");
+    const described = data(await tools.call("harness_describe", { resource_type }));
+    const download = (described.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "download_logs");
+    expect(download?.description).toContain("production-publish logs are not included");
+  });
+
   it("describes every v2 resource and its read actions", async () => {
     const tools = setup();
     const expectations = [
