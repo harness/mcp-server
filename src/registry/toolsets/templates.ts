@@ -635,6 +635,7 @@ export const templatesToolset: ToolsetDefinition = {
             sort: "sort",
             order: "order",
             global: "global_template",
+            template_type: "entity_types",
             entity_type: "entity_types",
           },
           responseExtractor: v1ListExtract(),
