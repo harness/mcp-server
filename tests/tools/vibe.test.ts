@@ -920,6 +920,18 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ workloadVersionId: configWorkloadVersionId });
   });
 
+  it.each(["update", "apply"])("blocks %s confirmation when stored evidence is unavailable", async action => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ status: 400, code: "scope_not_found", message: "lookup failed", requestId: "request-confirm" }), { status: 400 }));
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
+    const result = action === "update"
+      ? await tools.call("harness_update", configUpdateArgs)
+      : await tools.call("harness_execute", configApplyArgs);
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("lookup failed");
+    expect(confirmationMessage(result)).toBe("");
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
   it("unsets secret references and removes legacy stored size", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     mockConfigApi(fetchSpy);
