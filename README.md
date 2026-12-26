@@ -1710,7 +1710,7 @@ The opt-in `vibe` toolset covers Vibe Mode v2 reads, onboarding, redeploys, and 
 | `vibe_space` | x | x | | | | |
 | `vibe_app` | x | x | x | x | x | `prepare_upload`, `resume_upload`, `complete_upload`, `detect_framework`, `framework_status`, `summary`, `versions`, `environments`, `workflow_status`, `deploy`, `rollback`, `pause`, `resume`, `scale`, `set_subdomain` |
 | `vibe_onboarding` | x | x | x | | | `approve`, `reject`, `status`, `logs`, `download_logs` |
-| `vibe_deployment` | x | x | x | | | `status`, `logs`, `download_logs` |
+| `vibe_deployment` | x | x | x | | | `approve`, `reject`, `status`, `logs`, `download_logs` |
 
 #### Vibe Mode v2 reads, onboarding, and operations
 
@@ -1737,7 +1737,7 @@ When status reaches a publish or security gate, call `approve` or `reject` with 
 
 Deploy a completed upload with `harness_execute(resource_type="vibe_app", action="deploy", resource_id="<app_id>", params={space_id: "<space_id>", source_version_id: "<version_id>"})`. Omit `source_version_id` to select the newest READY ZIP version or a Git source's current HEAD; MCP does not create Git-backed apps. An explicit source version on a Git app returns `source_type_mismatch`. When `started` is false, no new run is created: follow the returned `deploymentId`, or `onboardingId` from the version's first build. The client does not probe earlier runs or resubmit the write.
 
-`rollback` selects the previous successful version, while `harness_create(resource_type="vibe_deployment", params={space_id: "<space_id>", app_id: "<app_id>", workload_version_id: "<version_id>"}, body={})` deploys a chosen built version. Both use the current saved config, return a deployment to follow through `vibe_deployment.status`, and require their production gate to be approved explicitly. `pause`, `resume`, and `scale` immediately change the running app and also apply saved config changes to preview and production without an approval gate. These operations and `set_subdomain` return `workflow_id`; pass it to `vibe_app.workflow_status`. Scale accepts `SMALL`, `MEDIUM`, `LARGE`, or `XLARGE`. Subdomains are lowercase DNS labels of at most 26 characters.
+`rollback` selects the previous successful version, while `harness_create(resource_type="vibe_deployment", params={space_id: "<space_id>", app_id: "<app_id>", workload_version_id: "<version_id>"}, body={})` deploys a chosen built version. Both use the current saved config, return a deployment to follow through `vibe_deployment.status`, and require their production gate to be approved explicitly. `pause`, `resume`, and `scale` immediately change the running app and also apply saved config changes to preview and production without an approval gate. Pause and resume use backend-managed scaling and discard custom HPA/replica overrides. These operations and `set_subdomain` return `workflow_id`; pass it to `vibe_app.workflow_status`. Scale accepts `SMALL`, `MEDIUM`, `LARGE`, or `XLARGE`. Subdomains are lowercase DNS labels of at most 26 characters.
 
 Update display metadata with `harness_update(resource_type="vibe_app", resource_id="<app_id>", params={space_id: "<space_id>"}, body={name: "<name>", description: ""})`; an empty description clears it. `harness_delete` requires destructive confirmation and archives the app, removing it and its source, workload, onboarding, and deployment records from normal reads. Version lists omit archived apps.
 
