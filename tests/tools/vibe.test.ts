@@ -315,4 +315,13 @@ describe("Vibe Mode v2 generic MCP tools", () => {
       }
     }
   });
+
+  it("does not advertise PENDING_ONBOARDING as a supported app list filter", async () => {
+    const described = data(await setup().call("harness_describe", { resource_type: "vibe_app" }));
+    const status = (described.listFilterFields as Array<{ name: string; enum?: string[] }>).find(field => field.name === "status");
+    expect(status?.enum).toContain("ACTIVE");
+    expect(status?.enum).not.toContain("PENDING_ONBOARDING");
+    const list = (described.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "list");
+    expect(list?.description).toContain("retain the app_id returned by create");
+  });
 });
