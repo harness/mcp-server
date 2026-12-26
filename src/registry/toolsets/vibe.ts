@@ -244,10 +244,15 @@ const vibeV2Resources: ResourceDefinition[] = [
         method: "GET",
         path: `${VIBE_SPACE_PATH}/apps/{app_id}`,
         pathParams: { space_id: "space_id", app_id: "app_id" },
+        queryParams: { include_all_owners: "includeOwnedByAll" },
         preflight: resolveVibeSpace,
         validateInput: validateVibeInput(["app_id"]),
         responseExtractor: vibeAppGetExtract,
         description: "Get an app and its source, URLs, and latest version metadata.",
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "include_all_owners", required: false, description: "Read an app created by anyone in the space; requires the same admin permission as the all-owner list." },
+        ] },
       }),
     },
     executeActions: {
