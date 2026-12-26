@@ -178,6 +178,17 @@ Measured through the public `harness_describe(resource_type=...)` handler on the
 | `vibe_onboarding` | 1,934 B | 4,763 B | +2,829 B |
 | `vibe_deployment` | 2,366 B | 2,366 B | 0 B |
 
+## Vibe Mode v2 operations describe cost
+
+Measured through the public `harness_describe(resource_type=...)` handler on the first-onboarding base and this PR head.
+
+| resource | onboarding base | this PR | delta |
+|---|---:|---:|---:|
+| `vibe_space` | 863 B | 863 B | 0 B |
+| `vibe_app` | 5,515 B | 9,827 B | +4,312 B |
+| `vibe_onboarding` | 4,763 B | 4,763 B | 0 B |
+| `vibe_deployment` | 2,366 B | 4,445 B | +2,079 B |
+
 ## Not done / ideas
 
 - Required-field hints in error messages so a failed write is self-correcting.
