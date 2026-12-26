@@ -6,6 +6,9 @@
     "version": "v2"
   },
   "x-source-sha": "06315a1dbd6f07d7b62ea03cf77dc2e1912436bd",
+  "x-curation-notes": [
+    "OnboardingEnvConfig removes the stale appConfigs.size example because backend WorkloadConfigRules rejects size during onboarding and config update; use the scale operation or config.resource_size instead."
+  ],
   "servers": [
     {
       "url": "/",
@@ -7988,9 +7991,8 @@
           "appConfigs": {
             "type": "object",
             "additionalProperties": {},
-            "description": "Chart values: size (SMALL, MEDIUM, LARGE or XLARGE, resolved to CPU and memory when the pipeline is triggered), hpa, resources, replicas and workloads. Anything else, network included, is refused.",
+            "description": "Chart values: hpa, resources, replicas and workloads. Backend validation refuses appConfigs.size and network; use the scale operation or config.resource_size for sizing.",
             "example": {
-              "size": "MEDIUM",
               "hpa": {
                 "maxReplicas": 4
               }

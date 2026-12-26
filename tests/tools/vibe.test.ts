@@ -455,9 +455,9 @@ describe("Vibe Mode v2 onboarding config discovery", () => {
     const create = (described.operations as Array<Record<string, unknown>>).find(operation => operation.operation === "create");
     const fields = (create?.bodySchema as { fields?: Array<{ name: string; description?: string }> } | undefined)?.fields;
     const configs = fields?.find(field => field.name === "configs");
-    expect(create?.description).toContain("later changes require vibe_app_config.update");
+    expect(create?.description).toContain("later changes are not applied by another onboarding create");
     expect(configs?.description).toContain("stored only on the first onboarding");
-    expect(configs?.description).toContain("vibe_app_config.update");
+    expect(JSON.stringify(described)).not.toContain("vibe_app_config.update");
   });
 });
 
