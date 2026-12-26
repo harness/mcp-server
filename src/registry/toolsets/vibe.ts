@@ -393,7 +393,13 @@ async function prefetchVibeAppName(ctx: PreflightContext): Promise<void> {
   if (typeof ctx.input.app_id !== "string") return;
   const lookup: Record<string, unknown> = { app_id: ctx.input.app_id };
   for (const key of ["space_id", "org_id", "project_id"]) if (ctx.input[key] !== undefined) lookup[key] = ctx.input[key];
-  const app = await ctx.registry.dispatch(ctx.client, "vibe_app", "get", lookup, ctx.signal);
+  let app: unknown;
+  try {
+    app = await ctx.registry.dispatch(ctx.client, "vibe_app", "get", lookup, ctx.signal);
+  } catch (error) {
+    if (!(error instanceof HarnessApiError) || error.statusCode !== 404) throw error;
+    app = await ctx.registry.dispatch(ctx.client, "vibe_app", "get", { ...lookup, include_all_owners: true }, ctx.signal);
+  }
   if (isRecord(app) && typeof app.name === "string" && app.name.trim() !== "") ctx.input[VIBE_CONFIRM_APP_NAME] = app.name;
 }
 
