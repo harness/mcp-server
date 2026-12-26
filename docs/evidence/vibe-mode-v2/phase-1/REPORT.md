@@ -16,7 +16,13 @@ Review follow-up at commit `2f6bbb7f`: `vibe_app.get` now maps `include_all_owne
 
 Minor review follow-up at commit `f6b6642c`: `PENDING_ONBOARDING` is no longer advertised as a supported app-list status filter, and the list description explains that un-onboarded apps can be omitted so callers retain the ID returned by create. Public `harness_describe` regressions cover both changes.
 
-Publication verification at rebased head `f31982d8`: 6,462 tests in 234 files, 111 standards tests, server and MCP Apps typecheck, build, docs check, and diff check all passed.
+Publication verification at reviewed head `a1855aed`: 6,466 tests in 234 files, 111 standards tests, server and MCP Apps typecheck, build, docs check, and diff check all passed. Independent phase review passed; all review findings were addressed.
+
+Full hosted QA report and screenshots: [phase 1 evidence](https://github.com/harness/mcp-server/blob/sd-vibe-v2-qa-evidence/docs/evidence/vibe-mode-v2/phase-1/REPORT.md).
+
+### Latest independent review fixes
+
+Compact space lists retain project/scope, app get omits placeholder version metadata, and log archive limits are covered through public handlers.
 
 ## Type of Change
 
@@ -28,7 +34,7 @@ Publication verification at rebased head `f31982d8`: 6,462 tests in 234 files, 1
 
 ## Breaking changes
 
-The `vibe` toolset was enabled by default and is now opt-in. To keep using it, including the existing `vibe_project` and `vibe_app_lifecycle` resources, add `+vibe` to `HARNESS_TOOLSETS`, or use `HARNESS_TOOLSETS=vibe` to load only this toolset. The 11 consolidated tool names and their input schemas are unchanged.
+The `vibe` toolset was enabled by default and is now opt-in. To keep using it, including the existing `vibe_project` and `vibe_app_lifecycle` resources, add `+vibe` to `HARNESS_TOOLSETS`, or use `HARNESS_TOOLSETS=vibe` to load only this toolset. The 11 consolidated tool names remain unchanged; full-mode schema metadata and generated resource counts reflect the new opt-in Vibe resources.
 
 ## Stack
 

@@ -15,7 +15,13 @@ Verified at final commit `6460e8ae`: all local checks passed and manual QA passe
 
 Review follow-up at commit `af228cc4`: config-update prompts, response guidance, resource text, and README now explain that apply is not the only release path—deploy and rollback use saved config with gates, while scale, pause, and resume apply it without an approval gate. The earlier fixed stack passed 450 focused tests and live QA confirmed the warning is shown while the backend's intended scale behavior remains unchanged.
 
-Publication verification at rebased head `af228cc4`: 6,546 tests in 234 files, 111 standards tests, server and MCP Apps typecheck, build, docs check, and diff check all passed. Live QA confirmed the warning is shown while the backend's intended scale behavior remains unchanged.
+Publication verification at reviewed head `b6537966`: 6,561 tests in 234 files, 111 standards tests, server and MCP Apps typecheck, build, docs check, and diff check all passed. Independent phase review passed; all review findings were addressed.
+
+Full hosted QA report and screenshots: [phase 4 evidence](https://github.com/harness/mcp-server/blob/sd-vibe-v2-qa-evidence/docs/evidence/vibe-mode-v2/phase-4/REPORT.md).
+
+### Latest independent review fixes
+
+Secret unset, null rejection, legacy-size migration and config patches are fixed; confirmations show stored evidence and fail closed when it cannot be loaded.
 
 ## Type of Change
 

@@ -16,7 +16,13 @@ Review follow-up at commit `aaeede8b`: audit-path resolution is now best-effort,
 
 Minor review follow-up at commit `d859fd7c`: onboarding schema and README now state that initial configs are stored only on the first onboarding. Later changes, including corrections after a failed run, must use `vibe_app_config.update` rather than another onboarding create. Public `harness_describe` regression coverage and 145 focused tests passed.
 
-Publication verification at rebased head `d859fd7c`: 6,508 tests in 234 files, 111 standards tests, server and MCP Apps typecheck, build, docs check, and diff check all passed.
+Publication verification at reviewed head `abd63770`: 6,513 tests in 234 files, 111 standards tests, server and MCP Apps typecheck, build, docs check, and diff check all passed. Independent phase review passed; all review findings were addressed.
+
+Full hosted QA report and screenshots: [phase 2 evidence](https://github.com/harness/mcp-server/blob/sd-vibe-v2-qa-evidence/docs/evidence/vibe-mode-v2/phase-2/REPORT.md).
+
+### Latest independent review fixes
+
+Database options remain available for onboarding, config validation is utility-owned, guidance is phase-correct, and invalid sizing examples are removed.
 
 ## Type of Change
 
@@ -87,12 +93,7 @@ Temporary QA-script mutations were restored byte-for-byte after proving the asse
 
 ### Independent evidence-audit notes
 
-No product failure was found. Two minor QA-script evidence gaps remain open:
-
-1. Q06 measures one POST for the individual detection call, but its case-wide “one detection POST” assertion also uses a counter incremented by the test itself. Polling should be included in a guard-level assertion that exactly one `/summary` POST occurred and all polls were GETs.
-2. Q05/Q06 rely on the tool responses for `RECEIVING`/`READY` after resume/complete. Independent source/version GETs should be added to satisfy the general readback-after-write rule for those two actions.
-
-The committed unit tests cover the current GET polling behavior, and the live run observed the expected upload and detection outcomes.
+Both earlier evidence gaps are closed: guard-level assertions cover exact summary POST/GET counts, and independent source/version reads verify RECEIVING and READY states after resume and complete. The committed unit tests also cover GET-only framework polling and unsafe-integer rejection.
 
 ## Screenshots
 

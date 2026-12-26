@@ -13,7 +13,7 @@ All branches were rebased onto `origin/main` at `701b2ad5` and checked independe
 | 3 — operations | `98c327f5` | 6,523 in 234 files | 111 in 12 files | 15/17 passed; the backend deployment-ID fix is assumed merged, with no fresh recheck claimed |
 | 4 — environment config | `af228cc4` | 6,546 in 234 files | 111 in 12 files | 10/10 cases passed |
 
-The reports contain the original QA runs and their exact historical commits. The publication verification above applies to the rebased PR heads.
+The reports contain the original QA runs and their exact historical commits. The publication verification above applies to the reviewed PR heads. All four phases also passed independent read-only subagent review; the phase 4 fail-closed confirmation re-review passed.
 
 ## Evidence layout
 

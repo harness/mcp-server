@@ -16,7 +16,13 @@ Review follow-up at commit `76ea2dd5`: onboarding and deployment gate paths now 
 
 Minor review follow-up at commit `98c327f5`: pause, resume, and scale now disclose their immediate runtime effect; deletion is described as archiving, including omission from version lists; and scale exposes its four-value enum in both body and params discovery. Public `harness_describe` and confirmation-prompt regressions cover the changes.
 
-Publication verification at rebased head `98c327f5`: 6,523 tests in 234 files, 111 standards tests, server and MCP Apps typecheck, build, docs check, and diff check all passed.
+Publication verification at reviewed head `7b9b99b1`: 6,531 tests in 234 files, 111 standards tests, server and MCP Apps typecheck, build, docs check, and diff check all passed. Independent phase review passed; all review findings were addressed.
+
+Full hosted QA report and screenshots: [phase 3 evidence](https://github.com/harness/mcp-server/blob/sd-vibe-v2-qa-evidence/docs/evidence/vibe-mode-v2/phase-3/REPORT.md).
+
+### Latest independent review fixes
+
+Body-only chosen-version deployment and app patches work, mutation prompts name effective IDs, pause/resume disclose scaling resets, and deployment gates are documented.
 
 ## Type of Change
 
@@ -78,7 +84,7 @@ The two failures use `DEPLOY_VERSION` and are consistent with the documented Vib
 
 ## Screenshots
 
-Supplementary MCP Inspector run `20261226-1131-screens`. The images below are QA captures; identifiers, URLs, and request arguments remain visible for review, while email addresses and signed query values are masked. The [complete screenshot set](screens/) also covers upload, framework detection, approvals, pause/resume, subdomain changes, metadata updates, and legacy-resource removal.
+Supplementary MCP Inspector run `20261226-1131-screens`. The images below are QA captures; identifiers, URLs, and request arguments remain visible for review, while email addresses and signed query values are masked. The [complete 31-image evidence index](screens/) also covers upload, framework detection, approvals, pause/resume, subdomain changes, metadata updates, and legacy-resource removal.
 
 ### Create confirmation
 
