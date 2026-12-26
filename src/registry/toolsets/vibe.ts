@@ -687,10 +687,10 @@ const vibeV2Resources: ResourceDefinition[] = [
             { name: "sourceVersionId", type: "string", required: true, description: "22-character uploaded source version id; params.source_version_id is also accepted." },
             { name: "framework", type: "string", required: false, description: "Optional detected preset: vite, nextjs, cra, sveltekit, or static.", enum: ["vite", "nextjs", "cra", "sveltekit", "static"] },
             { name: "database", type: "string", required: false, description: "Optional supported database id from the source summary." },
-            { name: "configs", type: "object", required: false, description: "Initial config by default, preview, or production. Blocks: appConfigs (hpa/resources/replicas/workloads), runtimeConfigs, runtimeSecrets (references only)." },
+            { name: "configs", type: "object", required: false, description: "Initial config by default, preview, or production, stored only on the first onboarding. Blocks: appConfigs (hpa/resources/replicas/workloads), runtimeConfigs, runtimeSecrets (references only). Later changes require vibe_app_config.update, not another onboarding create." },
           ],
         },
-        description: "Start first onboarding once. PENDING_UPLOAD means to make a separate identical create call after upload.",
+        description: "Start first onboarding once. PENDING_UPLOAD means to make a separate identical create call after upload. Config is stored only on the first onboarding; later changes require vibe_app_config.update.",
       }, "high_write"),
       list: vibeRead({
         method: "GET",
