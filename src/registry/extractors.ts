@@ -198,6 +198,27 @@ export function vibeAppVersionsExtract(raw: unknown, input?: Record<string, unkn
   return vibePage(raw, input, projectVibeAppVersion);
 }
 
+export function vibeAppConfigExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const config = pickVibeFields(raw, ["env", "appConfigs", "runtimeConfigs", "runtimeSecrets", "revision", "updatedAt", "updatedBy"]);
+  const env = config.env ?? input?.env;
+  if (typeof env !== "string" || !["default", "preview", "production"].includes(env)) {
+    throw new HarnessApiError("Unexpected Vibe config response: invalid environment", 502);
+  }
+  if (typeof config.revision !== "number" || !Number.isSafeInteger(config.revision) || config.revision < 0) {
+    throw new HarnessApiError("Unexpected Vibe config response: revision must be a non-negative safe integer", 502);
+  }
+  return {
+    ...pickVibeFields(input ?? {}, ["space_id", "app_id", "workload_id"]),
+    env,
+    revision: config.revision,
+    appConfigs: isRecord(config.appConfigs) ? config.appConfigs : {},
+    runtimeConfigs: isRecord(config.runtimeConfigs) ? config.runtimeConfigs : {},
+    runtimeSecrets: isRecord(config.runtimeSecrets) ? config.runtimeSecrets : {},
+    ...(config.updatedAt !== undefined ? { updatedAt: config.updatedAt } : {}),
+    ...(config.updatedBy !== undefined ? { updatedBy: config.updatedBy } : {}),
+  };
+}
+
 export function vibeAppDeployExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   const outcome = pickVibeFields(raw, ["started", "deploymentId", "version"]);
   const version = projectVibeAppVersion(outcome.version);

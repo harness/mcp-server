@@ -85,6 +85,24 @@ describe("resolveConfirmNoteAsync", () => {
     }
   });
 
+  it("a required prefetch failure blocks the prompt", async () => {
+    const confirmPrefetch = async () => { throw new Error("lookup failed"); };
+    await expect(resolveConfirmNoteAsync({ confirmNote: note, confirmPrefetch, confirmPrefetchRequired: true }, {}, deps)).rejects.toThrow("lookup failed");
+  });
+
+  it("a required prefetch timeout blocks the prompt", async () => {
+    vi.useFakeTimers();
+    try {
+      const confirmPrefetch = () => new Promise<void>(() => {});
+      const pending = resolveConfirmNoteAsync({ confirmNote: note, confirmPrefetch, confirmPrefetchRequired: true }, {}, deps);
+      const rejection = expect(pending).rejects.toThrow("Confirmation context lookup timed out");
+      await vi.advanceTimersByTimeAsync(3_000);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the 3s timeout aborts the prefetch's signal, so its requests are cancelled", async () => {
     vi.useFakeTimers();
     try {

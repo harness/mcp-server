@@ -1,5 +1,4 @@
 import type { EndpointSpec, OperationPolicy, PreflightContext, ResourceDefinition, ToolsetDefinition } from "../types.js";
-import type { RequestOptions } from "../../client/types.js";
 import {
   vibeSpaceCompactItem,
   vibeSpaceListExtract,
@@ -14,6 +13,7 @@ import {
   vibeFrameworkDetectExtract,
   vibeAppSummaryExtract,
   vibeAppVersionsExtract,
+  vibeAppConfigExtract,
   vibeAppDeployExtract,
   vibeAppEnvironmentsExtract,
   vibeAppPauseExtract,
@@ -36,36 +36,10 @@ import {
   compactVibeDeployment,
 } from "../extractors.js";
 import { isRecord } from "../../utils/type-guards.js";
+import { objectBody, requiredString, VIBE_ID_PATTERN, VIBE_SPACE_PATH, VIBE_SPACES_PATH, validateVibeInput, vibePreflightRequest, resolveVibeSpace } from "../../utils/vibe-shared.js";
 import { HarnessApiError } from "../../utils/errors.js";
 import { encodePathSegment } from "../../utils/path.js";
-import { validateVibeConfigs } from "../../utils/vibe-config.js";
-
-function objectBody(input: Record<string, unknown>): Record<string, unknown> {
-  if (!isRecord(input.body)) throw new Error("body must be a JSON object. Use harness_describe for the Vibe request fields.");
-  return input.body;
-}
-
-function requiredString(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.trim() === "") throw new Error(`${field} must be a non-empty string.`);
-  return value;
-}
-
-const VIBE_SPACES_PATH = "/vibe-mode/v2/vibe-spaces";
-const VIBE_SPACE_PATH = `${VIBE_SPACES_PATH}/{space_id}`;
-const VIBE_ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
-const VIBE_ID_FIELDS = [
-  "space_id",
-  "app_id",
-  "onboarding_id",
-  "deployment_id",
-  "workflow_id",
-  "source_id",
-  "source_version_id",
-  "workload_id",
-  "workload_version_id",
-] as const;
-const VIBE_SPACE_RESOLUTION_HINT =
-  "pass space_id or configure HARNESS_ORG and HARNESS_PROJECT; create the project space in the Vibe UI";
+import { validateVibeConfigs, validateVibeConfigGetInput, validateVibeConfigUpdateInput, getVibeConfigPreflight, updateVibeConfigPreflight, applyVibeConfigPreflight, prefetchVibeConfigUpdate, prefetchVibeConfigApply, VIBE_CONFIRM_CONFIG } from "../../utils/vibe-config.js";
 
 type VibeEndpoint = Omit<EndpointSpec, "operationPolicy" | "userFixableStatuses">;
 
@@ -79,73 +53,6 @@ function vibeRead(spec: VibeEndpoint): EndpointSpec {
 
 function vibeWrite(spec: VibeEndpoint, risk: "low_write" | "medium_write" | "high_write" | "destructive"): EndpointSpec {
   return vibeOperation(spec, { risk, retryPolicy: "do_not_retry" });
-}
-
-function validateVibeInput(requiredIds: readonly string[] = [], requiredStrings: readonly string[] = []) {
-  return (input: Readonly<Record<string, unknown>>): void => {
-    for (const field of VIBE_ID_FIELDS) {
-      const value = input[field];
-      if (value !== undefined && (typeof value !== "string" || !VIBE_ID_PATTERN.test(value))) {
-        throw new Error(`${field} must be a 22-character base64url id.`);
-      }
-    }
-    for (const field of requiredIds) {
-      if (input[field] === undefined) throw new Error(`${field} must be a 22-character base64url id.`);
-    }
-    for (const field of requiredStrings) {
-      if (typeof input[field] !== "string" || input[field].trim() === "") {
-        throw new Error(`${field} must be a non-empty string.`);
-      }
-    }
-  };
-}
-
-async function vibePreflightRequest<T>(
-  ctx: PreflightContext,
-  options: RequestOptions & { retryPolicy: NonNullable<RequestOptions["retryPolicy"]> },
-): Promise<T> {
-  try {
-    return await ctx.client.request<T>({
-      ...options,
-      errorPath: options.path,
-      headerBasedScoping: true,
-      signal: ctx.signal,
-    });
-  } catch (err: unknown) {
-    if (err instanceof HarnessApiError && [400, 403, 404, 409].includes(err.statusCode)) {
-      throw new Error(err.message, { cause: err });
-    }
-    throw err;
-  }
-}
-
-async function resolveVibeSpace(ctx: PreflightContext): Promise<void> {
-  if (ctx.input.space_id !== undefined) return;
-  const organizationId = ctx.input.org_id ?? ctx.registry.orgId;
-  const projectId = ctx.input.project_id ?? ctx.registry.projectId;
-  if (typeof organizationId !== "string" || organizationId === "" || typeof projectId !== "string" || projectId === "") {
-    throw new Error(`org_id and project_id are required together; ${VIBE_SPACE_RESOLUTION_HINT}.`);
-  }
-  const page = await vibePreflightRequest<unknown>(ctx, {
-    method: "GET",
-    path: VIBE_SPACES_PATH,
-    params: { organizationId, projectId },
-    retryPolicy: "safe",
-  });
-  if (!isRecord(page) || !Array.isArray(page.content)) {
-    throw new HarnessApiError("Unexpected Vibe space lookup response: content must be an array", 502);
-  }
-  if (page.content.length === 0) {
-    throw new Error(`No Vibe space matches the configured org and project; ${VIBE_SPACE_RESOLUTION_HINT}.`);
-  }
-  if (page.content.length !== 1) {
-    throw new Error(`Expected one Vibe space for the configured org and project, found ${page.content.length}; pass space_id explicitly.`);
-  }
-  const space = page.content[0];
-  if (!isRecord(space) || typeof space.id !== "string" || !VIBE_ID_PATTERN.test(space.id)) {
-    throw new HarnessApiError("Unexpected Vibe space lookup response: expected a valid space id", 502);
-  }
-  ctx.input.space_id = space.id;
 }
 
 function validateVibeAppCreateInput(input: Readonly<Record<string, unknown>>): void {
@@ -235,6 +142,12 @@ function validateVibeDeploymentCreateInput(input: Readonly<Record<string, unknow
 
 function vibeDeploymentCreateBody(input: Record<string, unknown>): Record<string, unknown> {
   return { workloadVersionId: vibeWorkloadVersionId(input) };
+}
+
+function vibeDeploymentCreatePath(input: Record<string, unknown>): string {
+  return `${VIBE_SPACE_PATH}/apps/{app_id}/deployments`
+    .replace("{space_id}", encodePathSegment(String(input.space_id)))
+    .replace("{app_id}", encodePathSegment(String(input.app_id)));
 }
 
 const VIBE_SCALE_SIZES = ["SMALL", "MEDIUM", "LARGE", "XLARGE"] as const;
@@ -387,11 +300,12 @@ async function prefetchVibeAppName(ctx: PreflightContext): Promise<void> {
   if (isRecord(app) && typeof app.name === "string" && app.name.trim() !== "") ctx.input[VIBE_CONFIRM_APP_NAME] = app.name;
 }
 
-type VibeAppConfirmationAction = "onboard" | "approve" | "reject" | "deployment_approve" | "deployment_reject" | "deploy" | "deploy_version" | "rollback" | "pause" | "resume" | "scale" | "set_subdomain" | "update" | "delete";
+type VibeAppConfirmationAction = "onboard" | "approve" | "reject" | "deployment_approve" | "deployment_reject" | "deploy" | "deploy_version" | "rollback" | "pause" | "resume" | "scale" | "set_subdomain" | "config_update" | "config_apply" | "update" | "delete";
 
-function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmNote"> {
+function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmPrefetchRequired" | "confirmNote"> {
   return {
-    confirmPrefetch: prefetchVibeAppName,
+    confirmPrefetch: action === "config_update" ? prefetchVibeConfigUpdate : action === "config_apply" ? prefetchVibeConfigApply : prefetchVibeAppName,
+    confirmPrefetchRequired: action === "config_update" || action === "config_apply",
     confirmNote: input => {
       const app = typeof input[VIBE_CONFIRM_APP_NAME] === "string" ? `"${String(input[VIBE_CONFIRM_APP_NAME])}"` : String(input.app_id);
       if (action === "onboard") return `Starts onboarding for Vibe app ${app}; a preview is built before any production gate is reached.`;
@@ -416,6 +330,14 @@ function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSp
       if (action === "resume") return `Immediately resumes Vibe app ${app} with backend-managed autoscaling, discards custom HPA/replica overrides, and applies saved config changes to preview and production without an approval gate.`;
       if (action === "scale") return `Immediately changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)} and applies any saved config changes to preview and production without an approval gate.`;
       if (action === "set_subdomain") return `Changes the subdomain of Vibe app ${app} to ${vibeSubdomain(input)}; its preview and production URLs change when the workflow succeeds.`;
+      if (action === "config_update" || action === "config_apply") {
+        const stored = isRecord(input[VIBE_CONFIRM_CONFIG]) ? input[VIBE_CONFIRM_CONFIG] : undefined;
+        const configs = Array.isArray(stored?.items) ? stored.items as Record<string, unknown>[] : stored === undefined ? [] : [stored];
+        const evidence = configs.length === 0 ? "" : configs.map(config => ` ${String(config.env)} revision ${String(config.revision)}: appConfigs=${JSON.stringify(config.appConfigs)}, runtimeConfigs=${JSON.stringify(config.runtimeConfigs)}, runtimeSecrets=${JSON.stringify(config.runtimeSecrets)}.`).join("");
+        if (action === "config_update") return `Saves the ${String(input.env)} config for Vibe app ${app} on workload ${String(input.workload_id)}; no deployment is started by this call, but a later deploy, rollback, scale, pause, or resume can apply it.${evidence}`;
+        const environment = input.env === undefined ? "" : ` ${String(input.env)}`;
+        return `Applies the saved${environment} config to live version ${String(input.workload_version_id)} of Vibe app ${app}; the deployment waits at its production approval gate.${evidence}`;
+      }
       if (action === "update") return `Updates the display metadata of Vibe app ${app}; no source or runtime settings are changed.`;
       return `Archives Vibe app ${app}, removing it and its sources, workloads, onboarding runs, and deployments from normal reads. Version lists omit archived apps.`;
     },
@@ -798,6 +720,75 @@ const vibeV2Resources: ResourceDefinition[] = [
     },
   },
   {
+    resourceType: "vibe_app_config",
+    displayName: "Vibe App Config",
+    description: "Environment-specific runtime and chart config for an app's primary workload. Saving starts no deployment; apply deploys with a gate, while later app operations can also consume saved config.",
+    toolset: "vibe",
+    scope: "account",
+    headerBasedScoping: true,
+    identifierFields: ["app_id"],
+    codeSpec: { format: "json", writeShape: "root_object" },
+    searchAliases: ["vibe environment config", "vibe runtime variables", "vibe app settings"],
+    operations: {
+      get: vibeRead({
+        method: "GET",
+        path: `${VIBE_SPACE_PATH}/apps/{app_id}/workloads/{workload_id}/config/{env}`,
+        pathParams: { space_id: "space_id", app_id: "app_id", workload_id: "workload_id", env: "env" },
+        preflight: getVibeConfigPreflight,
+        validateInput: validateVibeConfigGetInput,
+        responseExtractor: vibeAppConfigExtract,
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "env", required: false, description: "default, preview, or production; omit to return all three in that order." },
+        ] },
+        description: "Read one environment's config, or all three when env is omitted. The primary workload is resolved from the app.",
+      }),
+      update: vibeWrite({
+        method: "PUT",
+        path: `${VIBE_SPACE_PATH}/apps/{app_id}/workloads/{workload_id}/config/{env}`,
+        pathParams: { space_id: "space_id", app_id: "app_id", workload_id: "workload_id", env: "env" },
+        preflight: updateVibeConfigPreflight,
+        validateInput: validateVibeConfigUpdateInput,
+        bodyBuilder: objectBody,
+        responseExtractor: vibeAppConfigExtract,
+        ...vibeAppConfirmation("config_update"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "env", required: true, description: "Environment to update: default, preview, or production." },
+        ] },
+        bodySchema: {
+          description: "Changes merged into the selected environment. appConfigs merge deeply, variables merge by name, and arrays/scalars replace. A nested null deletes an appConfig key.",
+          fields: [
+            { name: "appConfigs", type: "object", required: false, description: "Only hpa, resources, replicas, and workloads; nested objects merge and nested null deletes." },
+            { name: "runtimeConfigs", type: "object", required: false, description: "Environment variables by name. Null hides a default in preview/production and is invalid in default." },
+            { name: "runtimeSecrets", type: "object", required: false, description: "Harness secret references by variable name: <id>, org.<id>, or account.<id>; never literal secret values." },
+            { name: "unset", type: "array", itemType: "string", required: false, description: "Variable names to delete in default or set null in preview/production." },
+          ],
+        },
+        description: "Read, merge and save one environment's config with its revision. Re-read and re-merge once on stale_version; never apply it implicitly.",
+      }, "medium_write"),
+    },
+    executeActions: {
+      apply: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments`,
+          pathBuilder: vibeDeploymentCreatePath,
+          pathParams: { space_id: "space_id", app_id: "app_id" },
+          preflight: applyVibeConfigPreflight,
+          validateInput: validateVibeInput(["app_id"]),
+          bodyBuilder: vibeDeploymentCreateBody,
+          responseExtractor: vibeDeploymentGetExtract,
+          ...vibeAppConfirmation("config_apply"),
+          bodySchema: { description: "No user-supplied body; the live workload version found across all version pages is sent as workloadVersionId.", fields: [] },
+          skipDeepLink: true,
+        }, "high_write"),
+        paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
+        actionDescription: "Find the live version across all pages and start one DEPLOY_VERSION to apply saved config; approve its gate separately.",
+      },
+    },
+  },
+  {
     resourceType: "vibe_onboarding",
     displayName: "Vibe Onboarding",
     description: "The first build and deployment run for a Vibe app. Create it from an uploaded source, then read progress and decide gates explicitly.",
@@ -827,10 +818,10 @@ const vibeV2Resources: ResourceDefinition[] = [
             { name: "sourceVersionId", type: "string", required: true, description: "22-character uploaded source version id; params.source_version_id is also accepted." },
             { name: "framework", type: "string", required: false, description: "Optional detected preset: vite, nextjs, cra, sveltekit, or static.", enum: ["vite", "nextjs", "cra", "sveltekit", "static"] },
             { name: "database", type: "string", required: false, description: "Optional supported database id from the source summary." },
-            { name: "configs", type: "object", required: false, description: "Initial config by default, preview, or production, stored only on the first onboarding. Blocks: appConfigs (hpa/resources/replicas/workloads), runtimeConfigs, runtimeSecrets (references only). Later changes are not applied by another onboarding create." },
+            { name: "configs", type: "object", required: false, description: "Initial config by default, preview, or production, stored only on the first onboarding. Blocks: appConfigs (hpa/resources/replicas/workloads), runtimeConfigs, runtimeSecrets (references only). Later changes require vibe_app_config.update, not another onboarding create." },
           ],
         },
-        description: "Start first onboarding once. PENDING_UPLOAD means to make a separate identical create call after upload. Config is stored only on the first onboarding; later changes are not applied by another onboarding create.",
+        description: "Start first onboarding once. PENDING_UPLOAD means to make a separate identical create call after upload. Config is stored only on the first onboarding; later changes require vibe_app_config.update.",
       }, "high_write"),
       list: vibeRead({
         method: "GET",
@@ -1087,7 +1078,7 @@ const vibeV2Resources: ResourceDefinition[] = [
 export const vibeToolset: ToolsetDefinition = {
   name: "vibe",
   displayName: "Vibe",
-  description: "Vibe Mode v2 spaces, apps, onboarding, deployments, and app operations.",
+  description: "Vibe Mode v2 spaces, apps, onboarding, deployments, app operations, and environment config.",
   optIn: true,
   resources: vibeV2Resources,
 };
