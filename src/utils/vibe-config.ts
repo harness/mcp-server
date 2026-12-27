@@ -320,4 +320,3 @@ export async function prefetchVibeConfigApply(ctx: PreflightContext): Promise<vo
   for (const env of VIBE_CONFIG_ENVIRONMENTS) items.push(await readVibeConfig(ctx, env));
   ctx.input[VIBE_CONFIRM_CONFIG] = { items };
 }
-
