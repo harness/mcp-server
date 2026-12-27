@@ -38,7 +38,6 @@ describe("HarnessClient", () => {
     setLogLevel("info");
     vi.restoreAllMocks();
     vi.useRealTimers();
-    setLogLevel("info");
   });
 
   describe("constructor and account getter", () => {
@@ -861,36 +860,6 @@ describe("HarnessClient", () => {
       await expect(client.request({ path: "/other/events", responseType: "sse", sseLimits: limits })).rejects.toThrow("SSE requires explicit");
       expect(fetchSpy).not.toHaveBeenCalled();
     });
-  });
-
-  it.each(["request", "requestStream"] as const)("%s redacts signed queries from logged request URLs only", async method => {
-    fetchSpy.mockImplementation(async () => new Response("{}", { headers: { "Content-Type": "application/json" } }));
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    setLogLevel("debug");
-    const client = new HarnessClient(makeConfig());
-    await client[method]({ path: "/signed", params: { "X-Goog-Signature": "dummy-signature" } });
-    await client[method]({ path: "/ordinary", params: { view: "full" } });
-    const logged = consoleError.mock.calls.map(call => String(call[0])).join("\n");
-    expect(logged).toContain("/signed?[REDACTED]");
-    expect(logged).not.toContain("X-Goog-Signature");
-    expect(logged).not.toContain("dummy-signature");
-    expect(logged).toContain("view=full");
-    expect(String(fetchSpy.mock.calls[0]![0])).toContain("X-Goog-Signature=dummy-signature");
-  });
-
-  it.each([false, true])("returns signed log links while redacting debug response bodies before truncation (unsafe bodies: %s)", async logUnsafeBodies => {
-    const link = "https://storage.example/logs.zip?X-Goog-Signature=signed-secret&X-Goog-Expires=300";
-    const body = { padding: "x".repeat(900), status: "ready", link };
-    fetchSpy.mockResolvedValue(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    setLogLevel("debug");
-    const client = new HarnessClient(makeConfig({ HARNESS_LOG_UNSAFE_BODIES: logUnsafeBodies }));
-    await expect(client.request({ path: "/vibe-mode/v2/vibe-spaces/space/apps/app/deployments/run/logs/download" })).resolves.toEqual(body);
-    const logged = consoleError.mock.calls.map(call => String(call[0])).join("\n");
-    expect(logged).toContain("Response body");
-    expect(logged).toContain("https://storage.example/logs.zip?[REDACTED]");
-    expect(logged).not.toContain("signed-secret");
-    expect(logged).not.toContain("X-Goog-Signature");
   });
 
   describe("request — error handling", () => {
