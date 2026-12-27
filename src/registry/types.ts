@@ -461,11 +461,16 @@ export interface EndpointSpec {
   /**
    * Runs before the approval prompt, on a copy of the input, so `confirmNote` can name what the call
    * touches (e.g. look up a title by id). Writes what it finds into that copy. A throw or a wait over
-   * a few seconds is ignored: the prompt just goes without it. Never changes the call itself.
+   * a few seconds is ignored: the prompt just goes without it. Only the minimal key named by
+   * confirmPrefetchEvidence can be carried into the actual call for stale-write validation.
    */
   confirmPrefetch?: (ctx: PreflightContext) => Promise<void>;
   /** When true, a failed or timed-out confirmation prefetch blocks the write instead of prompting without evidence. */
   confirmPrefetchRequired?: boolean;
+  /** Optional input key containing minimal prefetched evidence to carry into dispatch for stale-write checks. */
+  confirmPrefetchEvidence?: string;
+  /** Override the default confirmation-prefetch timeout for operations with a larger read graph. */
+  confirmPrefetchTimeoutMs?: number;
   /**
    * Declarative input expansion rules. When present, matching shorthand keys
    * in user input are expanded into full nested structures before resolution.

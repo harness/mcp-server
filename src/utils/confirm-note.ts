@@ -44,11 +44,11 @@ const PREFETCH_TIMEOUT_MS = 3_000;
 
 /**
  * resolveConfirmNote, after the operation's `confirmPrefetch` (if any) has run on a copy of the
- * input. Operations without a prefetch behave exactly like resolveConfirmNote. A prefetch that
- * throws or takes over 3s is dropped, and the note is built without what it would have added.
+ * input. Operations without a prefetch behave exactly like resolveConfirmNote. An optional prefetch
+ * that throws or exceeds its configured budget is dropped; required evidence fails closed.
  */
 export async function resolveConfirmNoteAsync(
-  spec: Pick<EndpointSpec, "confirmNote" | "confirmPrefetch" | "confirmPrefetchRequired"> | undefined,
+  spec: Pick<EndpointSpec, "confirmNote" | "confirmPrefetch" | "confirmPrefetchRequired" | "confirmPrefetchEvidence" | "confirmPrefetchTimeoutMs"> | undefined,
   input: Record<string, unknown>,
   deps: { client: HarnessClientInterface; registry: RegistryDispatchInterface; accountId?: string },
 ): Promise<string | undefined> {
@@ -56,11 +56,12 @@ export async function resolveConfirmNoteAsync(
   let copy: Record<string, unknown>;
   try {
     copy = structuredClone(input);
-  } catch {
+  } catch (err) {
+    if (spec.confirmPrefetchRequired) throw err;
     return resolveConfirmNote(spec, input);
   }
   const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(), PREFETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => timeout.abort(), spec.confirmPrefetchTimeoutMs ?? PREFETCH_TIMEOUT_MS);
   try {
     await Promise.race([
       spec.confirmPrefetch({ ...deps, signal: timeout.signal, input: copy }),
@@ -74,6 +75,11 @@ export async function resolveConfirmNoteAsync(
   }
   if (spec.confirmPrefetchRequired && timeout.signal.aborted) {
     throw new Error("Confirmation context lookup timed out; retry before approving this operation.");
+  }
+  if (spec.confirmPrefetchEvidence) {
+    const evidence = copy[spec.confirmPrefetchEvidence];
+    if (evidence === undefined) throw new Error("Confirmation context lookup returned no binding evidence; retry before approving this operation.");
+    input[spec.confirmPrefetchEvidence] = evidence;
   }
   return resolveConfirmNote(spec, copy);
 }
