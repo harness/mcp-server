@@ -11,7 +11,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { createLogger } from "./logger.js";
 import { currentHarnessRequestCredentials } from "../client/request-credentials.js";
-import { type RiskLevel, type AutoApproveRisk, shouldAutoApprove, requiresConfirmation } from "../registry/types.js";
+import { type RiskLevel, type AutoApproveRisk, type EndpointSpec, shouldAutoApprove, requiresConfirmation } from "../registry/types.js";
 
 const log = createLogger("elicitation");
 
@@ -32,7 +32,7 @@ export interface ElicitationResult {
   /** Whether the operation should proceed. */
   proceed: boolean;
   /** Why the operation was stopped, if applicable. */
-  reason?: "declined" | "cancelled";
+  reason?: "declined" | "cancelled" | "stale";
   /** How the confirmation was resolved — maps directly to ConfirmationMethod for audit. */
   method: "elicited" | "caller_confirmed" | "auto_approved" | "not_required" | "blocked";
   needsInput?: undefined;
@@ -53,11 +53,22 @@ export function isConfirmationPrompt(result: ConfirmationDecision): result is Co
 interface ConfirmationState {
   tool: string;
   argsHash: string;
+  /** Hash of the exact evidence-bearing message shown for operations that require binding. */
+  evidenceHash?: string;
 }
 
 /** Stable hash of the tool arguments a confirmation is bound to. */
 export function confirmationArgsHash(args: unknown): string {
   return createHash("sha256").update(stableStringify(args)).digest("hex");
+}
+
+export function confirmationEvidenceHash(
+  spec: Pick<EndpointSpec, "confirmPrefetchEvidence"> | undefined,
+  input: Record<string, unknown>,
+): string | undefined {
+  const key = spec?.confirmPrefetchEvidence;
+  const evidence = key ? input[key] : undefined;
+  return evidence === undefined ? undefined : confirmationArgsHash(evidence);
 }
 
 function stableStringify(value: unknown): string {
@@ -82,6 +93,9 @@ function stableStringify(value: unknown): string {
  *    non-interactive automation.
  */
 export function describeElicitationFailure(result: ElicitationResult): string {
+  if (result.reason === "stale") {
+    return "Operation blocked: the confirmation evidence changed after the prompt. Review the current configuration and target, then retry before approving.";
+  }
   if (result.method === "blocked") {
     return "Operation blocked: the client could not surface a usable confirmation prompt (no elicitation capability, elicitInput failed, or accept missing confirm field). Hint: retry with confirm: true if you intend to proceed (e.g. non-interactive automation).";
   }
@@ -104,6 +118,7 @@ export function describeElicitationFailure(result: ElicitationResult): string {
  * `outcome: "blocked"` on the audit row instead.
  */
 export function describeBlockedAudit(result: ElicitationResult): string {
+  if (result.reason === "stale") return "Operation blocked pre-dispatch: confirmation evidence changed after the prompt";
   if (result.method === "blocked") {
     return "Operation blocked pre-dispatch: client could not surface a confirmation prompt";
   }
@@ -221,6 +236,7 @@ export async function confirmViaElicitation({
   autoApproveRisk,
   callerConfirmed,
   argsHash,
+  evidenceHash,
 }: {
   server: McpServer;
   /** Request context. Absent in unit tests that only exercise the decision table. */
@@ -239,6 +255,8 @@ export async function confirmViaElicitation({
   callerConfirmed?: boolean;
   /** Hash of the tool arguments this confirmation is bound to. */
   argsHash?: string;
+  /** Hash of the prefetched revision/target evidence shown to the user. */
+  evidenceHash?: string;
 }): Promise<ConfirmationDecision> {
   const threshold = autoApproveRisk ?? _autoApproveRisk;
   if (shouldAutoApprove(risk, threshold)) {
@@ -277,7 +295,7 @@ export async function confirmViaElicitation({
       return { proceed: false, reason: "cancelled", method: "blocked" };
     }
     const requestState = ctx
-      ? await _requestStateCodec.mint({ tool: toolName, argsHash: argsHash ?? "" }, ctx)
+      ? await _requestStateCodec.mint({ tool: toolName, argsHash: argsHash ?? "", ...(evidenceHash ? { evidenceHash } : {}) }, ctx)
       : undefined;
     log.info("Confirmation required", { toolName, risk });
     return {
@@ -303,6 +321,10 @@ export async function confirmViaElicitation({
   if (bound && argsHash && (bound.tool !== toolName || bound.argsHash !== argsHash)) {
     log.warn("Confirmation was bound to a different operation", { toolName, boundTool: bound.tool });
     return { proceed: false, reason: "cancelled", method: "blocked" };
+  }
+  if (bound?.evidenceHash && bound.evidenceHash !== evidenceHash) {
+    log.warn("Confirmation evidence changed after the prompt", { toolName });
+    return { proceed: false, reason: "stale", method: "blocked" };
   }
 
   log.info("Elicitation response", { toolName, action: answer.action });

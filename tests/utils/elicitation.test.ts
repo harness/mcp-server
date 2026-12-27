@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { clientSupportsElicitation, confirmViaElicitation, configureElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../../src/utils/elicitation.js";
+import { clientSupportsElicitation, confirmationArgsHash, confirmViaElicitation, configureElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../../src/utils/elicitation.js";
 import { isBlockingRisk, requiresConfirmation, shouldAutoApprove } from "../../src/registry/types.js";
 import type { RiskLevel, AutoApproveRisk } from "../../src/registry/types.js";
 
@@ -559,6 +559,44 @@ describe("confirmViaElicitation", () => {
       argsHash: "changed",
     });
     expect(result).toEqual({ proceed: false, reason: "cancelled", method: "blocked" });
+  });
+
+  it("blocks acceptance when the bound confirmation evidence changes", async () => {
+    const mcpServer = makeServerStub({ elicitation: { form: {} } });
+    const originalMessage = "Update config revision 4?";
+    const ctx = {
+      mcpReq: {
+        method: "tools/call",
+        inputResponses: { confirm: { action: "accept", content: { confirm: true } } },
+        requestState: () => ({
+          tool: "harness_update",
+          argsHash: "same-args",
+          evidenceHash: confirmationArgsHash(originalMessage),
+        }),
+      },
+    } as Parameters<typeof confirmViaElicitation>[0]["ctx"];
+    const unchanged = await confirmViaElicitation({
+      server: mcpServer,
+      toolName: "harness_update",
+      message: originalMessage,
+      risk: "medium_write",
+      ctx,
+      argsHash: "same-args",
+      evidenceHash: confirmationArgsHash(originalMessage),
+    });
+    expect(unchanged).toEqual({ proceed: true, method: "elicited" });
+
+    const stale = await confirmViaElicitation({
+      server: mcpServer,
+      toolName: "harness_update",
+      message: "Update config revision 5?",
+      risk: "medium_write",
+      ctx,
+      argsHash: "same-args",
+      evidenceHash: confirmationArgsHash("Update config revision 5?"),
+    });
+    expect(stale).toEqual({ proceed: false, reason: "stale", method: "blocked" });
+    expect(describeElicitationFailure(stale as never)).toContain("confirmation evidence changed");
   });
 
   it("still asks for medium_write when callerConfirmed is set and no answer has arrived", async () => {

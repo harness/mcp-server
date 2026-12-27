@@ -39,7 +39,7 @@ import { isRecord } from "../../utils/type-guards.js";
 import { objectBody, requiredString, VIBE_ID_PATTERN, VIBE_SPACE_PATH, VIBE_SPACES_PATH, validateVibeInput, vibePreflightRequest, resolveVibeSpace } from "../../utils/vibe-shared.js";
 import { HarnessApiError } from "../../utils/errors.js";
 import { encodePathSegment } from "../../utils/path.js";
-import { validateVibeConfigs, validateVibeConfigGetInput, validateVibeConfigUpdateInput, getVibeConfigPreflight, updateVibeConfigPreflight, applyVibeConfigPreflight, prefetchVibeConfigUpdate, prefetchVibeConfigApply, VIBE_CONFIRM_CONFIG } from "../../utils/vibe-config.js";
+import { validateVibeConfigs, validateVibeConfigGetInput, validateVibeConfigUpdateInput, getVibeConfigPreflight, updateVibeConfigPreflight, applyVibeConfigPreflight, prefetchVibeConfigUpdate, prefetchVibeConfigApply, VIBE_CONFIRM_CONFIG, VIBE_CONFIRM_EXPECTED } from "../../utils/vibe-config.js";
 
 type VibeEndpoint = Omit<EndpointSpec, "operationPolicy" | "userFixableStatuses">;
 
@@ -302,10 +302,13 @@ async function prefetchVibeAppName(ctx: PreflightContext): Promise<void> {
 
 type VibeAppConfirmationAction = "onboard" | "approve" | "reject" | "deployment_approve" | "deployment_reject" | "deploy" | "deploy_version" | "rollback" | "pause" | "resume" | "scale" | "set_subdomain" | "config_update" | "config_apply" | "update" | "delete";
 
-function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmPrefetchRequired" | "confirmNote"> {
+function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmPrefetchRequired" | "confirmPrefetchEvidence" | "confirmPrefetchTimeoutMs" | "confirmNote"> {
+  const configConfirmation = action === "config_update" || action === "config_apply";
   return {
     confirmPrefetch: action === "config_update" ? prefetchVibeConfigUpdate : action === "config_apply" ? prefetchVibeConfigApply : prefetchVibeAppName,
-    confirmPrefetchRequired: action === "config_update" || action === "config_apply",
+    confirmPrefetchRequired: configConfirmation,
+    ...(configConfirmation ? { confirmPrefetchEvidence: VIBE_CONFIRM_EXPECTED } : {}),
+    ...(action === "config_apply" ? { confirmPrefetchTimeoutMs: 15_000 } : {}),
     confirmNote: input => {
       const app = typeof input[VIBE_CONFIRM_APP_NAME] === "string" ? `"${String(input[VIBE_CONFIRM_APP_NAME])}"` : String(input.app_id);
       if (action === "onboard") return `Starts onboarding for Vibe app ${app}; a preview is built before any production gate is reached.`;

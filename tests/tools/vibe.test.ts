@@ -920,6 +920,81 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ workloadVersionId: configWorkloadVersionId });
   });
 
+  it("rejects a stored-revision change after update acceptance without writing", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let configReads = 0;
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return json({ content: [{ id: configWorkloadId }] });
+      if (url.includes(`/config/`)) {
+        if (init?.method === "PUT") return json({ revision: 6 });
+        configReads += 1;
+        return json({ ...configStored, revision: configReads === 1 ? 4 : 5 });
+      }
+      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
+    });
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
+    const result = await tools.call("harness_update", configUpdateArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("changed after confirmation");
+    expect(configReads).toBe(2);
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
+  it("requires fresh confirmation instead of retrying an accepted update on stale_version", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let puts = 0;
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return json({ content: [{ id: configWorkloadId }] });
+      if (url.includes(`/config/`)) {
+        if (init?.method === "PUT") {
+          puts += 1;
+          return new Response(JSON.stringify({ status: 409, code: "stale_version", message: "revision changed" }), { status: 409 });
+        }
+        return json(configStored);
+      }
+      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
+    });
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
+    const result = await tools.call("harness_update", configUpdateArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("changed after confirmation");
+    expect(puts).toBe(1);
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+  });
+
+  it.each(["version", "config"])("rejects apply %s drift after acceptance without writing", async drift => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const changedVersionId = "w".repeat(22);
+    let versionReads = 0;
+    let configReads = 0;
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return json({ content: [{ id: configWorkloadId }] });
+      if (url.includes(`/versions`)) {
+        versionReads += 1;
+        const id = drift === "version" && versionReads > 1 ? changedVersionId : configWorkloadVersionId;
+        return json({ content: [{ id, live: true }] });
+      }
+      if (url.includes(`/config/`)) {
+        configReads += 1;
+        const env = url.endsWith("/config/default") ? "default" : url.endsWith("/config/preview") ? "preview" : "production";
+        const revision = drift === "config" && configReads > 3 && env === "default" ? 5 : 4;
+        return json({ ...configStored, env, revision });
+      }
+      if (init?.method === "POST") return json(phase3Deployment);
+      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
+    });
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
+    const result = await tools.call("harness_execute", configApplyArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("changed after confirmation");
+    expect(versionReads).toBe(2);
+    expect(configReads).toBe(6);
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
   it.each(["update", "apply"])("blocks %s confirmation when stored evidence is unavailable", async action => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ status: 400, code: "scope_not_found", message: "lookup failed", requestId: "request-confirm" }), { status: 400 }));
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);

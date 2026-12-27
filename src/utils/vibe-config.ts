@@ -240,12 +240,41 @@ function isVibeErrorCode(error: unknown, code: string): boolean {
   return isVibeErrorCode(error.cause, code);
 }
 
+export const VIBE_CONFIRM_EXPECTED = "_vibe_confirm_expected";
+
+function vibeConfigEvidence(
+  ctx: PreflightContext,
+  items: Record<string, unknown>[],
+  workloadVersionId?: unknown,
+): string {
+  return JSON.stringify({
+    workloadId: ctx.input.workload_id,
+    ...(workloadVersionId === undefined ? {} : { workloadVersionId }),
+    revisions: items.map(item => ({ env: item.env, revision: item.revision })),
+  });
+}
+
+function vibeStaleConfirmationError(): Error {
+  return new Error("Vibe config or live version changed after confirmation; review the current values and retry before approving.");
+}
+
+function assertVibeConfigEvidenceCurrent(
+  ctx: PreflightContext,
+  items: Record<string, unknown>[],
+  workloadVersionId?: unknown,
+): void {
+  const expected = ctx.input[VIBE_CONFIRM_EXPECTED];
+  if (expected === undefined) return;
+  if (expected !== vibeConfigEvidence(ctx, items, workloadVersionId)) throw vibeStaleConfirmationError();
+}
+
 export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<{ result: unknown }> {
   await resolveVibePrimaryWorkload(ctx);
   const env = vibeConfigEnvironment(ctx.input, true)!;
   const body = vibeConfigUpdateBody(ctx.input);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const stored = await readVibeConfig(ctx, env);
+    assertVibeConfigEvidenceCurrent(ctx, [stored]);
     if (isRecord(stored.appConfigs) && "size" in stored.appConfigs) {
       const appConfigs = { ...stored.appConfigs };
       delete appConfigs.size;
@@ -270,7 +299,10 @@ export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<
       const result = vibeAppConfigExtract(updated, { ...ctx.input, env });
       return { result: { ...result as Record<string, unknown>, next: "Config saved but not applied by this call; use vibe_app_config apply to deploy with a gate. Deploy and rollback also use saved config with gates; scale, pause, and resume apply it without an approval gate." } };
     } catch (error) {
-      if (attempt === 0 && isVibeErrorCode(error, "stale_version")) continue;
+      if (attempt === 0 && isVibeErrorCode(error, "stale_version")) {
+        if (ctx.input[VIBE_CONFIRM_EXPECTED] !== undefined) throw vibeStaleConfirmationError();
+        continue;
+      }
       throw error;
     }
   }
@@ -278,7 +310,8 @@ export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<
 }
 
 export async function applyVibeConfigPreflight(ctx: PreflightContext): Promise<void> {
-  await resolveVibeSpace(ctx);
+  if (ctx.input[VIBE_CONFIRM_EXPECTED] === undefined) await resolveVibeSpace(ctx);
+  else await resolveVibePrimaryWorkload(ctx);
   const base = `${VIBE_SPACE_PATH}/apps/{app_id}/versions`
     .replace("{space_id}", encodePathSegment(String(ctx.input.space_id)))
     .replace("{app_id}", encodePathSegment(String(ctx.input.app_id)));
@@ -298,6 +331,10 @@ export async function applyVibeConfigPreflight(ctx: PreflightContext): Promise<v
         throw new HarnessApiError("Unexpected Vibe versions response: live version has an invalid id", 502);
       }
       ctx.input.workload_version_id = version.id;
+      if (ctx.input[VIBE_CONFIRM_EXPECTED] !== undefined) {
+        const items = await Promise.all(VIBE_CONFIG_ENVIRONMENTS.map(env => readVibeConfig(ctx, env)));
+        assertVibeConfigEvidenceCurrent(ctx, items, version.id);
+      }
       return;
     }
     if (page.content.length < 100) break;
@@ -310,13 +347,15 @@ export const VIBE_CONFIRM_CONFIG = "_vibe_confirm_config";
 export async function prefetchVibeConfigUpdate(ctx: PreflightContext): Promise<void> {
   await resolveVibePrimaryWorkload(ctx);
   const env = vibeConfigEnvironment(ctx.input, true)!;
-  ctx.input[VIBE_CONFIRM_CONFIG] = await readVibeConfig(ctx, env);
+  const stored = await readVibeConfig(ctx, env);
+  ctx.input[VIBE_CONFIRM_CONFIG] = stored;
+  ctx.input[VIBE_CONFIRM_EXPECTED] = vibeConfigEvidence(ctx, [stored]);
 }
 
 export async function prefetchVibeConfigApply(ctx: PreflightContext): Promise<void> {
   await resolveVibePrimaryWorkload(ctx);
   await applyVibeConfigPreflight(ctx);
-  const items = [];
-  for (const env of VIBE_CONFIG_ENVIRONMENTS) items.push(await readVibeConfig(ctx, env));
+  const items = await Promise.all(VIBE_CONFIG_ENVIRONMENTS.map(env => readVibeConfig(ctx, env)));
   ctx.input[VIBE_CONFIRM_CONFIG] = { items };
+  ctx.input[VIBE_CONFIRM_EXPECTED] = vibeConfigEvidence(ctx, items, ctx.input.workload_version_id);
 }
