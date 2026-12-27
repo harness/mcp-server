@@ -7,6 +7,7 @@ import { HarnessClient } from "../../src/client/harness-client.js";
 import { Registry } from "../../src/registry/index.js";
 import { registerCreateTool } from "../../src/tools/harness-create.js";
 import { registerExecuteTool } from "../../src/tools/harness-execute.js";
+import { registerListTool } from "../../src/tools/harness-list.js";
 import { registerGetTool } from "../../src/tools/harness-get.js";
 import { registerDescribeTool } from "../../src/tools/harness-describe.js";
 import { toolHandlerContext } from "../helpers/request-context.js";
@@ -27,6 +28,7 @@ function setup(overrides: Partial<Config> = {}) {
   const client = new HarnessClient(config);
   registerCreateTool(server, registry, client, config);
   registerExecuteTool(server, registry, client, config);
+  registerListTool(server, registry, client);
   registerGetTool(server, registry, client);
   registerDescribeTool(server, registry);
   return {
@@ -121,5 +123,246 @@ describe("Vibe generic MCP tool workflow", () => {
     ]));
     const lifecycle = data(await tools.call("harness_describe", { resource_type: "vibe_app_lifecycle" }));
     expect(lifecycle.executeActions).toEqual([expect.objectContaining({ action: "events", description: expect.stringContaining("5 seconds"), paramsSchema: { fields: [{ name: "app_id", required: true, description: expect.stringContaining("resource_id or params.app_id") }] } })]);
+  });
+});
+
+const spaceId = "s".repeat(22);
+const v2AppId = "a".repeat(22);
+const onboardingId = "o".repeat(22);
+const deploymentId = "d".repeat(22);
+const workflowId = "w".repeat(22);
+const emptyPage = { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 };
+const publishWaitingStage = {
+  key: "PUBLISH_GATE", label: "Publish", status: "WAITING", failure: null,
+  steps: [{ key: "PUBLISH_GATE", label: "Publish", status: "WAITING", startedAt: "2026-12-22T00:00:00Z", finishedAt: null }],
+  updatedAt: "2026-12-22T00:00:00Z", createdAt: "2026-12-22T00:00:00Z", startedAt: "2026-12-22T00:00:00Z", finishedAt: null, details: null, message: null,
+};
+const securityWaitingStage = {
+  ...publishWaitingStage,
+  key: "SECURITY", label: "Security",
+  steps: [{ key: "SECURITY", label: "Security", status: "WAITING", startedAt: "2026-12-22T00:00:00Z", finishedAt: null }],
+  details: { status: "AWAITING_APPROVAL", awaitingApproval: true, policy: {}, scans: {}, secretsFindings: 0, violations: [], securityUrl: null },
+  message: { type: "waiting", content: "Review required" },
+};
+function onboardingWaiting(stage: Record<string, unknown>) {
+  return {
+    id: onboardingId, appId: v2AppId, sourceId: "i".repeat(22), sourceVersionId: "j".repeat(22), repository: null,
+    status: "UPLOADED", workloads: [], previewReady: true, stages: [stage], execution: null, failure: null,
+    createdBy: "creator", createdAt: "2026-12-22T00:00:00Z", updatedBy: "creator", updatedAt: "2026-12-22T00:00:00Z",
+  };
+}
+const deploymentWaiting = {
+  id: deploymentId, appId: v2AppId, workloadVersionId: "v".repeat(22), versionTag: "v2.0.0", versionNumber: 2,
+  kind: "NEW_VERSION", status: "WAITING", awaitingDecision: true, createdBy: "creator", createdAt: "2026-12-22T00:00:00Z", failure: null,
+};
+
+type V2ToolCase = { tool: string; args: Record<string, unknown>; out: unknown };
+const v2ToolCases: V2ToolCase[] = [
+  { tool: "harness_list", args: { resource_type: "vibe_space", org_id: "org", project_id: "project", page: 0 }, out: emptyPage },
+  { tool: "harness_get", args: { resource_type: "vibe_space", resource_id: spaceId }, out: { id: spaceId, status: "ACTIVE" } },
+  { tool: "harness_list", args: { resource_type: "vibe_app", params: { space_id: spaceId }, filters: { include_all_owners: false }, page: 0 }, out: emptyPage },
+  { tool: "harness_get", args: { resource_type: "vibe_app", resource_id: v2AppId, params: { space_id: spaceId } }, out: { id: v2AppId, status: "ACTIVE" } },
+  { tool: "harness_execute", args: { resource_type: "vibe_app", action: "summary", params: { space_id: spaceId, include_all_owners: false } }, out: { status: {} } },
+  { tool: "harness_execute", args: { resource_type: "vibe_app", action: "versions", resource_id: v2AppId, params: { space_id: spaceId, page: 0 } }, out: emptyPage },
+  { tool: "harness_execute", args: { resource_type: "vibe_app", action: "environments", resource_id: v2AppId, params: { space_id: spaceId, page: 0 } }, out: emptyPage },
+  { tool: "harness_execute", args: { resource_type: "vibe_app", action: "workflow_status", params: { space_id: spaceId, workflow_id: workflowId } }, out: { id: workflowId, status: "RUNNING", stages: [] } },
+  { tool: "harness_list", args: { resource_type: "vibe_onboarding", params: { space_id: spaceId, app_id: v2AppId }, page: 0 }, out: emptyPage },
+  { tool: "harness_get", args: { resource_type: "vibe_onboarding", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId } }, out: { id: onboardingId, stages: [] } },
+  { tool: "harness_execute", args: { resource_type: "vibe_onboarding", action: "status", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId } }, out: { status: "PENDING", previewReady: false, stages: [] } },
+  { tool: "harness_execute", args: { resource_type: "vibe_onboarding", action: "logs", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId, stage_key: "BUILD" } }, out: { status: "SUCCESS", lines: [] } },
+  { tool: "harness_execute", args: { resource_type: "vibe_onboarding", action: "download_logs", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId } }, out: { status: "not_available" } },
+  { tool: "harness_list", args: { resource_type: "vibe_deployment", params: { space_id: spaceId, app_id: v2AppId }, page: 0 }, out: emptyPage },
+  { tool: "harness_get", args: { resource_type: "vibe_deployment", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } }, out: { id: deploymentId } },
+  { tool: "harness_execute", args: { resource_type: "vibe_deployment", action: "status", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } }, out: { status: "PENDING", previewReady: false, stages: [] } },
+  { tool: "harness_execute", args: { resource_type: "vibe_deployment", action: "logs", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId, stage_key: "BUILD" } }, out: { status: "SUCCESS", lines: [] } },
+  { tool: "harness_execute", args: { resource_type: "vibe_deployment", action: "download_logs", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } }, out: { status: "not_available" } },
+];
+
+describe("Vibe Mode v2 generic MCP tools", () => {
+  it("allows all 18 phase-one reads in read-only mode through the public handlers", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tools = setup({ HARNESS_READ_ONLY: true, HARNESS_AUTO_APPROVE_RISK: "none" });
+    expect(v2ToolCases).toHaveLength(18);
+    for (const testCase of v2ToolCases) {
+      fetchSpy.mockReset().mockResolvedValue(json(testCase.out));
+      const result = await tools.call(testCase.tool, testCase.args);
+      expect(result.isError, JSON.stringify(testCase.args)).toBeUndefined();
+      expect(fetchSpy, JSON.stringify(testCase.args)).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
+    { stage: publishWaitingStage, gate: "publish", tool: "harness_get" },
+    { stage: securityWaitingStage, gate: "security", tool: "harness_get" },
+    { stage: publishWaitingStage, gate: "publish", tool: "harness_list" },
+  ])("derives the onboarding $gate gate from stages through $tool with one request", async ({ stage, gate, tool }) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(json(tool === "harness_list"
+      ? { ...emptyPage, content: [onboardingWaiting(stage)], totalElements: 1, totalPages: 1 }
+      : onboardingWaiting(stage)));
+    const result = await setup().call(tool, tool === "harness_list"
+      ? { resource_type: "vibe_onboarding", compact: false, params: { space_id: spaceId, app_id: v2AppId } }
+      : { resource_type: "vibe_onboarding", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId } });
+    expect(result.isError).toBeUndefined();
+    const run = tool === "harness_list" ? (data(result).items as Record<string, unknown>[])[0]! : data(result);
+    expect(run.status).toBe("UPLOADED");
+    expect(run.waiting_gate).toBe(gate);
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
+  it("omits synthetic stages and gates from deployment base reads while status still reports the gate", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tools = setup();
+    for (const tool of ["harness_get", "harness_list"]) {
+      fetchSpy.mockReset().mockResolvedValue(json(tool === "harness_list"
+        ? { ...emptyPage, content: [deploymentWaiting], totalElements: 1, totalPages: 1 }
+        : deploymentWaiting));
+      const result = await tools.call(tool, tool === "harness_list"
+        ? { resource_type: "vibe_deployment", compact: false, params: { space_id: spaceId, app_id: v2AppId } }
+        : { resource_type: "vibe_deployment", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } });
+      const run = tool === "harness_list" ? (data(result).items as Record<string, unknown>[])[0]! : data(result);
+      expect(run.status).toBe("WAITING");
+      expect(run).not.toHaveProperty("stages");
+      expect(run).not.toHaveProperty("waiting_gate");
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    }
+
+    fetchSpy.mockReset().mockResolvedValue(json({
+      status: "WAITING", previewReady: true, workloadVersionId: "v".repeat(22), versionTag: "v2.0.0", versionNumber: 2,
+      stages: [publishWaitingStage], execution: null, createdAt: "2026-12-22T00:00:00Z", repository: null,
+    }));
+    const status = await tools.call("harness_execute", { resource_type: "vibe_deployment", action: "status", resource_id: deploymentId, params: { space_id: spaceId, app_id: v2AppId } });
+    expect(data(status).waiting_gate).toBe("publish");
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { status: 400, code: "invalid_request" },
+    { status: 403, code: "forbidden" },
+    { status: 404, code: "not_found" },
+    { status: 409, code: "conflict" },
+  ])("returns $status as a tool error with code, hint, and request id", async ({ status, code }) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ status, code, message: "Vibe rejected the request", requestId: "request-1" }), { status }));
+    const result = await setup({ HARNESS_MAX_RETRIES: 0 }).call("harness_get", { resource_type: "vibe_app", resource_id: v2AppId, params: { space_id: spaceId } });
+    expect(result.isError).toBe(true);
+    const message = data(result).error;
+    expect(message).toContain("Vibe rejected the request");
+    expect(message).toContain(`code: ${code}`);
+    expect(message).toContain("hint:");
+    expect(message).toContain("requestId: request-1");
+  });
+
+  it.each([400, 403, 404, 409])("returns preflight HTTP %s as a tool error with the same details", async status => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ status, code: "not_found", message: "No matching space", requestId: "request-preflight" }), { status }));
+    const result = await setup({ HARNESS_MAX_RETRIES: 0 }).call("harness_list", { resource_type: "vibe_app" });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("code: not_found");
+    expect(data(result).error).toContain("hint:");
+    expect(data(result).error).toContain("requestId: request-preflight");
+  });
+
+  it("keeps a 5xx as a protocol error after the configured read retries", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ status: 503, code: "upstream_unavailable", message: "Later", requestId: "request-5xx" }), { status: 503 }));
+    const call = setup({ HARNESS_MAX_RETRIES: 0 }).call("harness_get", { resource_type: "vibe_app", resource_id: v2AppId, params: { space_id: spaceId } });
+    await expect(call).rejects.toThrow("code: upstream_unavailable");
+    await expect(call).rejects.toThrow("requestId: request-5xx");
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a compact app list item below 1 KiB despite bulky recent deployments", async () => {
+    const app = {
+      id: v2AppId,
+      identifier: "demo-app",
+      name: "Demo app",
+      status: "ACTIVE",
+      previewUrl: null,
+      productionUrl: null,
+      createdBy: "creator",
+      updatedAt: "now",
+      latestProgress: { id: deploymentId, status: "RUNNING", stages: [{ key: "BUILD", output: "x".repeat(17_000) }] },
+      recentDeployments: [{ id: deploymentId, output: "x".repeat(17_000) }],
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ ...emptyPage, content: [app], totalElements: 1, totalPages: 1 }));
+    const result = await setup().call("harness_list", { resource_type: "vibe_app", params: { space_id: spaceId } });
+    expect(result.isError, JSON.stringify(data(result))).toBeUndefined();
+    const payload = data(result);
+    expect(payload.space_id).toBe(spaceId);
+    const item = (payload.items as Record<string, unknown>[])[0]!;
+    expect(Buffer.byteLength(JSON.stringify(item))).toBeLessThan(1024);
+    expect(item).not.toHaveProperty("recentDeployments");
+    expect(item).not.toHaveProperty("latestProgress");
+    expect(item.id).toBe(v2AppId);
+    expect(item.name).toContain("Demo app");
+  });
+
+  it("keeps project ownership in compact space lists", async () => {
+    const space = {
+      id: spaceId,
+      scope: "PROJECT",
+      account: { identifier: "account" },
+      organization: { identifier: "org" },
+      project: { identifier: "project", name: "Project" },
+      status: "ACTIVE",
+      harnessObjects: [{ payload: "x".repeat(5000) }],
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ ...emptyPage, content: [space], totalElements: 1, totalPages: 1 }));
+    const result = await setup().call("harness_list", { resource_type: "vibe_space" });
+    const item = (data(result).items as Record<string, unknown>[])[0]!;
+    expect(item).toMatchObject({ id: spaceId, scope: "PROJECT", project: { identifier: "project", name: "Project" } });
+    expect(item).not.toHaveProperty("harnessObjects");
+  });
+
+  it("omits placeholder latest-version metadata from app get", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ id: v2AppId, name: "Demo app", status: "ACTIVE", versions: { latestVersion: "v1" } }));
+    const result = await setup().call("harness_get", { resource_type: "vibe_app", resource_id: v2AppId, params: { space_id: spaceId } });
+    expect(data(result)).not.toHaveProperty("versions");
+    const described = data(await setup().call("harness_describe", { resource_type: "vibe_app" }));
+    const get = (described.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "get");
+    expect(get?.description).toContain("Use the versions action");
+  });
+
+  it.each(["vibe_onboarding", "vibe_deployment"])("exposes archive limits for %s through public tools", async resource_type => {
+    const isOnboarding = resource_type === "vibe_onboarding";
+    const runId = isOnboarding ? onboardingId : deploymentId;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ status: "SUCCESS", lines: Array.from({ length: 205 }, (_, index) => `line-${index}`) }));
+    const tools = setup();
+    const result = await tools.call("harness_execute", {
+      resource_type, action: "logs", resource_id: runId,
+      params: { space_id: spaceId, app_id: v2AppId, stage_key: "BUILD" },
+    });
+    expect(data(result).note).toContain("production-publish logs are not included");
+    const described = data(await tools.call("harness_describe", { resource_type }));
+    const download = (described.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "download_logs");
+    expect(download?.description).toContain("production-publish logs are not included");
+  });
+
+  it("describes every v2 resource and its read actions", async () => {
+    const tools = setup();
+    const expectations = [
+      { type: "vibe_space", operations: ["list", "get"], actions: [] },
+      { type: "vibe_app", operations: ["list", "get"], actions: ["summary", "versions", "environments", "workflow_status"] },
+      { type: "vibe_onboarding", operations: ["list", "get"], actions: ["status", "logs", "download_logs"] },
+      { type: "vibe_deployment", operations: ["list", "get"], actions: ["status", "logs", "download_logs"] },
+    ];
+    for (const expected of expectations) {
+      const described = data(await tools.call("harness_describe", { resource_type: expected.type }));
+      expect((described.operations as Array<{ operation: string }>).map(operation => operation.operation).sort()).toEqual(expected.operations.sort());
+      expect(((described.executeActions ?? []) as Array<{ action: string }>).map(action => action.action).sort()).toEqual(expected.actions.sort());
+      if (expected.type === "vibe_deployment") {
+        for (const operation of described.operations as Array<{ description?: string }>) expect(operation.description).toContain("status");
+      }
+      if (expected.type === "vibe_onboarding" || expected.type === "vibe_deployment") {
+        const status = (described.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "status")!;
+        expect(status.description).toContain("vibe_app get");
+      }
+    }
+  });
+
+  it("does not advertise PENDING_ONBOARDING as a supported app list filter", async () => {
+    const described = data(await setup().call("harness_describe", { resource_type: "vibe_app" }));
+    const status = (described.listFilterFields as Array<{ name: string; enum?: string[] }>).find(field => field.name === "status");
+    expect(status?.enum).toContain("ACTIVE");
+    expect(status?.enum).not.toContain("PENDING_ONBOARDING");
+    const list = (described.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "list");
+    expect(list?.description).toContain("retain the app_id returned by create");
   });
 });

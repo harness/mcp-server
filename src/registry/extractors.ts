@@ -81,6 +81,214 @@ export function vibeLifecycleEventsExtract(raw: unknown): unknown {
   return result;
 }
 
+function vibeInputContext(input?: Record<string, unknown>): Record<string, unknown> {
+  return pickVibeFields(input ?? {}, ["space_id", "app_id", "onboarding_id", "deployment_id", "workflow_id"]);
+}
+
+function vibePage(
+  raw: unknown,
+  input: Record<string, unknown> | undefined,
+  projectItem: (item: unknown) => Record<string, unknown>,
+): Record<string, unknown> {
+  const page = pickVibeFields(raw, ["content", "page", "size", "totalElements", "totalPages"]);
+  if (!Array.isArray(page.content)) throw new HarnessApiError("Unexpected Vibe page response: content must be an array", 502);
+  const result: Record<string, unknown> = {
+    ...vibeInputContext(input),
+    items: page.content.map(projectItem),
+    total: typeof page.totalElements === "number" ? page.totalElements : page.content.length,
+  };
+  for (const field of ["page", "size"] as const) if (page[field] !== undefined) result[field] = page[field];
+  if (page.totalPages !== undefined) result.total_pages = page.totalPages;
+  return result;
+}
+
+function projectVibeLatestProgress(value: unknown): unknown {
+  if (value === null) return null;
+  return pickVibeFields(value, ["type", "id", "status", "createdAt", "updatedAt"]);
+}
+
+function projectVibeApp(value: unknown, detail: boolean): Record<string, unknown> {
+  const fields = detail
+    ? ["id", "identifier", "name", "description", "status", "expiresAt", "previewUrl", "productionUrl", "repositoryUrl", "source", "subdomain", "createdBy", "createdAt", "updatedBy", "updatedAt"]
+    : ["id", "identifier", "name", "description", "status", "size", "expiresAt", "previewUrl", "productionUrl", "recentDeployments", "latestProgress", "createdBy", "createdAt", "updatedBy", "updatedAt"];
+  const app = pickVibeFields(value, fields);
+  if (app.latestProgress !== undefined) app.latestProgress = projectVibeLatestProgress(app.latestProgress);
+  app.app_id = app.id;
+  return app;
+}
+
+export function vibeSpaceCompactItem(item: Record<string, unknown>): Record<string, unknown> {
+  return pickVibeFields(item, ["id", "scope", "account", "organization", "project", "status"]);
+}
+
+export function vibeSpaceListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return vibePage(raw, input, (space) => pickVibeFields(space, ["id", "scope", "account", "organization", "project", "status", "createdBy", "createdAt", "updatedBy", "updatedAt", "harnessObjects"]));
+}
+
+export function vibeSpaceGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return { ...pickVibeFields(raw, ["id", "scope", "account", "organization", "project", "status", "createdBy", "createdAt", "updatedBy", "updatedAt", "harnessObjects"]), ...vibeInputContext(input) };
+}
+
+export function vibeAppListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return vibePage(raw, input, (app) => projectVibeApp(app, false));
+}
+
+export function vibeAppGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return { ...projectVibeApp(raw, true), ...vibeInputContext(input) };
+}
+
+export function vibeAppSummaryExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return { ...pickVibeFields(raw, ["status"]), ...vibeInputContext(input) };
+}
+
+export function vibeAppVersionsExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return vibePage(raw, input, (version) => pickVibeFields(version, ["id", "versionNumber", "status", "versionTag", "live", "preview", "commitSha", "commitMessage", "createdBy", "deploymentId", "deploymentAuthor", "onboardingId", "createdAt"]));
+}
+
+export function vibeAppEnvironmentsExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return vibePage(raw, input, (environment) => pickVibeFields(environment, ["id", "appId", "kind", "host", "expiresAt"]));
+}
+
+export function vibeWorkflowStatusExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const result = pickVibeFields(raw, ["id", "workflowName", "workflowType", "status", "triggeredBy", "createdAt", "stages"]);
+  if (result.stages !== undefined) {
+    if (!Array.isArray(result.stages)) throw new HarnessApiError("Unexpected Vibe workflow response: stages must be an array", 502);
+    result.stages = result.stages.map((stage) => pickVibeFields(stage, ["key", "state"]));
+  }
+  return { ...result, ...vibeInputContext(input) };
+}
+
+function projectVibeV2Failure(value: unknown): unknown {
+  if (value === null) return null;
+  const failure = pickVibeFields(value, ["shortSummary", "primaryError", "suggestedFix", "fixPrompt"]);
+  if (failure.primaryError !== undefined && failure.primaryError !== null) {
+    failure.primaryError = pickVibeFields(failure.primaryError, ["ref", "message"]);
+  }
+  return failure;
+}
+
+function projectVibeStageMessage(value: unknown): unknown {
+  if (value === null) return null;
+  return pickVibeFields(value, ["type", "content"]);
+}
+
+function projectVibeRunStage(value: unknown): Record<string, unknown> {
+  const stage = pickVibeFields(value, ["key", "label", "status", "failure", "steps", "details", "message"]);
+  if (stage.failure !== undefined) stage.failure = projectVibeV2Failure(stage.failure);
+  if (stage.steps !== undefined) {
+    if (!Array.isArray(stage.steps)) throw new HarnessApiError("Unexpected Vibe run response: steps must be an array", 502);
+    stage.steps = stage.steps.map((step) => pickVibeFields(step, ["key", "label", "status"]));
+  }
+  if (stage.message !== undefined) stage.message = projectVibeStageMessage(stage.message);
+  return stage;
+}
+
+function vibeWaitingGate(stages: Record<string, unknown>[]): "publish" | "security" | null {
+  for (const stage of stages) {
+    if (stage.status !== "WAITING") continue;
+    if (stage.key === "PUBLISH_GATE") return "publish";
+    if (stage.key === "SECURITY" && isRecord(stage.details) && stage.details.awaitingApproval === true) return "security";
+  }
+  return null;
+}
+
+function projectVibeRepository(value: unknown): unknown {
+  if (value === null) return null;
+  return pickVibeFields(value, ["sourceType", "provider", "repositoryUrl", "ref", "branchName"]);
+}
+
+const VIBE_ONBOARDING_FIELDS = ["id", "appId", "sourceId", "sourceVersionId", "repository", "status", "workloads", "previewReady", "stages", "execution", "failure", "createdBy", "createdAt", "updatedBy", "updatedAt"];
+const VIBE_DEPLOYMENT_FIELDS = ["id", "appId", "workloadVersionId", "versionTag", "versionNumber", "kind", "status", "awaitingDecision", "createdBy", "createdAt", "failure"];
+const VIBE_ONBOARDING_STATUS_FIELDS = ["status", "previewReady", "stages", "execution", "repository"];
+const VIBE_DEPLOYMENT_STATUS_FIELDS = ["status", "previewReady", "workloadVersionId", "versionTag", "versionNumber", "stages", "execution", "repository"];
+
+function projectVibeRun(value: unknown, fields: readonly string[]): Record<string, unknown> {
+  const run = pickVibeFields(value, fields);
+  if (run.repository !== undefined) run.repository = projectVibeRepository(run.repository);
+  if (run.stages !== undefined) {
+    if (!Array.isArray(run.stages)) throw new HarnessApiError("Unexpected Vibe run response: stages must be an array", 502);
+    run.stages = run.stages.map(projectVibeRunStage);
+    run.waiting_gate = vibeWaitingGate(run.stages as Record<string, unknown>[]);
+  }
+  if (run.failure !== undefined) run.failure = projectVibeV2Failure(run.failure);
+  return run;
+}
+
+export function vibeOnboardingListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return vibePage(raw, input, (run) => projectVibeRun(run, VIBE_ONBOARDING_FIELDS));
+}
+
+export function vibeOnboardingGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return { ...projectVibeRun(raw, VIBE_ONBOARDING_FIELDS), ...vibeInputContext(input) };
+}
+
+export function vibeDeploymentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return vibePage(raw, input, (run) => projectVibeRun(run, VIBE_DEPLOYMENT_FIELDS));
+}
+
+export function vibeDeploymentGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return { ...projectVibeRun(raw, VIBE_DEPLOYMENT_FIELDS), ...vibeInputContext(input) };
+}
+
+function projectVibeRunStatus(raw: unknown, input: Record<string, unknown> | undefined, fields: readonly string[]): unknown {
+  const status = pickVibeFields(raw, fields);
+  const stages = status.stages === undefined ? [] : status.stages;
+  if (!Array.isArray(stages)) throw new HarnessApiError("Unexpected Vibe status response: stages must be an array", 502);
+  status.stages = stages.map(projectVibeRunStage);
+  status.waiting_gate = vibeWaitingGate(status.stages as Record<string, unknown>[]);
+  if (status.repository !== undefined) status.repository = projectVibeRepository(status.repository);
+  if (status.execution !== undefined && status.execution !== null) {
+    status.execution = pickVibeFields(status.execution, ["executionId", "pipelineIdentifier", "url"]);
+  }
+  return { ...status, ...vibeInputContext(input) };
+}
+
+export function vibeOnboardingStatusExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return projectVibeRunStatus(raw, input, VIBE_ONBOARDING_STATUS_FIELDS);
+}
+
+export function vibeDeploymentStatusExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return projectVibeRunStatus(raw, input, VIBE_DEPLOYMENT_STATUS_FIELDS);
+}
+
+const VIBE_LOG_LINE_LIMIT = 200;
+
+export function vibeStageLogsExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const logs = pickVibeFields(raw, ["status", "lines"]);
+  if (!Array.isArray(logs.lines) || logs.lines.some((line) => typeof line !== "string")) {
+    throw new HarnessApiError("Unexpected Vibe logs response: lines must be a string array", 502);
+  }
+  return {
+    ...vibeInputContext(input),
+    stage_key: input?.stage_key,
+    status: logs.status,
+    lines: logs.lines.slice(-VIBE_LOG_LINE_LIMIT),
+    total_lines: logs.lines.length,
+    truncated: logs.lines.length > VIBE_LOG_LINE_LIMIT,
+    note: "Use download_logs for this run's log archive; later production-publish logs are not included.",
+  };
+}
+
+export function vibeLogsDownloadExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  return { ...vibeInputContext(input), ...pickVibeFields(raw, ["status", "expires", "link"]) };
+}
+
+function compactVibeFields(item: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(fields.filter((field) => item[field] !== undefined).map((field) => [field, item[field]]));
+}
+
+export function compactVibeApp(item: Record<string, unknown>): Record<string, unknown> {
+  return compactVibeFields(item, ["id", "identifier", "name", "status", "previewUrl", "productionUrl", "createdBy", "updatedAt", "openInHarness"]);
+}
+
+export function compactVibeOnboarding(item: Record<string, unknown>): Record<string, unknown> {
+  return compactVibeFields(item, ["id", "status", "previewReady", "createdAt"]);
+}
+
+export function compactVibeDeployment(item: Record<string, unknown>): Record<string, unknown> {
+  return compactVibeFields(item, ["id", "kind", "status", "versionTag", "awaitingDecision", "createdAt"]);
+}
+
 /** Extract `data` from standard NG API responses: `{ status, data, ... }` */
 export const ngExtract = (raw: unknown): unknown => {
   if (raw === null || raw === undefined) return raw;

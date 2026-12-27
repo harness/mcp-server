@@ -1,12 +1,34 @@
-import type { ToolsetDefinition } from "../types.js";
+import type { EndpointSpec, OperationPolicy, PreflightContext, ResourceDefinition, ToolsetDefinition } from "../types.js";
+import type { RequestOptions } from "../../client/types.js";
 import {
   vibeProjectExtract,
   vibePrepareExtract,
   vibeExecutionExtract,
   vibeLifecycleExtract,
   vibeLifecycleEventsExtract,
+  vibeSpaceCompactItem,
+  vibeSpaceListExtract,
+  vibeSpaceGetExtract,
+  vibeAppListExtract,
+  vibeAppGetExtract,
+  vibeAppSummaryExtract,
+  vibeAppVersionsExtract,
+  vibeAppEnvironmentsExtract,
+  vibeWorkflowStatusExtract,
+  vibeOnboardingListExtract,
+  vibeOnboardingGetExtract,
+  vibeOnboardingStatusExtract,
+  vibeDeploymentListExtract,
+  vibeDeploymentGetExtract,
+  vibeDeploymentStatusExtract,
+  vibeStageLogsExtract,
+  vibeLogsDownloadExtract,
+  compactVibeApp,
+  compactVibeOnboarding,
+  compactVibeDeployment,
 } from "../extractors.js";
 import { isRecord } from "../../utils/type-guards.js";
+import { HarnessApiError } from "../../utils/errors.js";
 
 function objectBody(input: Record<string, unknown>): Record<string, unknown> {
   if (!isRecord(input.body)) throw new Error("body must be a JSON object. Use harness_describe for the Vibe request fields.");
@@ -63,11 +85,409 @@ function deployBody(input: Record<string, unknown>): Record<string, unknown> {
   return { project_id: requiredString(bodyId ?? targetId, "Vibe app id (resource_id, params.app_id, or body.project_id)") };
 }
 
+const VIBE_SPACES_PATH = "/vibe-mode/v2/vibe-spaces";
+const VIBE_SPACE_PATH = `${VIBE_SPACES_PATH}/{space_id}`;
+const VIBE_ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
+const VIBE_ID_FIELDS = [
+  "space_id",
+  "app_id",
+  "onboarding_id",
+  "deployment_id",
+  "workflow_id",
+  "source_id",
+  "source_version_id",
+  "workload_id",
+  "workload_version_id",
+] as const;
+const VIBE_SPACE_RESOLUTION_HINT =
+  "pass space_id or configure HARNESS_ORG and HARNESS_PROJECT; create the project space in the Vibe UI";
+
+type VibeEndpoint = Omit<EndpointSpec, "operationPolicy" | "userFixableStatuses">;
+
+function vibeOperation(spec: VibeEndpoint, operationPolicy: OperationPolicy): EndpointSpec {
+  return { ...spec, operationPolicy, userFixableStatuses: [403, 409] };
+}
+
+function vibeRead(spec: VibeEndpoint): EndpointSpec {
+  return vibeOperation(spec, { risk: "read", retryPolicy: "safe" });
+}
+
+function validateVibeInput(requiredIds: readonly string[] = [], requiredStrings: readonly string[] = []) {
+  return (input: Readonly<Record<string, unknown>>): void => {
+    for (const field of VIBE_ID_FIELDS) {
+      const value = input[field];
+      if (value !== undefined && (typeof value !== "string" || !VIBE_ID_PATTERN.test(value))) {
+        throw new Error(`${field} must be a 22-character base64url id.`);
+      }
+    }
+    for (const field of requiredIds) {
+      if (input[field] === undefined) throw new Error(`${field} must be a 22-character base64url id.`);
+    }
+    for (const field of requiredStrings) {
+      if (typeof input[field] !== "string" || input[field].trim() === "") {
+        throw new Error(`${field} must be a non-empty string.`);
+      }
+    }
+  };
+}
+
+async function vibePreflightRequest<T>(
+  ctx: PreflightContext,
+  options: RequestOptions & { retryPolicy: NonNullable<RequestOptions["retryPolicy"]> },
+): Promise<T> {
+  try {
+    return await ctx.client.request<T>({
+      ...options,
+      errorPath: options.path,
+      headerBasedScoping: true,
+      signal: ctx.signal,
+    });
+  } catch (err: unknown) {
+    if (err instanceof HarnessApiError && [400, 403, 404, 409].includes(err.statusCode)) {
+      throw new Error(err.message, { cause: err });
+    }
+    throw err;
+  }
+}
+
+async function resolveVibeSpace(ctx: PreflightContext): Promise<void> {
+  if (ctx.input.space_id !== undefined) return;
+  const organizationId = ctx.input.org_id ?? ctx.registry.orgId;
+  const projectId = ctx.input.project_id ?? ctx.registry.projectId;
+  if (typeof organizationId !== "string" || organizationId === "" || typeof projectId !== "string" || projectId === "") {
+    throw new Error(`org_id and project_id are required together; ${VIBE_SPACE_RESOLUTION_HINT}.`);
+  }
+  const page = await vibePreflightRequest<unknown>(ctx, {
+    method: "GET",
+    path: VIBE_SPACES_PATH,
+    params: { organizationId, projectId },
+    retryPolicy: "safe",
+  });
+  if (!isRecord(page) || !Array.isArray(page.content)) {
+    throw new HarnessApiError("Unexpected Vibe space lookup response: content must be an array", 502);
+  }
+  if (page.content.length === 0) {
+    throw new Error(`No Vibe space matches the configured org and project; ${VIBE_SPACE_RESOLUTION_HINT}.`);
+  }
+  if (page.content.length !== 1) {
+    throw new Error(`Expected one Vibe space for the configured org and project, found ${page.content.length}; pass space_id explicitly.`);
+  }
+  const space = page.content[0];
+  if (!isRecord(space) || typeof space.id !== "string" || !VIBE_ID_PATTERN.test(space.id)) {
+    throw new HarnessApiError("Unexpected Vibe space lookup response: expected a valid space id", 502);
+  }
+  ctx.input.space_id = space.id;
+}
+
+const vibeV2Resources: ResourceDefinition[] = [
+  {
+    resourceType: "vibe_space",
+    displayName: "Vibe Space",
+    description: "A Vibe Mode workspace anchored to one Harness project. Use its 22-character id as space_id for app and run reads.",
+    toolset: "vibe",
+    scope: "account",
+    headerBasedScoping: true,
+    identifierFields: ["space_id"],
+    searchAliases: ["vibe workspace", "vibe project space"],
+    compactItem: vibeSpaceCompactItem,
+    listFilterFields: [
+      { name: "status", description: "Space lifecycle status.", enum: ["PROVISIONING", "ACTIVE", "FAILED"] },
+      { name: "sort_by", description: "Sort by createdAt or id." },
+      { name: "order", description: "Sort direction; used with sort_by.", enum: ["asc", "desc"] },
+    ],
+    operations: {
+      list: vibeRead({
+        method: "GET",
+        path: VIBE_SPACES_PATH,
+        queryParams: { status: "status", org_id: "organizationId", project_id: "projectId", sort_by: "sortBy", order: "order", page: "page", size: "size" },
+        responseExtractor: vibeSpaceListExtract,
+        description: "List Vibe spaces, optionally filtered to one org and project.",
+      }),
+      get: vibeRead({
+        method: "GET",
+        path: VIBE_SPACE_PATH,
+        pathParams: { space_id: "space_id" },
+        validateInput: validateVibeInput(["space_id"]),
+        responseExtractor: vibeSpaceGetExtract,
+        description: "Get one Vibe space by its 22-character id.",
+      }),
+    },
+  },
+  {
+    resourceType: "vibe_app",
+    displayName: "Vibe App",
+    description: "An application in a Vibe space. Reads resolve space_id from the configured org/project when it is omitted.",
+    toolset: "vibe",
+    scope: "account",
+    headerBasedScoping: true,
+    identifierFields: ["app_id"],
+    deepLinkTemplate: "/ng/account/{accountId}/all/vibe-mode/rvc/apps/{app_id}",
+    compactItem: compactVibeApp,
+    searchAliases: ["vibe application", "vibe versions", "vibe environments", "vibe workflow"],
+    listFilterFields: [
+      { name: "status", description: "App status or EXPIRING; comma-separated values are accepted.", enum: ["PROVISIONING", "DEPLOYING", "ADMIN_APPROVAL_WAITING", "ACTIVE", "FAILED", "STOPPED", "DEGRADED", "EXPIRING"] },
+      { name: "created_by", description: "Creator id or email." },
+      { name: "sort_by", description: "Sort by createdAt or updatedAt." },
+      { name: "order", description: "Sort direction; used with sort_by.", enum: ["asc", "desc"] },
+      { name: "include_all_owners", description: "Include apps created by anyone in the space.", type: "boolean" },
+    ],
+    operations: {
+      list: vibeRead({
+        method: "GET",
+        path: `${VIBE_SPACE_PATH}/apps`,
+        pathParams: { space_id: "space_id" },
+        queryParams: { status: "status", created_by: "createdBy", sort_by: "sortBy", order: "order", include_all_owners: "includeOwnedByAll", page: "page", size: "size" },
+        preflight: resolveVibeSpace,
+        validateInput: validateVibeInput(),
+        responseExtractor: vibeAppListExtract,
+        description: "List apps in the resolved Vibe space. Apps that have not started their first onboarding can be omitted, so retain the app_id returned by create.",
+      }),
+      get: vibeRead({
+        method: "GET",
+        path: `${VIBE_SPACE_PATH}/apps/{app_id}`,
+        pathParams: { space_id: "space_id", app_id: "app_id" },
+        queryParams: { include_all_owners: "includeOwnedByAll" },
+        preflight: resolveVibeSpace,
+        validateInput: validateVibeInput(["app_id"]),
+        responseExtractor: vibeAppGetExtract,
+        description: "Get an app and its source and URLs. Use the versions action for current built and live version state.",
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "include_all_owners", required: false, description: "Read an app created by anyone in the space; requires the same admin permission as the all-owner list." },
+        ] },
+      }),
+    },
+    executeActions: {
+      summary: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/summary`,
+          pathParams: { space_id: "space_id" },
+          queryParams: { include_all_owners: "includeOwnedByAll" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(),
+          responseExtractor: vibeAppSummaryExtract,
+          skipDeepLink: true,
+        }),
+        actionDescription: "Count apps by lifecycle status in the resolved space.",
+      },
+      versions: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/versions`,
+          pathParams: { space_id: "space_id", app_id: "app_id" },
+          queryParams: { page: "page", size: "size" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id"]),
+          responseExtractor: vibeAppVersionsExtract,
+          skipDeepLink: true,
+        }),
+        paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
+        actionDescription: "List built app versions with live/preview flags and related run ids.",
+      },
+      environments: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/environments`,
+          pathParams: { space_id: "space_id", app_id: "app_id" },
+          queryParams: { page: "page", size: "size" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id"]),
+          responseExtractor: vibeAppEnvironmentsExtract,
+          skipDeepLink: true,
+        }),
+        paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
+        actionDescription: "List preview and production environment ids, hosts, and expiry times.",
+      },
+      workflow_status: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/workflow/{workflow_id}/status`,
+          pathParams: { space_id: "space_id", workflow_id: "workflow_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["workflow_id"]),
+          responseExtractor: vibeWorkflowStatusExtract,
+          skipDeepLink: true,
+        }),
+        paramsSchema: { fields: [{ name: "workflow_id", required: true, description: "22-character workflow run id returned by an app operation." }] },
+        actionDescription: "Read the status and stage states of an app operation workflow.",
+      },
+    },
+  },
+  {
+    resourceType: "vibe_onboarding",
+    displayName: "Vibe Onboarding",
+    description: "The first build and deployment run for a Vibe app. Read its stages, failures, and bounded logs by app and onboarding id.",
+    toolset: "vibe",
+    scope: "account",
+    headerBasedScoping: true,
+    identifierFields: ["app_id", "onboarding_id"],
+    compactItem: compactVibeOnboarding,
+    searchAliases: ["vibe first deployment", "vibe build logs", "vibe onboarding status"],
+    operations: {
+      list: vibeRead({
+        method: "GET",
+        path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings`,
+        pathParams: { space_id: "space_id", app_id: "app_id" },
+        queryParams: { page: "page", size: "size" },
+        preflight: resolveVibeSpace,
+        validateInput: validateVibeInput(["app_id"]),
+        responseExtractor: vibeOnboardingListExtract,
+        description: "List onboarding runs for an app.",
+      }),
+      get: vibeRead({
+        method: "GET",
+        path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}`,
+        pathParams: { space_id: "space_id", app_id: "app_id", onboarding_id: "onboarding_id" },
+        preflight: resolveVibeSpace,
+        validateInput: validateVibeInput(["app_id", "onboarding_id"]),
+        responseExtractor: vibeOnboardingGetExtract,
+        description: "Get one onboarding run and its stage progress.",
+      }),
+    },
+    executeActions: {
+      status: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}/status`,
+          pathParams: { space_id: "space_id", app_id: "app_id", onboarding_id: "onboarding_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "onboarding_id"]),
+          responseExtractor: vibeOnboardingStatusExtract,
+        }),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+        ] },
+        actionDescription: "Read onboarding stages, preview readiness, failures, and the current approval gate. Read vibe_app get for preview and production URLs.",
+      },
+      logs: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}/stage/{stage_key}/logs`,
+          pathParams: { space_id: "space_id", app_id: "app_id", onboarding_id: "onboarding_id", stage_key: "stage_key" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "onboarding_id"], ["stage_key"]),
+          responseExtractor: vibeStageLogsExtract,
+        }),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "stage_key", required: true, description: "Stage key such as BUILD, PREVIEW, SECURITY, PUBLISH_GATE, or PUBLISH." },
+        ] },
+        actionDescription: "Read the last 200 lines for one onboarding stage; use download_logs for the archive.",
+      },
+      download_logs: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}/logs/download`,
+          pathParams: { space_id: "space_id", app_id: "app_id", onboarding_id: "onboarding_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "onboarding_id"]),
+          responseExtractor: vibeLogsDownloadExtract,
+        }),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+        ] },
+        actionDescription: "Get the state and signed link for this onboarding run's log archive; later production-publish logs are not included.",
+      },
+    },
+  },
+  {
+    resourceType: "vibe_deployment",
+    displayName: "Vibe Deployment",
+    description: "A deployment of an existing Vibe app version. Use status for stages and approval gates; read bounded logs by app and deployment id.",
+    toolset: "vibe",
+    scope: "account",
+    headerBasedScoping: true,
+    identifierFields: ["app_id", "deployment_id"],
+    compactItem: compactVibeDeployment,
+    searchAliases: ["vibe deployment status", "vibe deployment logs", "vibe approval gate"],
+    listFilterFields: [
+      { name: "kind", description: "Deployment kind; comma-separated values are accepted.", enum: ["DEPLOY_VERSION", "APPLY_SETTINGS", "NEW_VERSION"] },
+      { name: "sort_by", description: "Sort by createdAt." },
+      { name: "order", description: "Sort direction; used with sort_by.", enum: ["asc", "desc"] },
+    ],
+    operations: {
+      list: vibeRead({
+        method: "GET",
+        path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments`,
+        pathParams: { space_id: "space_id", app_id: "app_id" },
+        queryParams: { kind: "kind", sort_by: "sortBy", order: "order", page: "page", size: "size" },
+        preflight: resolveVibeSpace,
+        validateInput: validateVibeInput(["app_id"]),
+        responseExtractor: vibeDeploymentListExtract,
+        description: "List deployments for an app; an empty result remains an empty list. Use status for stages and approval gates.",
+      }),
+      get: vibeRead({
+        method: "GET",
+        path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}`,
+        pathParams: { space_id: "space_id", app_id: "app_id", deployment_id: "deployment_id" },
+        preflight: resolveVibeSpace,
+        validateInput: validateVibeInput(["app_id", "deployment_id"]),
+        responseExtractor: vibeDeploymentGetExtract,
+        description: "Get one deployment. Use the status action for stages and the current approval gate.",
+      }),
+    },
+    executeActions: {
+      status: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}/status`,
+          pathParams: { space_id: "space_id", app_id: "app_id", deployment_id: "deployment_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "deployment_id"]),
+          responseExtractor: vibeDeploymentStatusExtract,
+        }),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "deployment_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+        ] },
+        actionDescription: "Read deployment stages, version metadata, failures, and the current approval gate. Read vibe_app get for preview and production URLs.",
+      },
+      logs: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}/stage/{stage_key}/logs`,
+          pathParams: { space_id: "space_id", app_id: "app_id", deployment_id: "deployment_id", stage_key: "stage_key" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "deployment_id"], ["stage_key"]),
+          responseExtractor: vibeStageLogsExtract,
+        }),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "deployment_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "stage_key", required: true, description: "Stage key such as BUILD, PREVIEW, SECURITY, PUBLISH_GATE, or PUBLISH." },
+        ] },
+        actionDescription: "Read the last 200 lines for one deployment stage; use download_logs for the archive.",
+      },
+      download_logs: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}/logs/download`,
+          pathParams: { space_id: "space_id", app_id: "app_id", deployment_id: "deployment_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "deployment_id"]),
+          responseExtractor: vibeLogsDownloadExtract,
+        }),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "deployment_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+        ] },
+        actionDescription: "Get the state and signed link for this deployment run's log archive; later production-publish logs are not included.",
+      },
+    },
+  },
+];
+
 export const vibeToolset: ToolsetDefinition = {
   name: "vibe",
   displayName: "Vibe",
-  description: "Vibe app import, signed upload preparation, deployment, and lifecycle progress under /vibe/v1.",
+  description: "Vibe Mode v2 space, app, onboarding, and deployment reads, alongside the legacy Vibe Orchestrator BFF flow.",
+  optIn: true,
   resources: [
+    ...vibeV2Resources,
     {
       resourceType: "vibe_project",
       displayName: "Vibe Project",

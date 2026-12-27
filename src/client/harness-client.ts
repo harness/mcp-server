@@ -4,7 +4,7 @@ import type { RequestOptions } from "./types.js";
 import { HarnessApiError } from "../utils/errors.js";
 import { RateLimiter } from "../utils/rate-limiter.js";
 import { createLogger } from "../utils/logger.js";
-import { redactJsonStringForLog, redactSensitiveFields } from "../utils/redact.js";
+import { redactJsonStringForLog, redactSensitiveFields, redactSignedUrlQueries } from "../utils/redact.js";
 import { isFmeSdkApiKeyPath, runErrorParsers } from "./error-parsers.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { assertJsonEventStreamLimits, readJsonEventStream } from "./sse.js";
@@ -589,12 +589,12 @@ export class HarnessClient {
         const bodyString = serializeRequestBody(options.body);
         const fetchBody: BodyInit | undefined = formBody ?? bodyString;
 
-        log.debug(`${method} ${url}`);
+        log.debug(`${method} ${redactSignedUrlQueries(url)}`);
         if (formBody) {
           log.debug("Request body", { body: "[multipart/form-data FormData]" });
         } else if (bodyString !== undefined) {
           log.debug("Request body", {
-            body: this.logUnsafeBodies ? bodyString.slice(0, 1000) : redactJsonStringForLog(bodyString, { redactBareKey }),
+            body: this.logUnsafeBodies ? redactSignedUrlQueries(bodyString).slice(0, 1000) : redactJsonStringForLog(bodyString, { redactBareKey }),
           });
         }
 
@@ -617,7 +617,7 @@ export class HarnessClient {
               : parsed.message!;
           const message = enrichErrorMessage(rawMessage, parsed, options.path, response.status, options.errorPath);
           log.debug(`HTTP ${response.status} error`, {
-            body: this.logUnsafeBodies ? body.slice(0, 1000) : redactJsonStringForLog(body, { redactBareKey }),
+            body: this.logUnsafeBodies ? redactSignedUrlQueries(body).slice(0, 1000) : redactJsonStringForLog(body, { redactBareKey }),
           });
           const error = new HarnessApiError(
             message,
@@ -692,7 +692,7 @@ export class HarnessClient {
           );
         }
         log.debug("Response body", {
-          body: this.logUnsafeBodies ? text.slice(0, 1000) : redactJsonStringForLog(text, { redactBareKey }),
+          body: this.logUnsafeBodies ? redactSignedUrlQueries(text).slice(0, 1000) : redactJsonStringForLog(text, { redactBareKey }),
         });
         return data as T;
       } catch (err) {
@@ -766,7 +766,7 @@ export class HarnessClient {
         const bodyString = serializeRequestBody(options.body);
         const fetchBody: BodyInit | undefined = formBody ?? bodyString;
 
-        log.debug(`STREAM ${method} ${url}`);
+        log.debug(`STREAM ${method} ${redactSignedUrlQueries(url)}`);
 
         const response = await fetch(url, { method, headers, body: fetchBody, signal });
 
@@ -879,7 +879,7 @@ export class HarnessClient {
     const queryString = queryParts.join('&');
 
     const url = queryString ? `${baseUrl}${path}?${queryString}` : `${baseUrl}${path}`;
-    log.debug(`Built URL: ${url}`);
+    log.debug(`Built URL: ${redactSignedUrlQueries(url)}`);
     return url;
   }
 }
