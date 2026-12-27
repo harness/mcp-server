@@ -6,6 +6,9 @@
     "version": "v2"
   },
   "x-source-sha": "06315a1dbd6f07d7b62ea03cf77dc2e1912436bd",
+  "x-curation-notes": [
+    "CreateOnboardingRequest and OnboardingEnvConfig remove stale appConfigs.size examples because backend WorkloadConfigRules rejects size during onboarding and config update; use the scale operation or config.resource_size instead."
+  ],
   "servers": [
     {
       "url": "/",
@@ -695,6 +698,236 @@
           },
           "404": {
             "description": "not_found: no Vibe Space with this id in the caller's account, or the id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Vibe Apps"
+        ],
+        "summary": "Create a Vibe App",
+        "description": "Creates an app in a Vibe Space. The app starts in PENDING_ONBOARDING (not listed) and moves to PROVISIONING when its onboarding is created. With includeUpload set, it also creates the app's zip source and first version and returns the presigned upload in source.versions[0].upload. PUT the zip there, then start onboarding with that version's id.",
+        "operationId": "createVibeApp",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created. The app starts in PENDING_ONBOARDING. source is set only when includeUpload was true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateAppResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a missing or malformed name or description.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no Vibe Space with this id in the caller's account, or the id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "unsupported_media_type: the Content-Type is not application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "storage_unavailable: includeUpload was true and upload storage is not configured. No app is created.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
             "headers": {
               "Harness-Trace-ID": {
                 "description": "Trace ID of this error. The same value as requestId in the body.",
@@ -1898,6 +2131,227 @@
           },
           "404": {
             "description": "not_found: no app with this id in the space, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Vibe Onboardings"
+        ],
+        "summary": "Start onboarding for an app",
+        "description": "Starts the onboarding of an app from one uploaded source version. The onboarding starts in PENDING_UPLOAD and moves to UPLOADED once the zip is in storage, when the workflow starts. An app has one onboarding that is not failed; a failed one can be replaced. If the zip was not in storage yet, call this again for the same source version: it returns the waiting onboarding and starts it once the zip is stored.",
+        "operationId": "createVibeOnboarding",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOnboardingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted. The onboarding is in PENDING_UPLOAD or UPLOADED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: sourceVersionId is missing. invalid_framework: framework is not a summary preset. database_not_supported: database is not a supported db option. invalid_environment: a configs key is not default, preview or production. invalid_app_config, invalid_runtime_config, invalid_runtime_secret: a config value is invalid. secret_not_found: a runtime secret does not exist or is not visible to the caller. Nothing is stored in any case.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app, or no source version of this app with the given id.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "resource_already_exists: the app already has an onboarding that is not failed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
             "headers": {
               "Harness-Trace-ID": {
                 "description": "Trace ID of this error. The same value as requestId in the body.",
@@ -3724,6 +4178,1714 @@
           }
         }
       }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}": {
+      "get": {
+        "tags": [
+          "Vibe Sources"
+        ],
+        "summary": "Get a source",
+        "description": "Returns a source and its versions, without changing them. A version leaves RECEIVING when its upload is completed.",
+        "operationId": "getVibeSource",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "sourceId",
+            "in": "path",
+            "description": "Public id of the source.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "9kQe1sPz0vWr3uYt7aBcDg"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The source.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no source with this id in the app, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}/versions": {
+      "post": {
+        "tags": [
+          "Vibe Sources"
+        ],
+        "summary": "Add a zip version to a zip source",
+        "description": "Adds the next version to an existing zip source of the app and returns a presigned URL to PUT the new zip to. The version is RECEIVING until its upload is completed. Complete the upload, then deploy the version: POST the app's versions with the version's id as sourceVersionId. A previous zip still waiting for its upload must be completed first.",
+        "operationId": "createVibeSourceVersion",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "sourceId",
+            "in": "path",
+            "description": "Public id of the zip source.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "9kQe1sPz0vWr3uYt7aBcDg"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created. The version carries the upload URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceVersionResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no source with this id in the app, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "source_type_mismatch: the source is not a zip upload. version_in_progress: the previous zip is still waiting for its upload.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "storage_unavailable: upload storage is not configured on this deployment.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}/versions/{versionId}/upload-url": {
+      "post": {
+        "tags": [
+          "Vibe Sources"
+        ],
+        "summary": "Get a new upload URL for a source version",
+        "description": "Returns a new presigned URL to PUT the zip of a version that is still waiting for its zip. Use it when the earlier URL has expired.",
+        "operationId": "createVibeSourceVersionUploadUrl",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "sourceId",
+            "in": "path",
+            "description": "Public id of the source.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "9kQe1sPz0vWr3uYt7aBcDg"
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "description": "Public id of the source version.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Ua3Lk8Qm2RpXc5ZbVn1tYw"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The new upload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no source version with this id in the source, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "version_not_receiving: the version already has its zip, or it was rejected.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "storage_unavailable: upload storage is not configured on this deployment.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}/versions/{versionId}/upload-complete": {
+      "post": {
+        "tags": [
+          "Vibe Sources"
+        ],
+        "summary": "Report that the zip of a source version is uploaded",
+        "description": "Checks storage for the zip of a version. The version becomes READY when the zip is stored, or FAILED when the zip is rejected. Returns 409 while the zip is not in storage yet.",
+        "operationId": "completeVibeSourceVersionUpload",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "sourceId",
+            "in": "path",
+            "description": "Public id of the source.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "9kQe1sPz0vWr3uYt7aBcDg"
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "description": "Public id of the source version.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Ua3Lk8Qm2RpXc5ZbVn1tYw"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The source version, READY or FAILED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceVersionResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no source version with this id in the source, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "upload_not_received: the zip is not in storage yet.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}/summary": {
+      "get": {
+        "tags": [
+          "Vibe Sources"
+        ],
+        "summary": "Get the root-level summary of a source",
+        "description": "Returns the status of the summary and, once READY, the root-level folder structure. Only reads.",
+        "operationId": "getVibeSourceSummary",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "sourceId",
+            "in": "path",
+            "description": "Public id of the source.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "9kQe1sPz0vWr3uYt7aBcDg"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The summary and its status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSummaryResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no source with this id in the app, or an id is malformed. summary_not_requested: no summary was requested for the source.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Vibe Sources"
+        ],
+        "summary": "Request the root-level summary of a source",
+        "description": "Starts reading the root-level folder structure of the source's newest version, whatever its origin: a zip, a public or provider Git repository, or a Harness Code repository. Returns 202 with PENDING when a read was started or is already running, and 200 when the summary is already READY. A FAILED summary is read again. The optional body names a branch or tag (ref): a ref different from the stored one is stored and the summary is read again from it; the same ref changes nothing. The summary also carries the commit, the framework presets with the detected one marked, the database options and file counts and sizes. Poll GET .../summary for the result.",
+        "operationId": "requestVibeSourceSummary",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "sourceId",
+            "in": "path",
+            "description": "Public id of the source.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "9kQe1sPz0vWr3uYt7aBcDg"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceSummaryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Started, or already running. Status is PENDING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSummaryResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Already READY.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSummaryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_ref: not a branch or tag name. ref_not_supported: a ref was sent for a zip source.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no source with this id in the app, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "upload_not_received: the zip is not in storage yet. version_not_ready: the zip was rejected. ref_locked: a different ref was sent but the app is already onboarded.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/onboardings/{onboardingId}/approvals": {
+      "post": {
+        "tags": [
+          "Vibe Onboardings"
+        ],
+        "summary": "Approve or reject the publish of an onboarding",
+        "description": "Records the decision on the onboarding's publish gate and releases the gate. APPROVED publishes the app to production; REJECTED ends the onboarding without publishing. A repeated call with the same decision is accepted.",
+        "operationId": "decideVibeOnboardingApproval",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "onboardingId",
+            "in": "path",
+            "description": "Public id of the onboarding.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideApprovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The onboarding after the decision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no onboarding with this id in the app, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "approval_not_pending: the onboarding is not at its publish gate. approval_already_decided: a different decision is recorded.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/onboardings/{onboardingId}/security-approvals": {
+      "post": {
+        "tags": [
+          "Vibe Onboardings"
+        ],
+        "summary": "Approve or reject the security findings of an onboarding",
+        "description": "Needs the core_account_edit permission. Recorded like the publish approval. When the onboarding's scans crossed the space's policy and its approval setting is Manual, the SECURITY stage is WAITING and the app is ADMIN_APPROVAL_WAITING. APPROVED releases the security gate; REJECTED ends the onboarding without publishing. A repeated decision is accepted; a different one is a conflict.",
+        "operationId": "decideVibeOnboardingSecurity",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "onboardingId",
+            "in": "path",
+            "description": "Public id of the onboarding.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideApprovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The onboarding, with the decision applied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no onboarding in the app with the given id, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "approval_not_pending: the onboarding's security gate is not open for a decision yet. approval_already_decided: a different decision is already recorded.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5287,6 +7449,619 @@
             "type": "null",
             "$ref": "#/components/schemas/RepositoryDetailsResponse",
             "description": "The code repository the deployed version was built from. Null only if the source cannot be read."
+          }
+        }
+      },
+      "CreateAppRequest": {
+        "type": "object",
+        "description": "The body of a request to create a Vibe App.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Optional display name of the app, up to 63 characters. The identifier is the slug of this name plus a generated suffix. The name is shortened only when the identifier would not fit the account's host name, and the suffix is always kept. Without a name, the identifier is the generated suffix and the display name is the identifier.",
+            "example": "Web Shop",
+            "maxLength": 63,
+            "minLength": 0
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional description of the app.",
+            "example": "Storefront for the web team.",
+            "maxLength": 512,
+            "minLength": 0
+          },
+          "includeUpload": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, the response also carries a zip source for the app with its first version and the presigned URL to PUT the zip to. Default false."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tool the zip was exported from: bolt, v0, netlify, lovable or zip. Only used with includeUpload set to true; ignored otherwise. Absent or not recognised means a native zip.",
+            "enum": [
+              "bolt",
+              "v0",
+              "netlify",
+              "lovable",
+              "zip"
+            ]
+          }
+        }
+      },
+      "CreateAppResponse": {
+        "type": "object",
+        "description": "The app that was created. When the request set includeUpload, source carries the first version and its upload.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Public id: 22 base64url characters. Use it in paths.",
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          "spaceId": {
+            "type": "string",
+            "description": "Public id of the Vibe Space the app belongs to."
+          },
+          "identifier": {
+            "type": "string",
+            "description": "Immutable identifier: the name slug plus a generated suffix. Never changes.",
+            "example": "web-shop-brave-otter"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name of the app. Can be renamed.",
+            "example": "Web Shop"
+          },
+          "description": {
+            "type": "string",
+            "description": "Description of the app. Null when none was given."
+          },
+          "status": {
+            "type": "string",
+            "description": "Lifecycle status of the app.",
+            "enum": [
+              "PENDING_ONBOARDING",
+              "PROVISIONING",
+              "DEPLOYING",
+              "ADMIN_APPROVAL_WAITING",
+              "ACTIVE",
+              "FAILED",
+              "STOPPED",
+              "DEGRADED"
+            ]
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the production environment expires, in ISO 8601 UTC: its last deploy plus the space's production window (config.production_window_days). Stays in the past once the app has been stopped by expiry."
+          },
+          "previewUrl": {
+            "type": "string",
+            "description": "The preview URL, once the app has a preview environment."
+          },
+          "productionUrl": {
+            "type": "string",
+            "description": "The production URL, once the app has a production environment."
+          },
+          "repositoryUrl": {
+            "type": "string",
+            "description": "The code repository in Harness Code. Null until intake has created it."
+          },
+          "source": {
+            "type": "null",
+            "$ref": "#/components/schemas/SourceResponse",
+            "description": "The zip source and its first version, with the upload to PUT the zip to. Null unless the request set includeUpload."
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "Id of the caller who created the app, or vibe-mode for system actions."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the app was created, in ISO 8601 UTC."
+          },
+          "updatedBy": {
+            "type": "string",
+            "description": "Id of the caller who last changed the app, or vibe-mode for system actions."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the app was last changed, in ISO 8601 UTC."
+          }
+        }
+      },
+      "CreateOnboardingRequest": {
+        "type": "object",
+        "description": "The body of a request to start onboarding for an app.",
+        "properties": {
+          "sourceVersionId": {
+            "type": "string",
+            "description": "Public id of the source version to onboard. The version's zip is the input to detection.",
+            "example": "Ua3Lk8Qm2RpXc5ZbVn1tYw",
+            "minLength": 1
+          },
+          "framework": {
+            "type": "string",
+            "description": "The framework preset to build with: vite, nextjs, cra, sveltekit or static. Omitted means the one detected in the source summary.",
+            "enum": [
+              "vite",
+              "nextjs",
+              "cra",
+              "sveltekit",
+              "static"
+            ],
+            "example": "vite"
+          },
+          "database": {
+            "type": "string",
+            "description": "The database to provision, one of the summary's db entries with supported true (supabase today). Omitted means no database. An unsupported value is 400 database_not_supported; an unknown framework is 400 invalid_framework.",
+            "example": "supabase"
+          },
+          "configs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/OnboardingEnvConfig"
+            },
+            "description": "Initial workload config by environment: default, preview or production. default is always created, with autoscaling from 1 to 3 replicas and the registry secret filled in where not sent. preview and production are overlays on default and are created only when sent. Secrets must exist in Harness, checked as the caller. Ignored when the app's onboarding already exists.",
+            "example": {
+              "default": {
+                "appConfigs": {
+                  "hpa": {
+                    "maxReplicas": 4
+                  }
+                },
+                "runtimeConfigs": {
+                  "LOG_LEVEL": "info"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "sourceVersionId"
+        ]
+      },
+      "DecideApprovalRequest": {
+        "type": "object",
+        "description": "A decision on a run's approval gate.",
+        "properties": {
+          "decision": {
+            "type": "string",
+            "description": "APPROVED lets the run continue to its gated stage. REJECTED ends the run without it.",
+            "enum": [
+              "APPROVED",
+              "REJECTED"
+            ]
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "SourceResponse": {
+        "type": "object",
+        "description": "A source: where the code of an app comes from. Each upload is a version of the source.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Public id: 22 base64url characters.",
+            "example": "9kQe1sPz0vWr3uYt7aBcDg"
+          },
+          "appId": {
+            "type": "string",
+            "description": "Public id of the app the source belongs to."
+          },
+          "sourceType": {
+            "type": "string",
+            "description": "How the code reaches Vibe Mode.",
+            "enum": [
+              "ZIP_UPLOAD",
+              "GIT_SCM",
+              "GIT_PUBLIC",
+              "HARNESS_CODE"
+            ]
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tool a zip upload was exported from: bolt, v0, netlify, lovable or zip (a native zip reads as zip). Null for a Git or Harness Code source. A stored value outside the list is read as a native zip.",
+            "enum": [
+              "bolt",
+              "v0",
+              "netlify",
+              "lovable",
+              "zip"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "RECEIVING until the current version is in storage, then READY.",
+            "enum": [
+              "RECEIVING",
+              "READY",
+              "FAILED"
+            ]
+          },
+          "branchName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch of the code repository: the imported ref for a Git source (null for the default branch), or main for a zip upload, mirrored into Harness Code on that branch.",
+            "example": "main"
+          },
+          "versions": {
+            "type": "array",
+            "description": "The versions of the source, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/SourceVersionResponse"
+            }
+          },
+          "scm": {
+            "type": "null",
+            "$ref": "#/components/schemas/ScmSource",
+            "description": "The repository a GIT_SCM source reads. Null for any other source type. Never carries the access token."
+          },
+          "harnessCode": {
+            "type": "null",
+            "$ref": "#/components/schemas/HarnessCodeSource",
+            "description": "The repository a HARNESS_CODE source reads. Null for any other source type."
+          },
+          "publicGit": {
+            "type": "null",
+            "$ref": "#/components/schemas/PublicGitSource",
+            "description": "The repository a GIT_PUBLIC source reads. Null for any other source type."
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "Id of the caller who created the source, or vibe-mode for system actions."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the source was created, in ISO 8601 UTC."
+          },
+          "updatedBy": {
+            "type": "string",
+            "description": "Id of the caller who last changed the source, or vibe-mode for system actions."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the source was last changed, in ISO 8601 UTC."
+          }
+        }
+      },
+      "SourceSummaryRequest": {
+        "type": "object",
+        "description": "The optional body of a request for a source summary.",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "The branch or tag to read. A ref different from the one stored on the source version is stored and the summary is read again; the same ref changes nothing. Omitted means the stored ref, else the repository's default branch. Refused for a zip source (ref_not_supported).",
+            "example": "dev",
+            "maxLength": 255,
+            "minLength": 0
+          }
+        }
+      },
+      "SourceSummaryResponse": {
+        "type": "object",
+        "description": "The summary of a source version, whatever the source's origin: the branch and commit it was read from, the folder structure of its root, the framework presets and the database options.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "PENDING while the summary is being read, READY when it is available, FAILED when it could not be read.",
+            "enum": [
+              "PENDING",
+              "READY",
+              "FAILED"
+            ]
+          },
+          "ref": {
+            "type": "string",
+            "description": "The branch or tag the summary is read from. While PENDING it is the requested one. Absent for a zip upload.",
+            "example": "main"
+          },
+          "commitSha": {
+            "type": "string",
+            "description": "The commit the summary was read from. Present only when status is READY, and absent for a zip upload.",
+            "example": "9fceb02d0ae598e95dc970b74767f19372d61af8"
+          },
+          "branches": {
+            "type": "array",
+            "description": "The branches of the repository the user can pick as ref, the default branch first, at most 100. Present only when status is READY, and absent for a zip upload.",
+            "items": {
+              "$ref": "#/components/schemas/BranchOption"
+            }
+          },
+          "content": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Present only when status is READY. 'dir-structure' lists the root entries, folders first (at most 500), each with name, type (dir or file) and sizeBytes, and for a dir also fileCount (files below it, recursive). 'totalFiles' and 'totalSizeBytes' cover the whole tree. Nothing below the root is listed.",
+            "example": {
+              "dir-structure": [
+                {
+                  "name": "src",
+                  "type": "dir",
+                  "fileCount": 118,
+                  "sizeBytes": 1677721
+                },
+                {
+                  "name": "package.json",
+                  "type": "file",
+                  "sizeBytes": 427
+                }
+              ],
+              "totalFiles": 203,
+              "totalSizeBytes": 12268339
+            }
+          },
+          "framework": {
+            "type": "array",
+            "description": "Every framework preset the user can choose, in the order vite, nextjs, cra, sveltekit, static. Exactly one entry has detected true: the one the workflow picked from the repository ('static' when nothing is recognised). Present only when status is READY.",
+            "items": {
+              "$ref": "#/components/schemas/FrameworkOption"
+            }
+          },
+          "db": {
+            "type": "array",
+            "description": "Every database option the user can choose. Only supported entries can be sent to onboarding. Present only when status is READY.",
+            "items": {
+              "$ref": "#/components/schemas/DatabaseOption"
+            }
+          },
+          "error": {
+            "type": "string",
+            "description": "Why the summary could not be read. Present only when status is FAILED."
+          }
+        }
+      },
+      "SourceVersionResponse": {
+        "type": "object",
+        "description": "One version of a source: one uploaded zip.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Public id: 22 base64url characters.",
+            "example": "Ua3Lk8Qm2RpXc5ZbVn1tYw"
+          },
+          "sourceId": {
+            "type": "string",
+            "description": "Public id of the source this version belongs to."
+          },
+          "versionNumber": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Version number within the source, starting at 1.",
+            "example": 1
+          },
+          "status": {
+            "type": "string",
+            "description": "RECEIVING until the object is in storage, then READY, or FAILED if the zip is rejected.",
+            "enum": [
+              "RECEIVING",
+              "READY",
+              "FAILED"
+            ]
+          },
+          "failureCode": {
+            "type": "string",
+            "description": "Why the zip was rejected, as a stable code. Present only when status is FAILED.",
+            "example": "unsafe_path"
+          },
+          "failureMessage": {
+            "type": "string",
+            "description": "What the zip contains that was rejected. Present only when status is FAILED."
+          },
+          "upload": {
+            "$ref": "#/components/schemas/UploadResponse",
+            "description": "How to upload the zip. Present only in the response that creates the version. Null when the response only reads it."
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "Id of the caller who created the version, or vibe-mode for system actions."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the version was created, in ISO 8601 UTC."
+          },
+          "updatedBy": {
+            "type": "string",
+            "description": "Id of the caller who last changed the version, or vibe-mode for system actions."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the version was last changed, in ISO 8601 UTC."
+          }
+        }
+      },
+      "UploadResponse": {
+        "type": "object",
+        "description": "A presigned upload. PUT the zip to url with the Content-Type header set to contentType.",
+        "properties": {
+          "method": {
+            "type": "string",
+            "description": "HTTP method. Always PUT.",
+            "example": "PUT"
+          },
+          "url": {
+            "type": "string",
+            "description": "The presigned URL. Do not add credentials; the signature is in the URL."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "The Content-Type header the upload must send.",
+            "example": "application/zip"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the URL stops accepting uploads, in ISO 8601 UTC."
+          }
+        }
+      },
+      "BranchOption": {
+        "type": "object",
+        "description": "A branch of the source repository.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Branch name, to send as ref.",
+            "example": "main"
+          }
+        }
+      },
+      "DatabaseOption": {
+        "type": "object",
+        "description": "A database option.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Id to send as database to onboarding.",
+            "enum": [
+              "supabase",
+              "neon-postgres",
+              "upstash-redis"
+            ],
+            "example": "supabase"
+          },
+          "supported": {
+            "type": "boolean",
+            "description": "Whether onboarding accepts it. Only supabase is supported today."
+          }
+        }
+      },
+      "FrameworkOption": {
+        "type": "object",
+        "description": "A framework preset.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id to send as framework to onboarding.",
+            "enum": [
+              "vite",
+              "nextjs",
+              "cra",
+              "sveltekit",
+              "static"
+            ],
+            "example": "vite"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name.",
+            "example": "Vite"
+          },
+          "detected": {
+            "type": "boolean",
+            "description": "True for the one preset the workflow detected."
+          }
+        }
+      },
+      "HarnessCodeSource": {
+        "type": "object",
+        "description": "The repository of a HARNESS_CODE source.",
+        "properties": {
+          "repositoryUrl": {
+            "type": "string",
+            "description": "The Harness UI page of the repository.",
+            "example": "https://app.harness.io/ng/account/acc/all/code/orgs/org/projects/proj/repos/web-shop"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch cloned. Null for the repository's default branch.",
+            "example": "main"
+          }
+        }
+      },
+      "OnboardingEnvConfig": {
+        "type": "object",
+        "description": "The config of the primary workload in one environment, stored when the onboarding starts. A block that is not sent is empty.",
+        "properties": {
+          "appConfigs": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Chart values: hpa, resources, replicas and workloads. Backend validation refuses appConfigs.size and network; use the scale operation or config.resource_size for sizing.",
+            "example": {
+              "hpa": {
+                "maxReplicas": 4
+              }
+            }
+          },
+          "runtimeConfigs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Plain environment variables by name. In preview and production a null value removes the variable that default sets.",
+            "example": {
+              "LOG_LEVEL": "info"
+            }
+          },
+          "runtimeSecrets": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Environment variable name to the identifier of a Harness secret, never a value. <id> is a project secret, org.<id> an organization secret and account.<id> an account secret. Each must exist. The registry secret VIBE_SAT_SECRET is added to default when it is not named.",
+            "example": {
+              "DATABASE_URL": "my_database_url"
+            }
+          }
+        }
+      },
+      "PublicGitSource": {
+        "type": "object",
+        "description": "The repository of a GIT_PUBLIC source. Read without a credential.",
+        "properties": {
+          "repositoryUrl": {
+            "type": "string",
+            "description": "The https URL of the repository.",
+            "example": "https://git.example.org/acme/orders-web.git"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ref to build. Null for the repository's default branch.",
+            "example": "main"
+          }
+        }
+      },
+      "ScmSource": {
+        "type": "object",
+        "description": "The repository of a GIT_SCM source.",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "The Git provider.",
+            "example": "github"
+          },
+          "repositoryUrl": {
+            "type": "string",
+            "description": "The https URL of the repository.",
+            "example": "https://github.com/acme/orders-web"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch or tag imported. Null for the default branch.",
+            "example": "main"
           }
         }
       }

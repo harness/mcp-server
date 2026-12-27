@@ -5592,6 +5592,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "registry.rebuild_index", "registry.rebuild_metadata",
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
+      "vibe_app.create", "vibe_onboarding.approve", "vibe_onboarding.create", "vibe_onboarding.reject",
     ]);
   });
 

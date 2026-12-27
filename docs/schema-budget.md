@@ -87,7 +87,7 @@ Results are written to `evals/schema-profile/results/` (git-ignored).
 ## Keeping it from bloating
 
 - **Budget test.** `tests/tools/schema-profile.test.ts` fails if compact-mode tool descriptions +
-  input and output schemas exceed 22,500 B in total (21,372 B today) or any tool exceeds 3,800 B, or if any
+  input and output schemas exceed 22,500 B in total (22,404 B today) or any tool exceeds 3,800 B, or if any
   compact enum has more than 20 values. If you must raise a budget, do it in the same PR, say why,
   and attach an eval run.
 - **Full mode is pinned.** Changing full-mode schemas requires updating the hash on purpose.
@@ -166,6 +166,17 @@ Measured through the public `harness_describe(resource_type=...)` handler on thi
 | `vibe_app` | not registered | 2,463 B | +2,463 B |
 | `vibe_onboarding` | not registered | 1,934 B | +1,934 B |
 | `vibe_deployment` | not registered | 2,366 B | +2,366 B |
+
+## Vibe Mode v2 onboarding describe cost
+
+Measured through the public `harness_describe(resource_type=...)` handler on the read-model base and this PR head.
+
+| resource | read-model base | this PR | delta |
+|---|---:|---:|---:|
+| `vibe_space` | 863 B | 863 B | 0 B |
+| `vibe_app` | 2,463 B | 5,515 B | +3,052 B |
+| `vibe_onboarding` | 1,934 B | 4,763 B | +2,829 B |
+| `vibe_deployment` | 2,366 B | 2,366 B | 0 B |
 
 ## Not done / ideas
 

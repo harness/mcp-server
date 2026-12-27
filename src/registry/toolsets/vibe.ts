@@ -11,12 +11,19 @@ import {
   vibeSpaceGetExtract,
   vibeAppListExtract,
   vibeAppGetExtract,
+  vibeAppCreateExtract,
+  vibePrepareUploadExtract,
+  vibeResumeUploadExtract,
+  vibeCompleteUploadExtract,
+  vibeFrameworkDetectExtract,
   vibeAppSummaryExtract,
   vibeAppVersionsExtract,
   vibeAppEnvironmentsExtract,
   vibeWorkflowStatusExtract,
   vibeOnboardingListExtract,
   vibeOnboardingGetExtract,
+  vibeOnboardingCreateExtract,
+  vibeGateDecisionExtract,
   vibeOnboardingStatusExtract,
   vibeDeploymentListExtract,
   vibeDeploymentGetExtract,
@@ -29,6 +36,8 @@ import {
 } from "../extractors.js";
 import { isRecord } from "../../utils/type-guards.js";
 import { HarnessApiError } from "../../utils/errors.js";
+import { encodePathSegment } from "../../utils/path.js";
+import { validateVibeConfigs } from "../../utils/vibe-config.js";
 
 function objectBody(input: Record<string, unknown>): Record<string, unknown> {
   if (!isRecord(input.body)) throw new Error("body must be a JSON object. Use harness_describe for the Vibe request fields.");
@@ -112,6 +121,10 @@ function vibeRead(spec: VibeEndpoint): EndpointSpec {
   return vibeOperation(spec, { risk: "read", retryPolicy: "safe" });
 }
 
+function vibeWrite(spec: VibeEndpoint, risk: "low_write" | "medium_write" | "high_write"): EndpointSpec {
+  return vibeOperation(spec, { risk, retryPolicy: "do_not_retry" });
+}
+
 function validateVibeInput(requiredIds: readonly string[] = [], requiredStrings: readonly string[] = []) {
   return (input: Readonly<Record<string, unknown>>): void => {
     for (const field of VIBE_ID_FIELDS) {
@@ -179,6 +192,142 @@ async function resolveVibeSpace(ctx: PreflightContext): Promise<void> {
   ctx.input.space_id = space.id;
 }
 
+function validateVibeAppCreateInput(input: Readonly<Record<string, unknown>>): void {
+  validateVibeInput()(input);
+  if (!isRecord(input.body)) throw new Error("body must be a JSON object with a name.");
+  requiredString(input.body.name, "body.name");
+  if (input.body.description !== undefined && typeof input.body.description !== "string") throw new Error("body.description must be a string.");
+}
+
+function vibeAppCreateBody(input: Record<string, unknown>): Record<string, unknown> {
+  validateVibeAppCreateInput(input);
+  const body = objectBody(input);
+  return {
+    name: body.name,
+    ...(body.description !== undefined ? { description: body.description } : {}),
+    includeUpload: true,
+    source: "zip",
+  };
+}
+
+function vibeOnboardingSourceVersionId(input: Readonly<Record<string, unknown>>): string {
+  const body = isRecord(input.body) ? input.body : {};
+  const paramId = input.source_version_id;
+  const bodyId = body.sourceVersionId ?? body.source_version_id;
+  if (paramId !== undefined && bodyId !== undefined && paramId !== bodyId) {
+    throw new Error("params.source_version_id conflicts with body.sourceVersionId.");
+  }
+  const id = paramId ?? bodyId;
+  requiredString(id, "source_version_id");
+  if (typeof id !== "string" || !VIBE_ID_PATTERN.test(id)) throw new Error("source_version_id must be a 22-character base64url id.");
+  return id;
+}
+
+function validateVibeOnboardingInput(input: Readonly<Record<string, unknown>>): void {
+  validateVibeInput(["app_id"])(input);
+  if (input.body !== undefined && !isRecord(input.body)) throw new Error("body must be a JSON object.");
+  vibeOnboardingSourceVersionId(input);
+  const body = isRecord(input.body) ? input.body : {};
+  if (body.framework !== undefined) requiredString(body.framework, "body.framework");
+  if (body.database !== undefined) requiredString(body.database, "body.database");
+  if (body.configs !== undefined) validateVibeConfigs(body.configs);
+}
+
+function vibeOnboardingBody(input: Record<string, unknown>): Record<string, unknown> {
+  validateVibeOnboardingInput(input);
+  const body = isRecord(input.body) ? input.body : {};
+  return {
+    sourceVersionId: vibeOnboardingSourceVersionId(input),
+    ...(body.framework !== undefined ? { framework: body.framework } : {}),
+    ...(body.database !== undefined ? { database: body.database } : {}),
+    ...(body.configs !== undefined ? { configs: body.configs } : {}),
+  };
+}
+
+async function resumeVibeUpload(ctx: PreflightContext): Promise<void> {
+  await resolveVibeSpace(ctx);
+  const source = await vibePreflightRequest<unknown>(ctx, {
+    method: "GET",
+    path: `${VIBE_SPACE_PATH}/apps/{app_id}/sources/{source_id}`
+      .replace("{space_id}", encodePathSegment(String(ctx.input.space_id)))
+      .replace("{app_id}", encodePathSegment(String(ctx.input.app_id)))
+      .replace("{source_id}", encodePathSegment(String(ctx.input.source_id))),
+    retryPolicy: "safe",
+  });
+  if (!isRecord(source) || !Array.isArray(source.versions)) {
+    throw new HarnessApiError("Unexpected Vibe source response: versions must be an array", 502);
+  }
+  const receiving = source.versions
+    .map((version, index) => ({ version, index }))
+    .filter(({ version }) => isRecord(version) && version.status === "RECEIVING")
+    .sort((a, b) => {
+      const aNumber = isRecord(a.version) && typeof a.version.versionNumber === "number" ? a.version.versionNumber : -1;
+      const bNumber = isRecord(b.version) && typeof b.version.versionNumber === "number" ? b.version.versionNumber : -1;
+      return aNumber - bNumber || a.index - b.index;
+    });
+  const selected = receiving.at(-1)?.version;
+  if (!isRecord(selected) || typeof selected.id !== "string" || !VIBE_ID_PATTERN.test(selected.id)) {
+    throw new Error("No RECEIVING source version was found to resume; use prepare_upload only when no version is in progress.");
+  }
+  ctx.input.source_version_id = selected.id;
+  ctx.input._vibe_version = selected;
+}
+
+function vibeGatePath(input: Record<string, unknown>): string {
+  const base = `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}`;
+  for (const field of ["space_id", "app_id", "onboarding_id"] as const) {
+    if (typeof input[field] !== "string") throw new Error(`${field} must be a 22-character base64url id.`);
+  }
+  const route = input.gate === "security" ? "security-approvals" : input.gate === "publish" ? "approvals" : undefined;
+  if (!route) throw new Error("gate must be publish or security.");
+  return base
+    .replace("{space_id}", encodePathSegment(String(input.space_id)))
+    .replace("{app_id}", encodePathSegment(String(input.app_id)))
+    .replace("{onboarding_id}", encodePathSegment(String(input.onboarding_id))) + `/${route}`;
+}
+
+function validateVibeGateInput(input: Readonly<Record<string, unknown>>): void {
+  validateVibeInput(["app_id", "onboarding_id"])(input);
+  if (input.gate !== "publish" && input.gate !== "security") throw new Error("gate must be publish or security.");
+}
+
+function vibeApproveBody(): Record<string, unknown> {
+  return { decision: "APPROVED" };
+}
+
+function vibeRejectBody(): Record<string, unknown> {
+  return { decision: "REJECTED" };
+}
+
+const VIBE_CONFIRM_APP_NAME = "_vibe_confirm_app_name";
+
+async function prefetchVibeAppName(ctx: PreflightContext): Promise<void> {
+  if (typeof ctx.input.app_id !== "string") return;
+  const lookup: Record<string, unknown> = { app_id: ctx.input.app_id };
+  for (const key of ["space_id", "org_id", "project_id"]) if (ctx.input[key] !== undefined) lookup[key] = ctx.input[key];
+  let app: unknown;
+  try {
+    app = await ctx.registry.dispatch(ctx.client, "vibe_app", "get", lookup, ctx.signal);
+  } catch (error) {
+    if (!(error instanceof HarnessApiError) || error.statusCode !== 404) throw error;
+    app = await ctx.registry.dispatch(ctx.client, "vibe_app", "get", { ...lookup, include_all_owners: true }, ctx.signal);
+  }
+  if (isRecord(app) && typeof app.name === "string" && app.name.trim() !== "") ctx.input[VIBE_CONFIRM_APP_NAME] = app.name;
+}
+
+function vibeAppConfirmation(action: "onboard" | "approve" | "reject"): Pick<EndpointSpec, "confirmPrefetch" | "confirmNote"> {
+  return {
+    confirmPrefetch: prefetchVibeAppName,
+    confirmNote: input => {
+      const app = typeof input[VIBE_CONFIRM_APP_NAME] === "string" ? `"${String(input[VIBE_CONFIRM_APP_NAME])}"` : String(input.app_id);
+      if (action === "onboard") return `Starts onboarding for Vibe app ${app}; a preview is built before any production gate is reached.`;
+      const gate = input.gate === "security" ? "security" : "publish";
+      if (action === "approve") return `Approves the ${gate} gate for Vibe app ${app}; onboarding continues, so poll its status for the next gate or outcome.`;
+      return `Rejects the ${gate} gate for Vibe app ${app}; onboarding ends without publishing to production.`;
+    },
+  };
+}
+
 const vibeV2Resources: ResourceDefinition[] = [
   {
     resourceType: "vibe_space",
@@ -216,7 +365,7 @@ const vibeV2Resources: ResourceDefinition[] = [
   {
     resourceType: "vibe_app",
     displayName: "Vibe App",
-    description: "An application in a Vibe space. Reads resolve space_id from the configured org/project when it is omitted.",
+    description: "An application in a Vibe space. Calls resolve space_id from the configured org/project when it is omitted.",
     toolset: "vibe",
     scope: "account",
     headerBasedScoping: true,
@@ -232,6 +381,27 @@ const vibeV2Resources: ResourceDefinition[] = [
       { name: "include_all_owners", description: "Include apps created by anyone in the space.", type: "boolean" },
     ],
     operations: {
+      create: vibeWrite({
+        method: "POST",
+        path: `${VIBE_SPACE_PATH}/apps`,
+        pathParams: { space_id: "space_id" },
+        preflight: resolveVibeSpace,
+        validateInput: validateVibeAppCreateInput,
+        bodyBuilder: vibeAppCreateBody,
+        responseExtractor: vibeAppCreateExtract,
+        confirmNote: input => {
+          const name = isRecord(input.body) && typeof input.body.name === "string" ? input.body.name : String(input.body);
+          return `Creates Vibe app "${name}" with an initial zip upload; upload the source, then create its onboarding.`;
+        },
+        bodySchema: {
+          description: "App display name and optional description. The initial ZIP source and upload are always requested.",
+          fields: [
+            { name: "name", type: "string", required: true, description: "App display name, up to 63 characters." },
+            { name: "description", type: "string", required: false, description: "Optional app description, up to 512 characters." },
+          ],
+        },
+        description: "Create an app and its first ZIP source version with a signed upload target.",
+      }, "medium_write"),
       list: vibeRead({
         method: "GET",
         path: `${VIBE_SPACE_PATH}/apps`,
@@ -258,6 +428,91 @@ const vibeV2Resources: ResourceDefinition[] = [
       }),
     },
     executeActions: {
+      prepare_upload: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/sources/{source_id}/versions`,
+          pathParams: { space_id: "space_id", app_id: "app_id", source_id: "source_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "source_id"]),
+          responseExtractor: vibePrepareUploadExtract,
+          bodySchema: { description: "No request body; app and source ids are path parameters.", fields: [] },
+          skipDeepLink: true,
+        }, "medium_write"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "source_id", required: true, description: "22-character ZIP source id returned by app create." },
+        ] },
+        actionDescription: "Create the next ZIP source version and return its signed upload target. Does not deploy it.",
+      },
+      resume_upload: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/sources/{source_id}/versions/{source_version_id}/upload-url`,
+          pathParams: { space_id: "space_id", app_id: "app_id", source_id: "source_id", source_version_id: "source_version_id" },
+          preflight: resumeVibeUpload,
+          validateInput: validateVibeInput(["app_id", "source_id"]),
+          responseExtractor: vibeResumeUploadExtract,
+          bodySchema: { description: "No request body; the newest RECEIVING version is selected by the source read.", fields: [] },
+          skipDeepLink: true,
+        }, "medium_write"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "source_id", required: true, description: "22-character ZIP source id whose newest RECEIVING version is resumed." },
+        ] },
+        actionDescription: "Read the source, select its newest RECEIVING version, and return a fresh signed upload target.",
+      },
+      complete_upload: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/sources/{source_id}/versions/{source_version_id}/upload-complete`,
+          pathParams: { space_id: "space_id", app_id: "app_id", source_id: "source_id", source_version_id: "source_version_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "source_id", "source_version_id"]),
+          responseExtractor: vibeCompleteUploadExtract,
+          bodySchema: { description: "No request body; app, source, and version ids are path parameters.", fields: [] },
+          skipDeepLink: true,
+        }, "low_write"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "source_id", required: true, description: "22-character ZIP source id." },
+          { name: "source_version_id", required: true, description: "22-character uploaded source version id." },
+        ] },
+        actionDescription: "Check the uploaded ZIP in storage and require READY; rejected uploads return their failure details.",
+      },
+      detect_framework: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/sources/{source_id}/summary`,
+          pathParams: { space_id: "space_id", app_id: "app_id", source_id: "source_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "source_id"]),
+          responseExtractor: vibeFrameworkDetectExtract,
+          bodySchema: { description: "No request body; detection uses the source's newest version.", fields: [] },
+          skipDeepLink: true,
+        }, "low_write"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "source_id", required: true, description: "22-character source id to inspect." },
+        ] },
+        actionDescription: "Start source framework detection without waiting. While PENDING, poll framework_status; calling this again restarts a FAILED detection.",
+      },
+      framework_status: {
+        ...vibeRead({
+          method: "GET",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/sources/{source_id}/summary`,
+          pathParams: { space_id: "space_id", app_id: "app_id", source_id: "source_id" },
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeInput(["app_id", "source_id"]),
+          responseExtractor: vibeFrameworkDetectExtract,
+          skipDeepLink: true,
+        }),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
+          { name: "source_id", required: true, description: "22-character source id passed to detect_framework." },
+        ] },
+        actionDescription: "Read the detection started by detect_framework. Returns the single detected framework, or advises omitting framework when it FAILED or is ambiguous.",
+      },
       summary: {
         ...vibeRead({
           method: "GET",
@@ -317,7 +572,7 @@ const vibeV2Resources: ResourceDefinition[] = [
   {
     resourceType: "vibe_onboarding",
     displayName: "Vibe Onboarding",
-    description: "The first build and deployment run for a Vibe app. Read its stages, failures, and bounded logs by app and onboarding id.",
+    description: "The first build and deployment run for a Vibe app. Create it from an uploaded source, then read progress and decide gates explicitly.",
     toolset: "vibe",
     scope: "account",
     headerBasedScoping: true,
@@ -325,6 +580,30 @@ const vibeV2Resources: ResourceDefinition[] = [
     compactItem: compactVibeOnboarding,
     searchAliases: ["vibe first deployment", "vibe build logs", "vibe onboarding status"],
     operations: {
+      create: vibeWrite({
+        method: "POST",
+        path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings`,
+        pathParams: { space_id: "space_id", app_id: "app_id" },
+        preflight: resolveVibeSpace,
+        validateInput: validateVibeOnboardingInput,
+        bodyBuilder: vibeOnboardingBody,
+        responseExtractor: vibeOnboardingCreateExtract,
+        ...vibeAppConfirmation("onboard"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "source_version_id", required: false, description: "22-character source version id; body.sourceVersionId is also accepted." },
+        ] },
+        bodySchema: {
+          description: "Source version and optional framework, database, and initial environment configs.",
+          fields: [
+            { name: "sourceVersionId", type: "string", required: true, description: "22-character uploaded source version id; params.source_version_id is also accepted." },
+            { name: "framework", type: "string", required: false, description: "Optional detected preset: vite, nextjs, cra, sveltekit, or static.", enum: ["vite", "nextjs", "cra", "sveltekit", "static"] },
+            { name: "database", type: "string", required: false, description: "Optional supported database id from the source summary." },
+            { name: "configs", type: "object", required: false, description: "Initial config by default, preview, or production, stored only on the first onboarding. Blocks: appConfigs (hpa/resources/replicas/workloads), runtimeConfigs, runtimeSecrets (references only). Later changes are not applied by another onboarding create." },
+          ],
+        },
+        description: "Start first onboarding once. PENDING_UPLOAD means to make a separate identical create call after upload. Config is stored only on the first onboarding; later changes are not applied by another onboarding create.",
+      }, "high_write"),
       list: vibeRead({
         method: "GET",
         path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings`,
@@ -346,6 +625,46 @@ const vibeV2Resources: ResourceDefinition[] = [
       }),
     },
     executeActions: {
+      approve: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}/approvals`,
+          pathBuilder: vibeGatePath,
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeGateInput,
+          bodyBuilder: vibeApproveBody,
+          responseExtractor: vibeGateDecisionExtract,
+          bodySchema: { description: "The approve action fixes the decision; params.gate selects the route.", fields: [{ name: "decision", type: "string", required: true, description: "Always APPROVED.", enum: ["APPROVED"] }] },
+          ...vibeAppConfirmation("approve"),
+          skipDeepLink: true,
+        }, "high_write"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "gate", required: true, description: "publish uses approvals; security uses security-approvals." },
+        ] },
+        actionDescription: "Record APPROVED once at the selected onboarding gate, then poll status for the result.",
+      },
+      reject: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}/approvals`,
+          pathBuilder: vibeGatePath,
+          preflight: resolveVibeSpace,
+          validateInput: validateVibeGateInput,
+          bodyBuilder: vibeRejectBody,
+          responseExtractor: vibeGateDecisionExtract,
+          bodySchema: { description: "The reject action fixes the decision; params.gate selects the route.", fields: [{ name: "decision", type: "string", required: true, description: "Always REJECTED.", enum: ["REJECTED"] }] },
+          ...vibeAppConfirmation("reject"),
+          skipDeepLink: true,
+        }, "high_write"),
+        paramsSchema: { fields: [
+          { name: "app_id", required: true, description: "22-character app id." },
+          { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "gate", required: true, description: "publish uses approvals; security uses security-approvals." },
+        ] },
+        actionDescription: "Record REJECTED once at the selected onboarding gate, ending it without production publication.",
+      },
       status: {
         ...vibeRead({
           method: "GET",
@@ -484,7 +803,7 @@ const vibeV2Resources: ResourceDefinition[] = [
 export const vibeToolset: ToolsetDefinition = {
   name: "vibe",
   displayName: "Vibe",
-  description: "Vibe Mode v2 space, app, onboarding, and deployment reads, alongside the legacy Vibe Orchestrator BFF flow.",
+  description: "Vibe Mode v2 space, app, onboarding, and deployment reads plus first-onboarding writes, alongside the legacy Vibe Orchestrator BFF flow.",
   optIn: true,
   resources: [
     ...vibeV2Resources,

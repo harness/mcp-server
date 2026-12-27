@@ -10,10 +10,13 @@ import { registerExecuteTool } from "../../src/tools/harness-execute.js";
 import { registerListTool } from "../../src/tools/harness-list.js";
 import { registerGetTool } from "../../src/tools/harness-get.js";
 import { registerDescribeTool } from "../../src/tools/harness-describe.js";
-import { toolHandlerContext } from "../helpers/request-context.js";
+import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
+import type { ConfirmationAnswer } from "../helpers/request-context.js";
+import { setLogLevel } from "../../src/utils/logger.js";
+import { AuditManager } from "../../src/audit/manager.js";
 
 const appId = "08aff27b-6108-4589-bc39-eb32f94c8d5e";
-function setup(overrides: Partial<Config> = {}) {
+function setup(overrides: Partial<Config> = {}, supportsElicitation = false, auditManager?: AuditManager) {
   const config = {
     HARNESS_MCP_MODE: "single-user", HARNESS_API_KEY: "pat.account.id.secret", HARNESS_ACCOUNT_ID: "account",
     HARNESS_BASE_URL: "https://app.harness.io", HARNESS_ORG: "ambient-org", HARNESS_PROJECT: "ambient-project",
@@ -22,9 +25,9 @@ function setup(overrides: Partial<Config> = {}) {
   } as Config;
   type Handler = (args: Record<string, unknown>, extra: { signal: AbortSignal; sendNotification: () => Promise<void>; _meta: object }) => Promise<ToolResult>;
   const registrations = new Map<string, { schema: { inputSchema: z.ZodRawShape }; handler: Handler }>();
-  const stub = { server: { getClientCapabilities: () => ({}) }, registerTool: (name: string, schema: { inputSchema: z.ZodRawShape }, handler: Handler) => { registrations.set(name, { schema, handler }); } };
+  const stub = { server: { getClientCapabilities: () => supportsElicitation ? { elicitation: { form: {} } } : {} }, registerTool: (name: string, schema: { inputSchema: z.ZodRawShape }, handler: Handler) => { registrations.set(name, { schema, handler }); } };
   const server = stub as unknown as McpServer;
-  const registry = new Registry(config);
+  const registry = new Registry(config, auditManager ? { auditManager } : undefined);
   const client = new HarnessClient(config);
   registerCreateTool(server, registry, client, config);
   registerExecuteTool(server, registry, client, config);
@@ -32,11 +35,11 @@ function setup(overrides: Partial<Config> = {}) {
   registerGetTool(server, registry, client);
   registerDescribeTool(server, registry);
   return {
-    async call(name: string, args: Record<string, unknown>, signal = new AbortController().signal) {
+    async call(name: string, args: Record<string, unknown>, signal = new AbortController().signal, confirmation?: ConfirmationAnswer) {
       const tool = registrations.get(name)!;
       const inputSchema = tool.schema.inputSchema as z.ZodRawShape | z.ZodType;
       const parsed = ("~standard" in inputSchema ? inputSchema as z.ZodType : z.object(inputSchema)).parse(args);
-      return tool.handler(parsed, toolHandlerContext(signal));
+      return tool.handler(parsed, toolHandlerContext(signal, confirmation));
     },
   };
 }
@@ -165,6 +168,7 @@ const v2ToolCases: V2ToolCase[] = [
   { tool: "harness_execute", args: { resource_type: "vibe_app", action: "summary", params: { space_id: spaceId, include_all_owners: false } }, out: { status: {} } },
   { tool: "harness_execute", args: { resource_type: "vibe_app", action: "versions", resource_id: v2AppId, params: { space_id: spaceId, page: 0 } }, out: emptyPage },
   { tool: "harness_execute", args: { resource_type: "vibe_app", action: "environments", resource_id: v2AppId, params: { space_id: spaceId, page: 0 } }, out: emptyPage },
+  { tool: "harness_execute", args: { resource_type: "vibe_app", action: "framework_status", resource_id: v2AppId, params: { space_id: spaceId, source_id: "i".repeat(22) } }, out: { status: "PENDING", framework: null, error: null } },
   { tool: "harness_execute", args: { resource_type: "vibe_app", action: "workflow_status", params: { space_id: spaceId, workflow_id: workflowId } }, out: { id: workflowId, status: "RUNNING", stages: [] } },
   { tool: "harness_list", args: { resource_type: "vibe_onboarding", params: { space_id: spaceId, app_id: v2AppId }, page: 0 }, out: emptyPage },
   { tool: "harness_get", args: { resource_type: "vibe_onboarding", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId } }, out: { id: onboardingId, stages: [] } },
@@ -179,10 +183,10 @@ const v2ToolCases: V2ToolCase[] = [
 ];
 
 describe("Vibe Mode v2 generic MCP tools", () => {
-  it("allows all 18 phase-one reads in read-only mode through the public handlers", async () => {
+  it("allows every read in read-only mode through the public handlers", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const tools = setup({ HARNESS_READ_ONLY: true, HARNESS_AUTO_APPROVE_RISK: "none" });
-    expect(v2ToolCases).toHaveLength(18);
+    expect(v2ToolCases).toHaveLength(19);
     for (const testCase of v2ToolCases) {
       fetchSpy.mockReset().mockResolvedValue(json(testCase.out));
       const result = await tools.call(testCase.tool, testCase.args);
@@ -258,6 +262,25 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(data(result).error).toContain("code: not_found");
     expect(data(result).error).toContain("hint:");
     expect(data(result).error).toContain("requestId: request-preflight");
+  });
+
+  it.each(["approve", "reject"] as const)("preserves the space error and audits the failed %s when path inputs are unresolved", async action => {
+    const events: Array<{ outcome?: string; action?: string; resource_type?: string; http_path?: string }> = [];
+    const auditManager = new AuditManager();
+    auditManager.addSink({ name: "test", emit: event => { events.push(event); } });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(emptyPage));
+    const result = await setup({}, false, auditManager).call("harness_execute", {
+      resource_type: "vibe_onboarding", action, resource_id: onboardingId,
+      params: { app_id: v2AppId, onboarding_id: onboardingId, org_id: "missing-org", project_id: "missing-project", gate: "publish" },
+    });
+    expect(result.isError).toBe(true);
+    const message = data(result).error;
+    expect(message).toContain("No Vibe space matches");
+    expect(message).not.toContain("space_id must be a 22-character base64url id");
+    const gateEvents = events.filter(event => event.resource_type === "vibe_onboarding");
+    expect(gateEvents).toHaveLength(1);
+    expect(gateEvents[0]).toMatchObject({ outcome: "error", action, resource_type: "vibe_onboarding" });
+    expect(gateEvents[0]?.http_path).toContain("/onboardings/{onboarding_id}");
   });
 
   it("keeps a 5xx as a protocol error after the configured read retries", async () => {
@@ -339,8 +362,8 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     const tools = setup();
     const expectations = [
       { type: "vibe_space", operations: ["list", "get"], actions: [] },
-      { type: "vibe_app", operations: ["list", "get"], actions: ["summary", "versions", "environments", "workflow_status"] },
-      { type: "vibe_onboarding", operations: ["list", "get"], actions: ["status", "logs", "download_logs"] },
+      { type: "vibe_app", operations: ["list", "get", "create"], actions: ["summary", "versions", "environments", "workflow_status", "prepare_upload", "resume_upload", "complete_upload", "detect_framework", "framework_status"] },
+      { type: "vibe_onboarding", operations: ["list", "get", "create"], actions: ["status", "logs", "download_logs", "approve", "reject"] },
       { type: "vibe_deployment", operations: ["list", "get"], actions: ["status", "logs", "download_logs"] },
     ];
     for (const expected of expectations) {
@@ -364,5 +387,274 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(status?.enum).not.toContain("PENDING_ONBOARDING");
     const list = (described.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "list");
     expect(list?.description).toContain("retain the app_id returned by create");
+  });
+});
+
+const sourceId = "i".repeat(22);
+const sourceVersionId = "j".repeat(22);
+const phase2Upload = {
+  method: "PUT", url: "https://storage.example/upload.zip?X-Goog-Signature=signed-placeholder&X-Goog-Expires=900",
+  contentType: "application/zip", expiresAt: "2026-12-23T01:00:00Z",
+};
+const phase2Version = {
+  id: sourceVersionId, sourceId, versionNumber: 1, status: "RECEIVING", failureCode: null, failureMessage: null,
+  upload: phase2Upload, createdBy: "creator", createdAt: "2026-12-23T00:00:00Z", updatedBy: "creator", updatedAt: "2026-12-23T00:00:00Z",
+};
+const phase2Onboarding = {
+  id: onboardingId, appId: v2AppId, sourceId, sourceVersionId, repository: null, status: "PENDING_UPLOAD",
+  workloads: [], previewReady: false, stages: [], execution: null, failure: null,
+  createdBy: "creator", createdAt: "2026-12-23T00:00:00Z", updatedBy: "creator", updatedAt: "2026-12-23T00:00:00Z",
+};
+
+type Phase2Call = { name: string; tool: string; args: Record<string, unknown>; out: unknown };
+const phase2Calls: Phase2Call[] = [
+  { name: "app create", tool: "harness_create", args: { resource_type: "vibe_app", params: { space_id: spaceId }, body: { name: "Demo app", description: "Example" } }, out: {
+    id: v2AppId, spaceId, identifier: "demo-app", name: "Demo app", description: "Example", status: "PENDING_ONBOARDING",
+    expiresAt: null, previewUrl: null, productionUrl: null, repositoryUrl: null,
+    source: { id: sourceId, appId: v2AppId, sourceType: "ZIP_UPLOAD", origin: "zip", status: "RECEIVING", branchName: "main", versions: [phase2Version], scm: null, harnessCode: null, publicGit: null, createdBy: "creator", createdAt: "2026-12-23T00:00:00Z", updatedBy: "creator", updatedAt: "2026-12-23T00:00:00Z" },
+    createdBy: "creator", createdAt: "2026-12-23T00:00:00Z", updatedBy: "creator", updatedAt: "2026-12-23T00:00:00Z",
+  } },
+  { name: "prepare_upload", tool: "harness_execute", args: { resource_type: "vibe_app", action: "prepare_upload", resource_id: v2AppId, params: { space_id: spaceId, source_id: sourceId } }, out: phase2Version },
+  { name: "resume_upload", tool: "harness_execute", args: { resource_type: "vibe_app", action: "resume_upload", resource_id: v2AppId, params: { space_id: spaceId, source_id: sourceId } }, out: phase2Upload },
+  { name: "complete_upload", tool: "harness_execute", args: { resource_type: "vibe_app", action: "complete_upload", resource_id: v2AppId, params: { space_id: spaceId, source_id: sourceId, source_version_id: sourceVersionId } }, out: { ...phase2Version, status: "READY", upload: null } },
+  { name: "detect_framework", tool: "harness_execute", args: { resource_type: "vibe_app", action: "detect_framework", resource_id: v2AppId, params: { space_id: spaceId, source_id: sourceId } }, out: { status: "PENDING", ref: null, commitSha: null, branches: null, content: null, framework: null, db: null, error: null } },
+  { name: "onboarding create", tool: "harness_create", args: { resource_type: "vibe_onboarding", params: { space_id: spaceId, app_id: v2AppId, source_version_id: sourceVersionId }, body: {} }, out: phase2Onboarding },
+  { name: "approve", tool: "harness_execute", args: { resource_type: "vibe_onboarding", action: "approve", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId, gate: "publish" } }, out: { ...phase2Onboarding, status: "UPLOADED" } },
+  { name: "reject", tool: "harness_execute", args: { resource_type: "vibe_onboarding", action: "reject", resource_id: onboardingId, params: { space_id: spaceId, app_id: v2AppId, gate: "publish" } }, out: { ...phase2Onboarding, status: "FAILED" } },
+];
+
+const unpromptedCalls = ["complete_upload", "detect_framework"];
+const promptedCalls = phase2Calls.filter(testCase => !unpromptedCalls.includes(testCase.name));
+
+function mockPhase2Api(fetchSpy: ReturnType<typeof vi.spyOn>, testCase: Phase2Call) {
+  fetchSpy.mockImplementation(async (rawUrl, init) => {
+    const url = String(rawUrl);
+    if (init?.method === "GET") {
+      if (url.endsWith(`/sources/${sourceId}`)) return json({
+        id: sourceId, appId: v2AppId, sourceType: "ZIP_UPLOAD", origin: "zip", status: "RECEIVING", branchName: "main",
+        versions: [phase2Version], scm: null, harnessCode: null, publicGit: null,
+        createdBy: "creator", createdAt: "2026-12-23T00:00:00Z", updatedBy: "creator", updatedAt: "2026-12-23T00:00:00Z",
+      });
+      return json({ id: v2AppId, identifier: "demo-app", name: "Demo app", status: "PENDING_ONBOARDING" });
+    }
+    return json(testCase.out);
+  });
+}
+
+function phase2Writes(fetchSpy: ReturnType<typeof vi.spyOn>) {
+  return fetchSpy.mock.calls.filter(([, init]) => ["POST", "PUT", "PATCH", "DELETE"].includes(String(init?.method)));
+}
+
+function confirmationMessage(result: unknown): string {
+  return (result as { inputRequests?: { confirm?: { params?: { message?: string } } } }).inputRequests?.confirm?.params?.message ?? "";
+}
+
+describe("Vibe Mode v2 onboarding config discovery", () => {
+  it("documents that initial configs are stored only on the first onboarding", async () => {
+    const described = data(await setup().call("harness_describe", { resource_type: "vibe_onboarding" }));
+    const create = (described.operations as Array<Record<string, unknown>>).find(operation => operation.operation === "create");
+    const fields = (create?.bodySchema as { fields?: Array<{ name: string; description?: string }> } | undefined)?.fields;
+    const configs = fields?.find(field => field.name === "configs");
+    expect(create?.description).toContain("later changes are not applied by another onboarding create");
+    expect(configs?.description).toContain("stored only on the first onboarding");
+    expect(JSON.stringify(described)).not.toContain("vibe_app_config.update");
+  });
+});
+
+describe("Vibe Mode v2 phase-two public tool writes", () => {
+  it("retries the confirmation app-name lookup with all owners only after a 404", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async rawUrl => {
+      const url = new URL(String(rawUrl));
+      if (url.searchParams.get("includeOwnedByAll") === "true") return json({ id: v2AppId, name: "Colleague app" });
+      return new Response(JSON.stringify({ status: 404, code: "not_found", message: "App not found" }), { status: 404 });
+    });
+    const result = await setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true).call("harness_execute", {
+      resource_type: "vibe_onboarding", action: "approve", resource_id: onboardingId,
+      params: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId, gate: "publish" },
+    });
+    expect(confirmationMessage(result)).toContain("Colleague app");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).not.toContain("includeOwnedByAll=true");
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain("includeOwnedByAll=true");
+  });
+
+  it("prompts for every write that changes the app and names the app and next effect in create and gate prompts", async () => {
+    expect(promptedCalls).toHaveLength(6);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
+    for (const testCase of promptedCalls) {
+      fetchSpy.mockClear();
+      mockPhase2Api(fetchSpy, testCase);
+      const result = await tools.call(testCase.tool, testCase.args);
+      const message = confirmationMessage(result);
+      expect(message, testCase.name).not.toBe("");
+      expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(0);
+      if (["app create", "onboarding create", "approve", "reject"].includes(testCase.name)) expect(message, testCase.name).toContain("Demo app");
+      if (testCase.name === "app create") expect(message).toContain("upload the source");
+      if (testCase.name === "onboarding create") expect(message).toContain("preview");
+      if (testCase.name === "approve") expect(message).toContain("onboarding continues");
+      if (testCase.name === "reject") expect(message).toContain("ends without publishing");
+    }
+  });
+
+  it("sends exactly one write after each elicited acceptance", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
+    for (const testCase of phase2Calls) {
+      fetchSpy.mockClear();
+      mockPhase2Api(fetchSpy, testCase);
+      const result = await tools.call(testCase.tool, testCase.args, new AbortController().signal, ACCEPTED_CONFIRMATION);
+      expect(result.isError, `${testCase.name}: ${JSON.stringify(data(result))}`).toBeUndefined();
+      expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(1);
+      if (testCase.name === "app create") expect(data(result).upload).toEqual(phase2Upload);
+      if (testCase.name === "onboarding create") expect(data(result).next).toBe("not started, call create again with the same source_version_id");
+    }
+  });
+
+  it("returns the signed upload while keeping its query out of debug logs", async () => {
+    const testCase = phase2Calls.find(testCase => testCase.name === "app create")!;
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    setLogLevel("debug");
+    try {
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      mockPhase2Api(fetchSpy, testCase);
+      const result = await setup({ LOG_LEVEL: "debug" }).call(testCase.tool, testCase.args);
+      expect(data(result).upload).toEqual(phase2Upload);
+      const logged = consoleError.mock.calls.map(call => String(call[0])).join("\n");
+      expect(logged).toContain("Response body");
+      expect(logged).not.toContain("signed-placeholder");
+      expect(logged).not.toContain("X-Goog-Signature");
+    } finally {
+      setLogLevel("error");
+    }
+  });
+
+  it("sends no write when a prompted phase-two call is declined", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
+    for (const testCase of promptedCalls) {
+      fetchSpy.mockClear();
+      mockPhase2Api(fetchSpy, testCase);
+      const result = await tools.call(testCase.tool, testCase.args, new AbortController().signal, { action: "decline" });
+      expect(result.isError, testCase.name).toBe(true);
+      expect(data(result).error).toContain("declined");
+      expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(0);
+    }
+  });
+
+  it("sends no write when confirmation is blocked or the server is read-only", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const blockedTools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" });
+    for (const testCase of phase2Calls) {
+      fetchSpy.mockClear();
+      mockPhase2Api(fetchSpy, testCase);
+      const blocked = await blockedTools.call(testCase.tool, testCase.args);
+      const unprompted = unpromptedCalls.includes(testCase.name);
+      expect(blocked.isError ?? false, testCase.name).toBe(!unprompted);
+      expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(unprompted ? 1 : 0);
+      fetchSpy.mockClear();
+      const readOnly = await setup({ HARNESS_READ_ONLY: true, HARNESS_AUTO_APPROVE_RISK: "none" }, true)
+        .call(testCase.tool, { ...testCase.args, confirm: true });
+      expect(readOnly.isError, testCase.name).toBe(true);
+      expect(fetchSpy, testCase.name).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    { configs: { qa: {} }, error: "configs.qa is unknown; use default, preview, or production" },
+    { configs: { default: { swaroop: true } }, error: "configs.default.swaroop is unknown; use appConfigs, runtimeConfigs, or runtimeSecrets" },
+    { configs: { default: { appConfigs: { network: {} } } }, error: "configs.default.appConfigs.network is unknown; use hpa, resources, replicas, or workloads" },
+    { configs: { default: { appConfigs: { size: "SMALL" } } }, error: "configs.default.appConfigs.size is not supported; use hpa, resources, replicas, or workloads" },
+    { configs: { default: { runtimeConfigs: { FEATURE: null } } }, error: "configs.default.runtimeConfigs.FEATURE must not be null in default" },
+    { configs: { default: { runtimeSecrets: { DATABASE_URL: "literal-secret-value" } } }, error: "configs.default.runtimeSecrets.DATABASE_URL must be a Harness secret reference" },
+  ])("rejects bad configs before any request: $error", async ({ configs, error }) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const result = await setup().call("harness_create", {
+      resource_type: "vibe_onboarding",
+      params: { space_id: spaceId, app_id: v2AppId, source_version_id: sourceVersionId },
+      body: { configs },
+    });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain(error);
+    expect(data(result).error).not.toContain("literal-secret-value");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { hpa: { maxReplicas: 9007199254740992 } },
+    { resources: { limits: [{ cpu: 1 }, { cpu: 9007199254740992 }] } },
+    { workloads: { web: { ports: { offset: -9007199254740992 } } } },
+  ])("rejects nested integers that JSON cannot carry exactly before any request: %j", async appConfigs => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const result = await setup().call("harness_create", {
+      resource_type: "vibe_onboarding",
+      params: { space_id: spaceId, app_id: v2AppId, source_version_id: sourceVersionId },
+      body: { configs: { default: { appConfigs } } },
+    });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain(`configs.default.appConfigs.${Object.keys(appConfigs)[0]} contains an integer too large`);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("sends the largest safe integers and fractions in appConfigs unchanged", async () => {
+    const configs = { default: { appConfigs: { hpa: { max: Number.MAX_SAFE_INTEGER, min: Number.MIN_SAFE_INTEGER }, resources: { cpu: [0.5, 0] } } } };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(phase2Onboarding));
+    await setup().call("harness_create", {
+      resource_type: "vibe_onboarding",
+      params: { space_id: spaceId, app_id: v2AppId, source_version_id: sourceVersionId },
+      body: { configs },
+    });
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+    expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body)).configs).toEqual(configs);
+  });
+
+  it("polls READY, ambiguous, and FAILED framework states without a write or prompt", async () => {
+    const testCase = v2ToolCases.find(testCase => testCase.args.action === "framework_status")!;
+    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const cases = [
+      { out: { status: "READY", framework: [{ id: "nextjs", name: "Next.js", detected: true }], error: null }, key: "framework", value: "nextjs" },
+      { out: { status: "READY", framework: [], error: null }, key: "next", value: "Expected one detected framework, found 0; omit framework when creating onboarding to use backend detection." },
+      { out: { status: "READY", framework: [{ id: "nextjs", detected: true }, { id: "vite", detected: true }], error: null }, key: "next", value: "Expected one detected framework, found 2; omit framework when creating onboarding to use backend detection." },
+      { out: { status: "FAILED", framework: null, error: "Detection failed" }, key: "error", value: "Detection failed" },
+    ];
+    for (const expected of cases) {
+      fetchSpy.mockReset().mockResolvedValue(json(expected.out));
+      const result = await tools.call(testCase.tool, testCase.args);
+      expect(result.isError).toBeUndefined();
+      expect(data(result)[expected.key]).toBe(expected.value);
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(phase2Writes(fetchSpy)).toHaveLength(0);
+    }
+  });
+
+  it("returns upload rejection details as a tool error after one write", async () => {
+    const testCase = phase2Calls.find(testCase => testCase.name === "complete_upload")!;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ ...phase2Version, status: "FAILED", failureCode: "unsafe_path", failureMessage: "Unsafe archive path", upload: null }));
+    const result = await setup().call(testCase.tool, testCase.args);
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("unsafe_path");
+    expect(data(result).error).toContain("Unsafe archive path");
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+  });
+
+  it("accepts a repeated decision and returns an opposite decision conflict without retrying", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tools = setup({ HARNESS_MAX_RETRIES: 2 });
+    fetchSpy.mockImplementation(async (_url, init) => init?.method === "GET"
+      ? json({ id: v2AppId, name: "Demo app", status: "PROVISIONING" })
+      : json({ ...phase2Onboarding, status: "UPLOADED" }));
+    const approve = phase2Calls.find(testCase => testCase.name === "approve")!;
+    const repeated = await tools.call(approve.tool, approve.args);
+    expect(repeated.isError).toBeUndefined();
+    const reject = phase2Calls.find(testCase => testCase.name === "reject")!;
+    fetchSpy.mockImplementation(async (_url, init) => init?.method === "GET"
+      ? json({ id: v2AppId, name: "Demo app", status: "PROVISIONING" })
+      : new Response(JSON.stringify({ status: 409, code: "approval_already_decided", message: "A different decision is recorded", requestId: "request-decision" }), { status: 409 }));
+    const opposite = await tools.call(reject.tool, reject.args);
+    expect(opposite.isError).toBe(true);
+    expect(data(opposite).error).toContain("approval_already_decided");
+    expect(data(opposite).error).toContain("request-decision");
+    expect(phase2Writes(fetchSpy)).toHaveLength(2);
   });
 });
