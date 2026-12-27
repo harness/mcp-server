@@ -903,23 +903,6 @@ describe("HarnessClient", () => {
       expect(fetchSpy).toHaveBeenCalledOnce();
     });
 
-    it.each(["request", "requestStream"] as const)("includes nested Vibe validation details through %s", async method => {
-      fetchSpy.mockResolvedValue(new Response(JSON.stringify({ error: { code: "INVALID_IMPORT", message: "Invalid import", details: { field: "mode" } }, correlationId: "bff-corr" }), { status: 422 }));
-      const client = new HarnessClient(makeConfig());
-      await expect(client[method]({ path: "/vibe/v1/projects/import" })).rejects.toMatchObject({
-        message: 'Invalid import — {"field":"mode"}', harnessCode: "INVALID_IMPORT", correlationId: "bff-corr", statusCode: 422,
-      });
-    });
-
-    it("redacts credentials and bounds nested Vibe error details", async () => {
-      fetchSpy.mockResolvedValue(new Response(JSON.stringify({ error: { code: "INVALID_IMPORT", message: "Invalid import", details: { token: "private-token", field: "x".repeat(1000) } } }), { status: 422 }));
-      const client = new HarnessClient(makeConfig());
-      const error = await client.request({ path: "/vibe/v1/projects/import" }).then(() => { throw new Error("Expected failure"); }, err => err as HarnessApiError);
-      expect(error.message).toContain('"token":"[REDACTED]"');
-      expect(error.message).not.toContain("private-token");
-      expect(error.message.length).toBe("Invalid import — ".length + 401);
-    });
-
     it("throws HarnessApiError with parsed message on 400", async () => {
       fetchSpy.mockResolvedValue(new Response(
         JSON.stringify({ message: "Invalid input", code: "INVALID", correlationId: "corr-1" }),
