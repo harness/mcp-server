@@ -464,8 +464,6 @@ export interface EndpointSpec {
    * a few seconds is ignored: the prompt just goes without it. Never changes the call itself.
    */
   confirmPrefetch?: (ctx: PreflightContext) => Promise<void>;
-  /** When true, a failed or timed-out confirmation prefetch blocks the write instead of prompting without evidence. */
-  confirmPrefetchRequired?: boolean;
   /**
    * Declarative input expansion rules. When present, matching shorthand keys
    * in user input are expanded into full nested structures before resolution.

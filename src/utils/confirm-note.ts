@@ -48,7 +48,7 @@ const PREFETCH_TIMEOUT_MS = 3_000;
  * throws or takes over 3s is dropped, and the note is built without what it would have added.
  */
 export async function resolveConfirmNoteAsync(
-  spec: Pick<EndpointSpec, "confirmNote" | "confirmPrefetch" | "confirmPrefetchRequired"> | undefined,
+  spec: Pick<EndpointSpec, "confirmNote" | "confirmPrefetch"> | undefined,
   input: Record<string, unknown>,
   deps: { client: HarnessClientInterface; registry: RegistryDispatchInterface; accountId?: string },
 ): Promise<string | undefined> {
@@ -67,13 +67,9 @@ export async function resolveConfirmNoteAsync(
       new Promise<void>((resolve) => timeout.signal.addEventListener("abort", () => resolve(), { once: true })),
     ]);
   } catch (err) {
-    if (spec.confirmPrefetchRequired) throw err;
     log.debug("confirmPrefetch failed, prompting without it", { error: err instanceof Error ? err.message : String(err) });
   } finally {
     clearTimeout(timer);
-  }
-  if (spec.confirmPrefetchRequired && timeout.signal.aborted) {
-    throw new Error("Confirmation context lookup timed out; retry before approving this operation.");
   }
   return resolveConfirmNote(spec, copy);
 }
