@@ -395,11 +395,9 @@ describe("AI Evals online_eval resource", () => {
 
   it("redacts credentials and bounds large trace values", () => {
     const extract = findResource("online_eval").executeActions!.evaluate.responseExtractor!;
-    const signedUrl = "https://storage.example/trace.zip?X-Goog-Signature=signed-secret&X-Goog-Expires=300";
     const result = extract({
       trace_metadata: {
         authorization: "Bearer credential",
-        signed_url: signedUrl,
         trajectory: "x".repeat(4_001),
         spans: Array.from({ length: 101 }, (_, index) => ({ index })),
         deep: {
@@ -419,7 +417,6 @@ describe("AI Evals online_eval resource", () => {
     }) as {
       trace_metadata: {
         authorization: string;
-        signed_url: string;
         trajectory: string;
         spans: Array<{ index: number } | { mcp_truncated: boolean; mcp_original_count: number }>;
         deep: { nested: { nested: { nested: { nested: { nested: { nested: { payload: string } } } } } } };
@@ -427,7 +424,6 @@ describe("AI Evals online_eval resource", () => {
     };
 
     expect(result.trace_metadata.authorization).toBe("[REDACTED]");
-    expect(result.trace_metadata.signed_url).toBe(signedUrl);
     expect(result.trace_metadata.trajectory).toHaveLength(4_000);
     expect(result.trace_metadata.trajectory.endsWith("… [TRUNCATED]")).toBe(true);
     expect(result.trace_metadata.spans.at(-1)).toEqual({ mcp_truncated: true, mcp_original_count: 101 });

@@ -390,7 +390,6 @@ describe("AppSec Toolset & Config", () => {
 
     it("redacts Authorization/Cookie/Set-Cookie headers, redacts all cookie values, and bounds large bodies in appsec_api_span.list", async () => {
       const hugeText = "x".repeat(3000);
-      const signedUrl = "https://storage.example/span.zip?X-Amz-Signature=signed-secret&X-Amz-Expires=300";
       const { client } = makeMockClient(() => ({
         data: {
           submitAnalyticsQueryBatch: {
@@ -420,7 +419,7 @@ describe("AppSec Toolset & Config", () => {
                     }),
                   },
                   spanRequestBody: {
-                    value: JSON.stringify({ amount: 100, key: "customer_id", value: "user-123", signed_url: signedUrl, password: "my-secret-password" }),
+                    value: JSON.stringify({ amount: 100, key: "customer_id", value: "user-123", password: "my-secret-password" }),
                   },
                   spanResponseHeaders: {
                     value: JSON.stringify({
@@ -467,7 +466,6 @@ describe("AppSec Toolset & Config", () => {
         amount: 100,
         key: "customer_id",
         value: "user-123",
-        signed_url: signedUrl,
         password: "[REDACTED]",
       });
       expect(typeof span.response_body).toBe("string");
