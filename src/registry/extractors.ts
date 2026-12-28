@@ -2836,6 +2836,43 @@ function releaseBlueprintYamlId(yaml: string, root: "processBlueprint" | "proces
   return releaseBlueprintYamlEntity(yaml, root).id;
 }
 
+function releaseBlueprintAssertCreateField(
+  input: Record<string, unknown>,
+  param: "blueprint_id" | "version" | "input_id",
+  root: "processBlueprint" | "processInput",
+  field: "id" | "version",
+): void {
+  const paramValue = input[param];
+  if (paramValue === undefined) return;
+  const body = input.body as Record<string, unknown>;
+  const yamlValue = releaseBlueprintYamlEntity(body.yaml as string, root)[field];
+  if (paramValue !== yamlValue) {
+    throw new Error(`params.${param} must match body.yaml ${root}.${field} for create`);
+  }
+}
+
+export function releaseBlueprintCreateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = releaseBlueprintInlineBody(input);
+  releaseBlueprintAssertCreateField(input, "blueprint_id", "processBlueprint", "id");
+  releaseBlueprintAssertCreateField(input, "version", "processBlueprint", "version");
+  return body;
+}
+
+export function validateReleaseBlueprintCreateInput(input: Record<string, unknown>): void {
+  releaseBlueprintCreateBody(input);
+}
+
+export function releaseBlueprintInputCreateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = releaseBlueprintInlineBody(input);
+  releaseBlueprintAssertCreateField(input, "input_id", "processInput", "id");
+  return body;
+}
+
+export function validateReleaseBlueprintInputCreateInput(input: Record<string, unknown>): void {
+  validateReleaseBlueprintVersion(input);
+  releaseBlueprintInputCreateBody(input);
+}
+
 export function releaseBlueprintAddVersionBody(input: Record<string, unknown>): Record<string, unknown> {
   const body = releaseBlueprintInlineBody(input);
   const yamlId = releaseBlueprintYamlId(body.yaml as string, "processBlueprint");
@@ -2892,8 +2929,12 @@ function releaseBlueprintNotePreview(input: Record<string, unknown>): string {
 
 export function releaseBlueprintConfirmNote(operation: "create" | "add_version" | "delete") {
   return (input: Record<string, unknown>): string => {
-    const blueprintId = input.blueprint_id ?? releaseBlueprintNoteField(input, "processBlueprint", "id");
-    const version = input.version ?? releaseBlueprintNoteField(input, "processBlueprint", "version");
+    const yamlBlueprintId = releaseBlueprintNoteField(input, "processBlueprint", "id");
+    const yamlVersion = releaseBlueprintNoteField(input, "processBlueprint", "version");
+    const blueprintId = operation === "create"
+      ? yamlBlueprintId ?? input.blueprint_id
+      : input.blueprint_id ?? yamlBlueprintId;
+    const version = operation === "delete" ? input.version : yamlVersion ?? input.version;
     const blueprint = releaseBlueprintNoteValue(blueprintId);
     const target = `process blueprint ${blueprint} version ${releaseBlueprintNoteValue(version)}`;
     const scope = releaseBlueprintNoteScope(input);
@@ -2907,7 +2948,8 @@ export function releaseBlueprintConfirmNote(operation: "create" | "add_version" 
 
 export function releaseBlueprintInputConfirmNote(operation: "create" | "update" | "delete") {
   return (input: Record<string, unknown>): string => {
-    const inputId = input.input_id ?? releaseBlueprintNoteField(input, "processInput", "id");
+    const yamlInputId = releaseBlueprintNoteField(input, "processInput", "id");
+    const inputId = operation === "create" ? yamlInputId ?? input.input_id : input.input_id ?? yamlInputId;
     const target =
       `INLINE input ${releaseBlueprintNoteValue(inputId)} on process blueprint ${releaseBlueprintNoteValue(input.blueprint_id)} ` +
       `version ${releaseBlueprintNoteValue(input.version)}`;

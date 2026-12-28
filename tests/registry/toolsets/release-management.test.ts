@@ -1225,6 +1225,53 @@ describe("release-management process blueprints and immutable inputs", () => {
     expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({ params: {} }));
   });
 
+  it("rejects create param/YAML identity conflicts before approval and keeps add-version notes YAML-authoritative", async () => {
+    const server = makePublicServer();
+    const cases = [
+      {
+        args: {
+          resource_type: "release_process_blueprint",
+          params: { blueprint_id: "param-blueprint" },
+          body: { yaml: blueprintYaml("blue1", "v1") },
+        },
+        expected: "params.blueprint_id must match body.yaml processBlueprint.id for create",
+      },
+      {
+        args: {
+          resource_type: "release_process_blueprint",
+          params: { version: "param-version" },
+          body: { yaml: blueprintYaml("blue1", "v1") },
+        },
+        expected: "params.version must match body.yaml processBlueprint.version for create",
+      },
+      {
+        args: {
+          resource_type: "release_process_blueprint_input",
+          params: { blueprint_id: "blue1", version: "v1", input_id: "param-input" },
+          body: { yaml: inputYaml("input1") },
+        },
+        expected: "params.input_id must match body.yaml processInput.id for create",
+      },
+    ];
+    for (const testCase of cases) {
+      const result = await server.call("harness_create", testCase.args, false);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain(testCase.expected);
+    }
+
+    const added = await server.call("harness_execute", {
+      resource_type: "release_process_blueprint",
+      action: "add_version",
+      resource_id: "blue1",
+      params: { version: "param-version" },
+      body: { yaml: blueprintYaml("blue1", "v2") },
+    }, false);
+    const message = confirmationMessage(added);
+    expect(message).toContain('process blueprint "blue1" version "v2"');
+    expect(message).not.toContain("param-version");
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
   it("gates every mutation with its effective target, scope, and stored YAML values", async () => {
     const server = makePublicServer();
     const target = { blueprint_id: "blue1", version: "v1" };
