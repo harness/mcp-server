@@ -8,6 +8,7 @@ import {
   type AppSecFilter,
   type HqlQuery,
 } from "./hql.js";
+import { hqlRunBody } from "../toolsets/knowledge-graph.js";
 import type { PathBuilderConfig, PreflightContext } from "../types.js";
 import { isRecord } from "../../utils/type-guards.js";
 import {
@@ -154,7 +155,7 @@ function formatGraphqlLiteral(val: unknown): string {
 /** Request body for query-service. The extractor needs the column order to read the rows. */
 function hqlBody(input: Record<string, unknown>, { query, columns, offset }: HqlQuery): Record<string, unknown> {
   setAppSecDispatchContext(input, { hqlResult: { columns, offset } });
-  return { query_string: query, options: { include_stats: true } };
+  return hqlRunBody({ body: { query_string: query } });
 }
 
 // ---------------------------------------------------------------------------
