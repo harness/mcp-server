@@ -513,6 +513,38 @@ function releasePhaseActionBody(input: Record<string, unknown>): Record<string, 
   return body;
 }
 
+function releaseConfirmJson(value: unknown): string {
+  const text = JSON.stringify(value) ?? "undefined";
+  return text.length <= 800 ? text : `${text.slice(0, 800)}… [truncated]`;
+}
+
+function releasePhaseActionConfirmNote(input: Record<string, unknown>): string {
+  const body = input.body as Record<string, unknown> | undefined;
+  const target = `paused phase execution "${String(input.phase_execution_id)}"`;
+  if (body?.action === "resume") return `Resumes ${target} with no changed inputs.`;
+  if (body?.action === "restart") {
+    return `Restarts ${target} with changed inputs ${releaseConfirmJson(body.inputs ?? [])}.`;
+  }
+  return `Performs ${String(body?.action)} on ${target}.`;
+}
+
+function releaseOnHoldActivityConfirmNote(input: Record<string, unknown>): string {
+  const body = input.body as Record<string, unknown> | undefined;
+  const target = `on-hold activity execution "${String(input.activity_execution_id)}"`;
+  if (body?.action === "ignore") {
+    return `Ignores ${target} with outputs ${releaseConfirmJson(body.outputs ?? [])}.`;
+  }
+  if (body?.action === "retry") {
+    const subprocess = body.subprocessInfo as Record<string, unknown> | undefined;
+    const retryWith = body.retryWith === "SUBPROCESS"
+      ? ` via SUBPROCESS (processIdentifier=${JSON.stringify(subprocess?.processIdentifier)}, ` +
+        `processInputIdentifier=${JSON.stringify(subprocess?.processInputIdentifier)})`
+      : "";
+    return `Retries ${target} with changed inputs ${releaseConfirmJson(body.inputs ?? [])}${retryWith}.`;
+  }
+  return `Performs ${String(body?.action)} on ${target}.`;
+}
+
 function releaseConflictUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
   const body = input.body as Record<string, unknown> | undefined;
   if (typeof body?.releaseId !== "string" || body.releaseId.length === 0) {
@@ -592,11 +624,12 @@ export const releaseManagementToolset: ToolsetDefinition = {
   displayName: "Release Management",
   description:
     "Harness Release Management (RMG) — orchestration definitions (process/activity YAML) and release execution " +
-    "monitoring (search releases, get release details, list phases/tasks/activity executions, get outputs). " +
+    "monitoring and actions (search releases, get release/activity details, retry history, grouped outputs, " +
+    "output submission, on-hold retry/ignore, phase resume/restart, and artifact updates). " +
     "Definitions: list/get/create/update/delete. " +
     "Execution: harness_list resource_type=release (org/project scoped), harness_get release by id/slug, " +
     "harness_list release_execution_phase/release_execution_task/release_execution_activity (release_id required), " +
-    "harness_get release_input|release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
+    "harness_get release|release_execution_activity|release_input|release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
     "YAML JSON Schema: harness_schema(resource_type='release_process'|'release_activity'|'release_process_input'|'release_catalog') " +
     "or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY|PROCESS_INPUT|CATALOG.",
   optIn: false,
@@ -1687,10 +1720,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           paramsSchema: releaseExecutionPhaseIdParamsSchema,
           bodyBuilder: releasePhaseActionBody,
           bodySchema: releasePhaseActionBodySchema,
-          confirmNote: (input) => {
-            const action = (input.body as Record<string, unknown> | undefined)?.action;
-            return `Performs ${String(action)} on paused phase execution "${String(input.phase_execution_id)}".`;
-          },
+          confirmNote: releasePhaseActionConfirmNote,
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription: "Resume a paused phase or restart it with optional changed inputs. params.phase_execution_id is required; inputs are valid only for restart.",
@@ -1990,8 +2020,13 @@ export const releaseManagementToolset: ToolsetDefinition = {
           paramsSchema: releaseExecutionActivityIdParamsSchema,
           bodyBuilder: releaseActivityOutputBody,
           bodySchema: releaseActivityOutputBodySchema,
-          confirmNote: (input) =>
-            `Submits outputs for activity execution "${String(input.activity_execution_id)}" and completes its output-waiting transition.`,
+          confirmNote: (input) => {
+            const body = input.body as Record<string, unknown> | undefined;
+            const outputs = Array.isArray(body?.outputs) ? body.outputs : [];
+            return `Submits outputs ${releaseConfirmJson(outputs)} for activity execution ` +
+              `"${String(input.activity_execution_id)}" and completes its output-waiting transition` +
+              `${outputs.length === 0 ? " with no output values" : ""}.`;
+          },
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription: "Submit outputs for a manual activity waiting for output. params.activity_execution_id and body.outputs are required; an empty outputs array is valid.",
@@ -2004,10 +2039,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           paramsSchema: releaseExecutionActivityIdParamsSchema,
           bodyBuilder: releaseOnHoldActivityBody,
           bodySchema: releaseOnHoldActivityBodySchema,
-          confirmNote: (input) => {
-            const action = (input.body as Record<string, unknown> | undefined)?.action;
-            return `Performs ${String(action)} on on-hold activity execution "${String(input.activity_execution_id)}".`;
-          },
+          confirmNote: releaseOnHoldActivityConfirmNote,
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription: "Retry or ignore an on-hold activity. params.activity_execution_id is required; retry accepts inputs/retryWith, ignore accepts outputs.",

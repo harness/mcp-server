@@ -1564,6 +1564,82 @@ describe("release-management execution actions and grouped outputs", () => {
     expect(graphItem).not.toHaveProperty("yaml");
   });
 
+  it("shows effective values and targets in every new transition approval prompt", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const request = vi.fn();
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const server = publicToolServer("none");
+    registerExecuteTool(server, registry, client, config);
+
+    async function prompt(resourceType: string, action: string, body: Record<string, unknown>) {
+      const result = await server.call("harness_execute", {
+        resource_type: resourceType,
+        action,
+        params: resourceType === "release_execution_phase"
+          ? { phase_execution_id: "phase-exec-1" }
+          : { activity_execution_id: "activity-exec-1" },
+        body,
+      });
+      return confirmationMessage(result);
+    }
+
+    const emptySubmission = await prompt("release_execution_activity", "submit_output", { outputs: [] });
+    expect(emptySubmission).toContain("Submits outputs []");
+    expect(emptySubmission).toContain("with no output values");
+    expect(emptySubmission).toContain('"activity-exec-1"');
+
+    const submission = await prompt("release_execution_activity", "submit_output", {
+      outputs: [{ name: "enabled", value: false }, { name: "count", value: 0 }, { name: "empty", value: "" }],
+    });
+    expect(submission).toContain('{"name":"enabled","value":false}');
+    expect(submission).toContain('{"name":"count","value":0}');
+    expect(submission).toContain('{"name":"empty","value":""}');
+
+    const resumed = await prompt("release_execution_phase", "action", { action: "resume" });
+    expect(resumed).toContain("Resumes paused phase execution");
+    expect(resumed).toContain("with no changed inputs");
+
+    const restarted = await prompt("release_execution_phase", "action", {
+      action: "restart",
+      inputs: [{ name: "enabled", type: "boolean", value: false }],
+    });
+    expect(restarted).toContain("Restarts paused phase execution");
+    expect(restarted).toContain('"value":false');
+
+    const retried = await prompt("release_execution_activity", "resolve_on_hold", {
+      action: "retry",
+      retryWith: "SUBPROCESS",
+      subprocessInfo: {
+        processIdentifier: "child-process",
+        processInputIdentifier: "child-input",
+        releaseInput: "",
+        output: {},
+      },
+      inputs: [{ name: "count", type: "number", value: 0 }],
+    });
+    expect(retried).toContain("Retries on-hold activity execution");
+    expect(retried).toContain('processIdentifier="child-process"');
+    expect(retried).toContain('processInputIdentifier="child-input"');
+    expect(retried).toContain('"value":0');
+
+    const ignored = await prompt("release_execution_activity", "resolve_on_hold", {
+      action: "ignore",
+      outputs: [{ name: "empty", value: "" }],
+    });
+    expect(ignored).toContain("Ignores on-hold activity execution");
+    expect(ignored).toContain('{"name":"empty","value":""}');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("advertises activity detail and execution actions in toolset discovery", () => {
+    expect(releaseManagementToolset.description).toContain("output submission");
+    expect(releaseManagementToolset.description).toContain("on-hold retry/ignore");
+    expect(releaseManagementToolset.description).toContain(
+      "harness_get release|release_execution_activity|release_input",
+    );
+  });
+
   it("keeps every new read safe and all transitions explicitly no-retry", () => {
     for (const [definition, actions] of [
       [releaseActivityResource, ["list_for_phase", "retry_history"]],
