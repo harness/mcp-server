@@ -5579,6 +5579,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
+      "fme_attribute.delete",
       "fme_change_request.approve", "fme_change_request.create",
       "fme_sdk_api_key.delete",
       "fme_segment_definition.add_keys",

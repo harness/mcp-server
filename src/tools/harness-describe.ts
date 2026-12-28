@@ -120,7 +120,11 @@ export function registerDescribeTool(server: McpServer, registry: Registry): voi
                 codeEditing: {
                   format: effCode.format,
                   supportsInspect: true,
-                  supportsPatch: Boolean(def.operations.update && CODEC_CAPABILITIES[effCode.format].supportsWrite),
+                  supportsPatch: Boolean(
+                    def.operations.update &&
+                    def.operations.update.supportsCodePatch !== false &&
+                    CODEC_CAPABILITIES[effCode.format].supportsWrite
+                  ),
                   ...(effCode.collections?.length
                     ? { collections: effCode.collections.map((c) => ({ segment: c.segment, path: c.path, keyFields: c.keyFields })) }
                     : {}),

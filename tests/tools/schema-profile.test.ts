@@ -8,7 +8,7 @@ import { registerAllTools } from "../../src/tools/index.js";
 
 // Pinned hash of the full-mode tool schemas (descriptions, input and output schemas as advertised by tools/list). Full mode must stay byte-identical when compact-mode
 // copy changes; update this only for an intentional full-mode contract change.
-const FULL_MODE_SCHEMA_SHA256 = "4a85bdd6a581ea2ebcccedaf431a20fb38ec69810eb31a2572b4dffdc93602fe";
+const FULL_MODE_SCHEMA_SHA256 = "b53d81b492bf78d5b50f6fd6876de089123ab5cb22bb91ef0266f36600b43808";
 
 // Measured: tool descriptions + input and output schemas in compact mode. Measured 22442 B total, 3589 B largest tool; headroom is deliberately small (~5%).
 const COMPACT_TOTAL_BUDGET_BYTES = 22500;
@@ -77,6 +77,14 @@ describe("HARNESS_SCHEMA_MODE", () => {
     expect(describeSchema.properties.toolset?.enum).toContain("flags");
     expect(describeSchema.properties.toolset?.enum).toContain("infra-deploys");
     expect(describeSchema.properties.toolset?.enum).toContain("artifacts");
+
+    const searchSchema = tools.get("harness_search")!.schema as {
+      properties: { resource_types: { items: { enum?: string[] } } };
+    };
+    const searchTypes = searchSchema.properties.resource_types.items.enum ?? [];
+    expect(searchTypes).toContain("pipeline");
+    expect(searchTypes).not.toContain("fme_attribute");
+    expect(searchTypes).not.toContain("attribute");
   });
 
   it("compact mode is meaningfully smaller than full", () => {

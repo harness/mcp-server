@@ -7,6 +7,7 @@ import { featureFlagsToolset } from "../../src/registry/toolsets/feature-flags.j
 import { registerAllTools } from "../../src/tools/index.js";
 import { compactItems } from "../../src/utils/compact.js";
 import type { ToolResult } from "../../src/utils/response-formatter.js";
+import type { SearchManager } from "../../src/search/index.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext, type ConfirmationAnswer } from "../helpers/request-context.js";
 
 const TEST_API_KEY = "pat.test-account.fake.value";
@@ -170,13 +171,13 @@ function makeMcpServer(elicit: Elicit = "accept") {
   };
 }
 
-function setupTools(options: { config?: Partial<Config>; elicit?: Elicit; client?: HarnessClient; request?: ReturnType<typeof vi.fn> } = {}) {
+function setupTools(options: { config?: Partial<Config>; elicit?: Elicit; client?: HarnessClient; request?: ReturnType<typeof vi.fn>; searchManager?: SearchManager } = {}) {
   const config = makeConfig(options.config);
   const registry = new Registry(config);
   const request = options.request ?? vi.fn().mockResolvedValue({});
   const client = options.client ?? makeClient(request);
   const server = makeMcpServer(options.elicit);
-  registerAllTools(server as never, registry, client, config);
+  registerAllTools(server as never, registry, client, config, undefined, options.searchManager);
   return { server, registry, request, config };
 }
 
@@ -247,7 +248,8 @@ describe("fme_attribute registration and metadata", () => {
     expect(resource.listFilterFields?.map((f) => f.name)).toEqual(["traffic_type", "name", "offset", "limit"]);
     expect(resource.listFilterFields?.find((f) => f.name === "traffic_type")?.required).toBe(true);
     expect(resource.listFilterFields?.find((f) => f.name === "name")?.description).toMatch(/case-insensitive prefix on attribute ID/);
-    expect(resource.listFilterFields?.find((f) => f.name === "limit")?.description).toMatch(/max 100.*size, default 20, maps here.*explicit limit wins/);
+    expect(resource.listFilterFields?.find((f) => f.name === "offset")?.description).toMatch(/page maps to page × limit.*explicit offset wins/);
+    expect(resource.listFilterFields?.find((f) => f.name === "limit")?.description).toMatch(/default 20, max 100.*size maps here.*explicit limit wins/);
     for (const op of ITEM_OPERATIONS) {
       expect(resource.operations[op]?.paramsSchema?.fields).toEqual([
         expect.objectContaining({ name: "traffic_type", required: true, description: expect.stringMatching(/name or ID/) }),
@@ -366,13 +368,44 @@ describe("fme_attribute routes and scope", () => {
     expect(firstRequest(mockRequest).params).not.toHaveProperty("size");
   });
 
-  it("list does not translate page into offset", async () => {
+  it("list translates page and size into offset without leaking page or size", async () => {
     const mockRequest = vi.fn().mockResolvedValue(LIST_RESPONSE);
     await registry.dispatch(makeClient(mockRequest), "fme_attribute", "list", { ...nativeScope, traffic_type: "user", page: 3, size: 10 });
     const params = firstRequest(mockRequest).params as Record<string, unknown>;
-    expect(params).not.toHaveProperty("offset");
-    expect(params).not.toHaveProperty("page");
+    expect(params.offset).toBe(30);
     expect(params.limit).toBe(10);
+    expect(params).not.toHaveProperty("page");
+    expect(params).not.toHaveProperty("size");
+  });
+
+  it("list translates page with explicit limit taking precedence over size", async () => {
+    const mockRequest = vi.fn().mockResolvedValue(LIST_RESPONSE);
+    await registry.dispatch(makeClient(mockRequest), "fme_attribute", "list", { ...nativeScope, traffic_type: "user", page: 2, size: 10, limit: 25 });
+    const params = firstRequest(mockRequest).params as Record<string, unknown>;
+    expect(params.offset).toBe(50);
+    expect(params.limit).toBe(25);
+    expect(params).not.toHaveProperty("page");
+    expect(params).not.toHaveProperty("size");
+  });
+
+  it("list preserves an explicit offset instead of translating page", async () => {
+    const mockRequest = vi.fn().mockResolvedValue(LIST_RESPONSE);
+    await registry.dispatch(makeClient(mockRequest), "fme_attribute", "list", { ...nativeScope, traffic_type: "user", page: 3, size: 10, offset: 7 });
+    expect(firstRequest(mockRequest).params).toMatchObject({ offset: 7, limit: 10 });
+  });
+
+  it.each([
+    { page: -1, size: 10 },
+    { page: 1.5, size: 10 },
+    { page: 0, size: 0 },
+    { page: 0, limit: -1 },
+    { page: 0, limit: 1.5 },
+  ])("list rejects invalid paging %j before HTTP", async (paging) => {
+    const mockRequest = vi.fn().mockResolvedValue(LIST_RESPONSE);
+    await expect(
+      registry.dispatch(makeClient(mockRequest), "fme_attribute", "list", { ...nativeScope, traffic_type: "user", ...paging }),
+    ).rejects.toThrow("fme_attribute.list: page must be a non-negative integer and size/limit must be a positive integer.");
+    expect(mockRequest).not.toHaveBeenCalled();
   });
 
   it.each(ITEM_OPERATIONS)("%s without traffic_type fails the registry required-param check before HTTP", async (operation) => {
@@ -404,6 +437,19 @@ describe("fme_attribute routes and scope", () => {
       registry.dispatch(makeClient(mockRequest), "fme_attribute", "list", { ...nativeScope, traffic_type: value }),
     ).rejects.toThrow("Missing required filter(s) for listing fme_attribute: traffic_type.");
     expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(["list", "get"] as const)("%s rejects every non-string traffic_type through the public parsed input before HTTP", async (operation) => {
+    for (const value of [42, true, { id: TT_ID }, ["user"]]) {
+      const request = vi.fn().mockResolvedValue(operation === "list" ? LIST_RESPONSE : PLAN_ATTRIBUTE);
+      const { server } = setupTools({ request });
+      const { tool, args } = toolArgs(operation, "attribute");
+      const container = operation === "list" ? "filters" : "params";
+      const result = await server.call(tool, { ...args, [container]: { traffic_type: value } });
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toBe(`fme_attribute.${operation}: traffic_type is required (traffic type name or ID; pass it in params, discover with fme_traffic_type).`);
+      expect(request).not.toHaveBeenCalled();
+    }
   });
 
   it.each(ITEM_OPERATIONS)("%s uses the exact item path with traffic_type query", async (operation) => {
@@ -521,6 +567,55 @@ describe("fme_attribute routes and scope", () => {
       expect(mockRequest).not.toHaveBeenCalled();
     },
   );
+
+  it.each(OPERATIONS)("public %s uses configured org/project defaults for explicit project scope", async (operation) => {
+    const request = vi.fn(async (options: RequestOptions) => {
+      if (options.method === "DELETE") return DELETE_RESPONSE;
+      if (options.method === "GET" && options.path.endsWith("/attributes")) return LIST_RESPONSE;
+      if (options.method === "GET") return PLAN_ATTRIBUTE;
+      return ENTITY_RESPONSE;
+    });
+    const { server } = setupTools({ config: { HARNESS_ORG: "configured-org", HARNESS_PROJECT: "configured-project" }, request });
+    const { tool, args } = toolArgs(operation, "attribute");
+    delete args.org_id;
+    delete args.project_id;
+
+    const result = await server.call(tool, { ...args, resource_scope: "project" });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(firstRequest(request).params).toMatchObject({ organization_identifier: "configured-org", project_identifier: "configured-project" });
+  });
+
+  it.each(OPERATIONS)("public %s preserves explicit org/project over configured defaults", async (operation) => {
+    const request = vi.fn(async (options: RequestOptions) => {
+      if (options.method === "DELETE") return DELETE_RESPONSE;
+      if (options.method === "GET" && options.path.endsWith("/attributes")) return LIST_RESPONSE;
+      if (options.method === "GET") return PLAN_ATTRIBUTE;
+      return ENTITY_RESPONSE;
+    });
+    const { server } = setupTools({ config: { HARNESS_ORG: "configured-org", HARNESS_PROJECT: "configured-project" }, request });
+    const { tool, args } = toolArgs(operation, "attribute");
+
+    const result = await server.call(tool, { ...args, resource_scope: "project" });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(firstRequest(request).params).toMatchObject({ organization_identifier: "o1", project_identifier: "p1" });
+  });
+
+  it.each(OPERATIONS)("public %s rejects missing configured defaults before HTTP", async (operation) => {
+    const request = vi.fn().mockResolvedValue({});
+    const { server } = setupTools({ config: { HARNESS_ORG: undefined, HARNESS_PROJECT: undefined }, request });
+    const { tool, args } = toolArgs(operation, "attribute");
+    delete args.org_id;
+    delete args.project_id;
+
+    const result = await server.call(tool, { ...args, resource_scope: "project" });
+
+    expect(result.isError).toBe(true);
+    expect(errorText(result)).toBe('resource_scope "project" requires org_id or HARNESS_ORG.');
+    expect(request).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["id", { trafficType: "user" }],
@@ -762,7 +857,67 @@ describe("fme_attribute compaction and discovery", () => {
   });
 });
 
-// ── F. Policies, read-only, confirmations, and fixable conflict ──────────
+// ── F. Search and entity indexing ────────────────────────────────────────
+
+describe("fme_attribute search and entity indexing", () => {
+  it("rejects an explicit compact search with an actionable required-filter error and zero HTTP", async () => {
+    const request = vi.fn().mockResolvedValue({});
+    const { server } = setupTools({ config: { HARNESS_SCHEMA_MODE: "compact" }, request });
+
+    const result = await server.call("harness_search", { query: "plan", resource_types: ["attribute"] });
+
+    expect(result.isError).toBe(true);
+    expect(errorText(result)).toContain("fme_attribute (traffic_type)");
+    expect(errorText(result)).toContain("Use harness_list with the required filters instead");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("list and get index the same attribute ID distinctly across traffic types", async () => {
+    const other = { ...PLAN_ATTRIBUTE, trafficType: { id: "tt-account", name: "account" } };
+    const request = vi.fn(async (options: RequestOptions) => {
+      const attribute = options.params?.traffic_type === "account" ? other : PLAN_ATTRIBUTE;
+      return options.path.endsWith("/attributes") ? { data: [attribute], limit: 1, offset: 0, totalCount: 1 } : attribute;
+    });
+    const indexItem = vi.fn().mockResolvedValue(undefined);
+    const { server } = setupTools({ request, searchManager: { indexItem } as unknown as SearchManager });
+
+    for (const trafficType of ["user", "account"]) {
+      const listed = await server.call("harness_list", { resource_type: "attribute", ...nativeScope, filters: { traffic_type: trafficType } });
+      expect(listed.isError).not.toBe(true);
+      const got = await server.call("harness_get", { resource_type: "attribute", ...nativeScope, resource_id: "plan", params: { traffic_type: trafficType } });
+      expect(got.isError).not.toBe(true);
+    }
+
+    const ids = indexItem.mock.calls.map(([value]) => (value as { id: string }).id);
+    expect(ids).toHaveLength(4);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).toContain(`entity:test-account:project:o1:p1:fme_attribute:plan:${TT_ID}`);
+    expect(ids).toContain("entity:test-account:project:o1:p1:fme_attribute:plan:tt-account");
+    for (const [value] of indexItem.mock.calls) {
+      expect((value as { metadata: { identifier: string } }).metadata.identifier).toBe("plan");
+    }
+  });
+
+  it("canonical traffic type IDs make name-based and ID-based get index keys identical", async () => {
+    const request = vi.fn().mockResolvedValue(PLAN_ATTRIBUTE);
+    const indexItem = vi.fn().mockResolvedValue(undefined);
+    const { server } = setupTools({ request, searchManager: { indexItem } as unknown as SearchManager });
+
+    for (const trafficType of ["user", TT_ID]) {
+      const result = await server.call("harness_get", { resource_type: "attribute", ...nativeScope, resource_id: "plan", params: { traffic_type: trafficType } });
+      expect(result.isError).not.toBe(true);
+    }
+
+    const ids = indexItem.mock.calls.map(([value]) => (value as { id: string }).id);
+    expect(ids).toEqual([
+      `entity:test-account:project:o1:p1:fme_attribute:plan:${TT_ID}`,
+      `entity:test-account:project:o1:p1:fme_attribute:plan:${TT_ID}`,
+    ]);
+    expect(findResource().identifierFields).toEqual(["attribute_id"]);
+  });
+});
+
+// ── G. Policies, read-only, confirmations, and fixable conflict ──────────
 
 describe("fme_attribute policies and confirmations", () => {
   const POLICIES = {
@@ -838,7 +993,7 @@ describe("fme_attribute policies and confirmations", () => {
     expect(resultJson(result)).toEqual({ deleted: true, resource_type: "fme_attribute", resource_id: "plan", details: DELETE_RESPONSE });
   });
 
-  it("delete asks for confirmation before any HTTP when the client can prompt", async () => {
+  it("delete asks for confirmation naming the attribute and traffic type before any HTTP", async () => {
     const request = vi.fn().mockResolvedValue(DELETE_RESPONSE);
     const { server } = setupTools({ elicit: "prompt", request });
     const { tool, args } = toolArgs("delete", "attribute");
@@ -846,6 +1001,9 @@ describe("fme_attribute policies and confirmations", () => {
     const message = (result as unknown as { inputRequests?: { confirm?: { params?: { message?: string } } } })
       .inputRequests?.confirm?.params?.message;
     expect(message).toContain('Delete fme_attribute "plan"?');
+    expect(message).toContain('Delete attribute "plan" for traffic type "user"');
+    expect(message).toContain("stored identity values");
+    expect(message).toContain("This is destructive and cannot be undone");
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -856,6 +1014,34 @@ describe("fme_attribute policies and confirmations", () => {
     const result = await server.call(tool, args);
     expect(result.isError).toBe(true);
     expect(resultText(result)).toMatch(elicit === "decline" ? /declined/ : /blocked/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("describe advertises inspection but not generic code patches", async () => {
+    const request = vi.fn().mockResolvedValue({});
+    const { server } = setupTools({ request });
+
+    const described = resultJson(await server.call("harness_describe", { resource_type: "attribute" }));
+
+    expect(described.codeEditing).toMatchObject({ supportsInspect: true, supportsPatch: false });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("generic patches with dry_run=%s fail before GET or PATCH", async (dryRun) => {
+    const request = vi.fn().mockResolvedValue({});
+    const { server } = setupTools({ request });
+    const { args } = toolArgs("update", "attribute");
+    delete args.body;
+
+    const result = await server.call("harness_update", {
+      ...args,
+      dry_run: dryRun,
+      patches: [{ op: "set", target: "description", value: "changed" }],
+    });
+
+    expect(result.isError).toBe(true);
+    expect(resultJson(result)).toMatchObject({ code: "UNSUPPORTED_CODE_RESOURCE" });
+    expect(resultText(result)).toContain("pass an explicit update body instead");
     expect(request).not.toHaveBeenCalled();
   });
 

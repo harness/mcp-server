@@ -102,6 +102,9 @@ export function applyRoutingSafetyFloor(predicted: string[], candidateTypes: str
 
 export function registerSearchTool(server: McpServer, registry: Registry, client: HarnessClient, searchManager?: SearchManager): void {
   const listableTypes = registry.getTypesForOperation("list") as [string, ...string[]];
+  const searchableTypes = listableTypes.filter(
+    (rt) => !registry.getResource(rt).listFilterFields?.some((f) => f.required),
+  ) as [string, ...string[]];
 
   server.registerTool(
     "harness_search",
@@ -109,7 +112,7 @@ export function registerSearchTool(server: McpServer, registry: Registry, client
       description: "Search across multiple Harness resource types. Returns results ranked by relevance. Accepts a Harness URL for scope.",
       inputSchema: z.object({
               query: z.string().describe("Search term"),
-              resource_types: z.array(resourceTypeSchema(listableTypes, registry.compactSchemas)).optional().describe("Types to search (defaults to all listable)"),
+              resource_types: z.array(resourceTypeSchema(searchableTypes, registry.compactSchemas)).optional().describe("Types to search (defaults to all searchable types; types with required list filters are excluded)"),
               url: z.string().optional().describe("Harness UI URL — auto-extracts org and project"),
               resource_scope: resourceScopeField(registry.compactSchemas),
               org_id: orgIdField(registry.orgId, registry.compactSchemas),
@@ -132,17 +135,24 @@ export function registerSearchTool(server: McpServer, registry: Registry, client
         const mergedArgs = applyUrlDefaults(args as Record<string, unknown>, args.url, { includeResourceScope: true });
         const requestedScope = asResourceScope(mergedArgs.resource_scope);
         const hasExplicitResourceTypes = (args.resource_types?.length ?? 0) > 0;
+        if (hasExplicitResourceTypes) {
+          const requiredFilterTypes = args.resource_types!.filter((rt) => !searchableTypes.includes(rt) && listableTypes.includes(rt));
+          if (requiredFilterTypes.length > 0) {
+            const filters = requiredFilterTypes.map((rt) => {
+              const names = registry.getResource(rt).listFilterFields?.filter((f) => f.required).map((f) => f.name) ?? [];
+              return `${rt} (${names.join(", ")})`;
+            });
+            return errorResult(
+              `harness_search cannot search resource types with required list filters: ${filters.join("; ")}. ` +
+              "Use harness_list with the required filters instead.",
+            );
+          }
+        }
 
         // Determine the full candidate type list (before semantic narrowing)
         let candidateTypes = args.resource_types ?? [];
         if (candidateTypes.length === 0) {
-          // Skip types whose list op needs caller-supplied input (e.g. llm_model needs provider +
-          // credentials); a keyword scatter-gather cannot satisfy it and would only produce errors.
-          candidateTypes = registry.getAllResourceTypes().filter(
-            (rt) =>
-              registry.supportsOperation(rt, "list") &&
-              !registry.getResource(rt).listFilterFields?.some((f) => f.required),
-          );
+          candidateTypes = [...searchableTypes];
         }
         if (requestedScope && !hasExplicitResourceTypes) {
           candidateTypes = candidateTypes.filter((rt) => registry.getSupportedScopes(rt).includes(requestedScope));

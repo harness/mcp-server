@@ -118,8 +118,9 @@ export function registerListTool(server: McpServer, registry: Registry, client: 
               const identifier = asString(item["identifier"]) ?? asString(item["id"]);
               if (!identifier) return Promise.resolve();
               const entityScope = resolveEntityScope(registry, resourceType, input);
+              const qualifier = registry.getResource(resourceType).entityIndexQualifier?.(item, input);
               return searchManager.indexItem({
-                id: buildEntityDocumentId(accountId, resourceType, identifier, entityScope),
+                id: buildEntityDocumentId(accountId, resourceType, identifier, entityScope, qualifier),
                 content: buildResourceIndexContent(resourceType, item),
                 corpus: "entities",
                 accountId,

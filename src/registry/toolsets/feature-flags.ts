@@ -724,19 +724,53 @@ function compactFmeAttribute(item: Record<string, unknown>): Record<string, unkn
   return slim;
 }
 
+function applyFmeAttributeListPaging(input: Record<string, unknown>): void {
+  if (input.offset !== undefined || input.page === undefined) return;
+  const page = Number(input.page);
+  const limit = Number(input.limit ?? input.size ?? 20);
+  if (!Number.isInteger(page) || page < 0 || !Number.isInteger(limit) || limit < 1) {
+    throw new Error("fme_attribute.list: page must be a non-negative integer and size/limit must be a positive integer.");
+  }
+  input.offset = page * limit;
+}
+
+function fmeAttributeDeleteNote(input: Record<string, unknown>): string | undefined {
+  const attributeId = typeof input.attribute_id === "string" && input.attribute_id.trim() ? input.attribute_id : "";
+  const trafficType = typeof input.traffic_type === "string" && input.traffic_type.trim() ? input.traffic_type : "";
+  if (!attributeId || !trafficType) return undefined;
+  return `Delete attribute ${JSON.stringify(attributeId)} for traffic type ${JSON.stringify(trafficType)}. This permanently deletes the attribute and asynchronously removes its stored identity values; targeting rules are unchanged. This is destructive and cannot be undone.`;
+}
+
+function fmeAttributeEntityIndexQualifier(item: Record<string, unknown>, input: Record<string, unknown>): string | undefined {
+  const trafficType = item.trafficType;
+  if (typeof trafficType === "object" && trafficType !== null && !Array.isArray(trafficType)) {
+    const id = (trafficType as Record<string, unknown>).id;
+    if (typeof id === "string" && id.trim()) return id;
+  }
+  return typeof input.traffic_type === "string" && input.traffic_type.trim() ? input.traffic_type : undefined;
+}
+
 function requireFmeAttributeTrafficType(input: Record<string, unknown>, operation: string): void {
   const raw = input.traffic_type;
-  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) {
+  if (typeof raw !== "string" || raw.trim() === "") {
     throw new Error(
       `fme_attribute.${operation}: traffic_type is required (traffic type name or ID; pass it in params, discover with fme_traffic_type).`,
     );
   }
 }
 
-function resolveFmeAttributeRoute(input: Record<string, unknown>, operation: string, opts: { collection?: boolean } = {}) {
-  requireHarnessNativeSegmentScope(input, "fme_attribute");
+function resolveFmeAttributeRoute(
+  input: Record<string, unknown>,
+  config: PathBuilderConfig,
+  operation: string,
+  opts: { collection?: boolean } = {},
+) {
+  const scopedInput = input.resource_scope === "project"
+    ? { ...input, org_id: input.org_id || config.HARNESS_ORG, project_id: input.project_id || config.HARNESS_PROJECT }
+    : input;
+  requireHarnessNativeSegmentScope(scopedInput, "fme_attribute");
+  if (operation !== "create") requireFmeAttributeTrafficType(input, operation);
   if (opts.collection) return { path: "/fme/api/v4/attributes" };
-  requireFmeAttributeTrafficType(input, operation);
   const attributeId = encodePathSegment(requireFmeIdentifier(input, "attribute_id", "fme_attribute"));
   return { path: `/fme/api/v4/attributes/${attributeId}` };
 }
@@ -2159,12 +2193,13 @@ export const featureFlagsToolset: ToolsetDefinition = {
       scope: "project",
       scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
       identifierFields: ["attribute_id"],
+      entityIndexQualifier: fmeAttributeEntityIndexQualifier,
       compactItem: compactFmeAttribute,
       listFilterFields: [
         { name: "traffic_type", description: "Required. Traffic type name or ID (discover with fme_traffic_type).", required: true },
         { name: "name", description: "Optional case-insensitive prefix on attribute ID (max 200 characters)." },
-        { name: "offset", description: "Pagination offset (default 0)", type: "number" },
-        { name: "limit", description: "Page size (max 100; harness_list size, default 20, maps here and explicit limit wins)", type: "number" },
+        { name: "offset", description: "Pagination offset (default 0). If omitted, harness_list page maps to page × limit; explicit offset wins.", type: "number" },
+        { name: "limit", description: "Page size (default 20, max 100; harness_list size maps here and explicit limit wins)", type: "number" },
       ],
       diagnosticHint:
         "Pass org_id+project_id (workspace_id is rejected), resource_id as the attribute ID, and traffic_type (name or ID from fme_traffic_type) in filters for list or params for get/update/delete; create takes body.trafficType. " +
@@ -2174,17 +2209,18 @@ export const featureFlagsToolset: ToolsetDefinition = {
         list: {
           method: "GET",
           path: "",
-          routeResolver: (input) => resolveFmeAttributeRoute(input, "list", { collection: true }),
+          routeResolver: (input, config) => resolveFmeAttributeRoute(input, config, "list", { collection: true }),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
+          inputNormalizer: applyFmeAttributeListPaging,
           queryParams: { traffic_type: "traffic_type", search_term: "name", name: "name", offset: "offset", size: "limit", limit: "limit" },
           responseExtractor: fmeV4PaginatedListExtract,
           description:
-            "List attributes of one traffic type in ID order with an exact total. Requires filters.traffic_type. Optional filters.name (or search_term) is a case-insensitive prefix on attribute ID; offset and limit paginate (harness_list size maps to limit). Compact items omit suggestedValues; use compact=false or get.",
+            "List attributes of one traffic type in ID order with an exact total. Requires filters.traffic_type. Optional filters.name (or search_term) is a case-insensitive prefix on attribute ID; offset and limit paginate (harness_list page maps to offset = page × limit and size maps to limit; explicit offset and limit win). Compact items omit suggestedValues; use compact=false or get.",
         },
         get: {
           method: "GET",
           path: "",
-          routeResolver: (input) => resolveFmeAttributeRoute(input, "get"),
+          routeResolver: (input, config) => resolveFmeAttributeRoute(input, config, "get"),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           queryParams: { ...FME_ATTRIBUTE_TRAFFIC_TYPE_QUERY_PARAMS },
           paramsSchema: fmeAttributeParamsSchema,
@@ -2194,7 +2230,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
         create: {
           method: "POST",
           path: "",
-          routeResolver: (input) => resolveFmeAttributeRoute(input, "create", { collection: true }),
+          routeResolver: (input, config) => resolveFmeAttributeRoute(input, config, "create", { collection: true }),
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           userFixableStatuses: [409],
           skipScopeBodyInjection: true,
@@ -2214,11 +2250,12 @@ export const featureFlagsToolset: ToolsetDefinition = {
         update: {
           method: "PATCH",
           path: "",
-          routeResolver: (input) => ({
-            ...resolveFmeAttributeRoute(input, "update"),
+          routeResolver: (input, config) => ({
+            ...resolveFmeAttributeRoute(input, config, "update"),
             headers: { "Content-Type": "application/merge-patch+json" },
           }),
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
+          supportsCodePatch: false,
           queryParams: { ...FME_ATTRIBUTE_TRAFFIC_TYPE_QUERY_PARAMS },
           paramsSchema: fmeAttributeParamsSchema,
           bodyBuilder: (input) => input.body ?? {},
@@ -2230,8 +2267,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
         delete: {
           method: "DELETE",
           path: "",
-          routeResolver: (input) => resolveFmeAttributeRoute(input, "delete"),
+          routeResolver: (input, config) => resolveFmeAttributeRoute(input, config, "delete"),
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          confirmNote: fmeAttributeDeleteNote,
           queryParams: { ...FME_ATTRIBUTE_TRAFFIC_TYPE_QUERY_PARAMS },
           paramsSchema: fmeAttributeParamsSchema,
           bodyBuilder: (input) => {

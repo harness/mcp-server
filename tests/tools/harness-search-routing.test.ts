@@ -236,6 +236,18 @@ describe("harness_search semantic routing integration", () => {
     expect(registry.getResource("llm_model").listFilterFields?.some((f) => f.name === "provider" && f.required)).toBe(true);
   });
 
+  it("rejects explicit types with required list filters locally and directs callers to harness_list", async () => {
+    const { registerSearchTool } = await import("../../src/tools/harness-search.js");
+    registerSearchTool(server, registry, client);
+
+    const result = await server.call("harness_search", { query: "model", resource_types: ["llm_model"] });
+
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(parseResult(result))).toContain("llm_model (provider)");
+    expect(JSON.stringify(parseResult(result))).toContain("Use harness_list with the required filters instead");
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
   it("falls back to full scatter-gather when routing scores are below threshold", async () => {
     const searchManager = makeSearchManager([
       makeSemanticResult(ROUTING_THRESHOLD - 0.05, { resource_type: "pipeline" }),
