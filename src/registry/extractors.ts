@@ -330,6 +330,32 @@ export const springPageExtract = (raw: unknown): { items: unknown[]; total: numb
   };
 };
 
+const RELEASE_BLUEPRINT_CONTENT_FIELDS = [
+  "identifier",
+  "name",
+  "description",
+  "version",
+  "status",
+  "createdAt",
+  "lastUpdatedAt",
+  "createdBy",
+  "lastUpdatedBy",
+] as const;
+
+/** Non-paginated RMG blueprint version/input lists contain metadata, not page fields or list YAML. */
+export function releaseBlueprintContentListExtract(raw: unknown): { items: unknown[]; total: number } {
+  const content = isRecord(raw) && Array.isArray(raw.content) ? raw.content : [];
+  const items = content.map((item) => {
+    if (!isRecord(item)) return item;
+    const out: Record<string, unknown> = {};
+    for (const field of RELEASE_BLUEPRINT_CONTENT_FIELDS) {
+      if (item[field] !== undefined) out[field] = item[field];
+    }
+    return out;
+  });
+  return { items, total: items.length };
+}
+
 /** Extract `data` from NG API and wrap primitive values in an object for structuredContent compatibility. */
 export const countExtract = (raw: unknown): { count: number; _error?: string } => {
   const r = raw as { data?: unknown };

@@ -2,7 +2,7 @@
 
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fharness%2Fmcp-server.svg)](https://mcptoplist.com/server/glama%2Fharness%2Fmcp-server)
 
-An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 300 resource types.
+An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 302 resource types.
 
 ## Why Use This MCP Server
 
@@ -10,7 +10,7 @@ Most MCP servers map one tool per API endpoint. For a platform as broad as Harne
 
 This server is built differently:
 
-- **11 tools, 300 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
+- **11 tools, 302 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
 - **Full platform coverage.** 45 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
 - **36 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
@@ -1336,7 +1336,7 @@ Harness pipelines can be stored in three ways:
 
 ## Resource Types
 
-300 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
+302 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
 
 ### Platform
 
@@ -1646,13 +1646,15 @@ Every write asks for approval first, and the prompt says what will change and wh
 
 ### Release Management
 
-Release Management (RMG) resources are default-enabled. Definition resources (`release_process`, `release_activity`, `release_process_input`) support list/get/create/update/delete with `body.yaml`; call `harness_schema(resource_type="release_process"|"release_activity")` before process/activity create/update. Live schemas are also available for `release_process_input` and `release_catalog`. Execution resources monitor running releases — most list operations require `release_id` (UUID from `harness_list resource_type=release`, or the UI URL slug such as `identifier-1.0.0-abc`). Paste an RMG release URL into `harness_list` to auto-fill `release_id`.
+Release Management (RMG) resources are default-enabled. Definition resources (`release_process`, `release_activity`, `release_process_input`) support list/get/create/update/delete with `body.yaml`; call `harness_schema(resource_type="release_process"|"release_activity")` before process/activity create/update. Live schemas are also available for `release_process_input` and `release_catalog`. Process blueprint `get` and `delete` require `version`; `delete` removes only that immutable version, `execute` supports `list_versions` and `add_version`, and nested blueprint inputs are INLINE-only. Execution resources monitor running releases — most list operations require `release_id` (UUID from `harness_list resource_type=release`, or the UI URL slug such as `identifier-1.0.0-abc`). Paste an RMG release URL into `harness_list` to auto-fill `release_id`.
 
 RMG calls use `${HARNESS_BASE_URL}/gateway/rmg` with account scoping via the `Harness-Account` header. Org/project scope uses header-based scoping when `org_id`/`project_id` are provided. `release_execution_phase` is list-only — use each phase item's `identifier` field as `params.phase_identifier` when calling `harness_get` on phase input/output resources (do not call `harness_get` on `release_execution_phase` itself). Release list `status`, `source`, `release_group_ids`, and `type` filters are applied server-side. Use `time_range` for a predefined UTC window; `CUSTOM` requires both `start_ts` and `end_ts` (epoch ms).
 
 | Resource Type                         | List | Get | Create | Update | Delete | Execute Actions |
 | ------------------------------------- | ---- | --- | ------ | ------ | ------ | --------------- |
 | `release_process`                     | x    | x   | x      | x      | x      | `get_expanded`, `list_attached_release_groups` |
+| `release_process_blueprint`           | x    | x   | x      |        | x      | `list_versions`, `add_version` |
+| `release_process_blueprint_input`     | x    | x   | x      | x      | x      |                 |
 | `release_process_input`               | x    | x   | x      | x      | x      | `validate`      |
 | `release_activity`                    | x    | x   | x      | x      | x      | `get_inputs`, `list_for_process` |
 | `release_group`                       | x    | x   | x      | x      | x      | `set_auto_execute_on_schedule`, `list_components` |
@@ -2231,7 +2233,7 @@ Available toolset names:
 | `alerts`                | alert                                                                                                                                                                                                                                                                                           |
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
-| `release-management`  | release_process, release_process_input, release_activity, release_group, release_conflict, release_freeze, release, release_environment, release_execution_phase, release_execution_task, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
+| `release-management`  | release_process, release_process_blueprint, release_process_blueprint_input, release_process_input, release_activity, release_group, release_conflict, release_freeze, release, release_environment, release_execution_phase, release_execution_task, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
 | `vibe`                | vibe_project, vibe_app_lifecycle |
 | `timelines`           | activity_timeline |
 | `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype |
@@ -2253,7 +2255,7 @@ Available toolset names:
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
                 | 54 Toolsets (45 default) |
-                |  300 Resource Types|
+                |  302 Resource Types|
                  +--------+---------+
                           |
                  +--------v---------+
