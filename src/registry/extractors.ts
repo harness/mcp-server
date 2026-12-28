@@ -2549,11 +2549,17 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
 }
 
 /** RMG cursor lists whose backend payload uses a named collection plus nextRequest/last. */
-export function rmgNextRequestListExtract(field: string) {
+export function rmgNextRequestListExtract(
+  field: string,
+  compactItem?: (item: Record<string, unknown>) => Record<string, unknown>,
+) {
   return (raw: unknown, input?: Record<string, unknown>): unknown => {
     const r = rmgAsRecord(raw);
     const nextRequest = rmgAsRecord(r.nextRequest);
-    const items = Array.isArray(r[field]) ? r[field] : [];
+    const rawItems = Array.isArray(r[field]) ? r[field] : [];
+    const items = compactItem
+      ? rawItems.map((item) => item !== null && typeof item === "object" && !Array.isArray(item) ? compactItem(rmgAsRecord(item)) : item)
+      : rawItems;
     const hasCursor = typeof input?.cursor === "string" && input.cursor.length > 0;
     const last = typeof r.last === "boolean" ? r.last : undefined;
     const cursor = typeof input?.cursor === "string" ? input.cursor : undefined;

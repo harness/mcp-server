@@ -278,6 +278,36 @@ async function releaseCursorListPreflight({ input }: PreflightContext): Promise<
   }
 }
 
+function releaseExecutionTaskCompactItem({
+  identifier,
+  name,
+  description,
+  status,
+  required,
+  userGroups,
+  expectedDuration,
+  actualDuration,
+  createdAt,
+  lastUpdatedAt,
+  taskExecutionId,
+  failureInfo,
+}: Record<string, unknown>): Record<string, unknown> {
+  return {
+    identifier,
+    name,
+    description,
+    status,
+    required,
+    userGroups,
+    expectedDuration,
+    actualDuration,
+    createdAt,
+    lastUpdatedAt,
+    taskExecutionId,
+    failureInfo,
+  };
+}
+
 const releaseCreateBodySchema: BodySchema = {
   description:
     "Ad hoc release definition. processGitBranch is create-only and immutable: required for a Git-stored process and omitted for an inline process.",
@@ -1584,33 +1614,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
       headerBasedScoping: true,
       identifierFields: ["release_id", "task_execution_id"],
       searchAliases: ["release task", "manual task", "execution task"],
-      compactItem: ({
-        identifier,
-        name,
-        description,
-        status,
-        required,
-        userGroups,
-        expectedDuration,
-        actualDuration,
-        createdAt,
-        lastUpdatedAt,
-        taskExecutionId,
-        failureInfo,
-      }) => ({
-        identifier,
-        name,
-        description,
-        status,
-        required,
-        userGroups,
-        expectedDuration,
-        actualDuration,
-        createdAt,
-        lastUpdatedAt,
-        taskExecutionId,
-        failureInfo,
-      }),
+      compactItem: releaseExecutionTaskCompactItem,
       listFilterFields: [
         {
           name: "release_id",
@@ -1686,7 +1690,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
               { name: "activity_execution_id", required: false, description: "Optional activity execution ID to pin a runtime activity row" },
             ],
           },
-          responseExtractor: rmgNextRequestListExtract("tasks"),
+          responseExtractor: rmgNextRequestListExtract("tasks", releaseExecutionTaskCompactItem),
           skipDeepLink: true,
           actionDescription: "List execution tasks for a specific release phase activity.",
         },

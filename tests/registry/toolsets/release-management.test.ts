@@ -2579,7 +2579,16 @@ describe("release-management task collaboration public tools", () => {
 
   it("dispatches activity task reads and every supported status transition through harness_execute", async () => {
     const server = makePublicServer();
-    server.request.mockResolvedValueOnce({ tasks: [{ identifier: "activity-task", taskExecutionId: "task-execution-1" }] });
+    server.request.mockResolvedValueOnce({
+      tasks: [{
+        identifier: "activity-task",
+        taskExecutionId: "task-execution-1",
+        required: false,
+        userGroups: [],
+        execute: { script: "bulky-task-configuration" },
+        internalDetail: "drop",
+      }],
+    });
     const activityResult = await server.call("harness_execute", {
       resource_type: "release_execution_task",
       action: "list_for_activity",
@@ -2593,7 +2602,7 @@ describe("release-management task collaboration public tools", () => {
     });
     expect(activityResult.isError, resultText(activityResult)).not.toBe(true);
     expect(parseToolResult(activityResult)).toEqual({
-      items: [{ identifier: "activity-task", taskExecutionId: "task-execution-1" }],
+      items: [{ identifier: "activity-task", taskExecutionId: "task-execution-1", required: false, userGroups: [] }],
       total: 1,
     });
     expect(server.request.mock.calls[0]?.[0]).toMatchObject({
