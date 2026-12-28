@@ -1225,22 +1225,91 @@ describe("release-management process blueprints and immutable inputs", () => {
     expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({ params: {} }));
   });
 
-  it("gates immutable version deletion and addition by their declared risk", async () => {
+  it("gates every mutation with its effective target, scope, and stored YAML values", async () => {
     const server = makePublicServer();
-    const deleted = await server.call("harness_delete", {
-      resource_type: "release_process_blueprint",
-      resource_id: "blue1",
-      params: { version: "v1" },
-    }, false);
-    expect(confirmationMessage(deleted)).toContain("Delete only the specified immutable process blueprint version");
-
-    const added = await server.call("harness_execute", {
-      resource_type: "release_process_blueprint",
-      action: "add_version",
-      resource_id: "blue1",
-      body: { yaml: blueprintYaml("blue1", "v2") },
-    }, false);
-    expect(confirmationMessage(added)).toContain("existing versions cannot be updated");
+    const target = { blueprint_id: "blue1", version: "v1" };
+    const prompts = [
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_process_blueprint",
+          ...projectScope,
+          body: { yaml: blueprintYaml("blue1", "v1") },
+        },
+        expected: ["process blueprint \"blue1\"", "version \"v1\"", "first immutable version"],
+        preview: true,
+      },
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release_process_blueprint",
+          action: "add_version",
+          resource_id: "blue1",
+          ...projectScope,
+          body: { yaml: blueprintYaml("blue1", "v2") },
+        },
+        expected: ["process blueprint \"blue1\"", "version \"v2\"", "Existing versions cannot be updated"],
+        preview: true,
+      },
+      {
+        tool: "harness_delete",
+        args: {
+          resource_type: "release_process_blueprint",
+          resource_id: "blue1",
+          ...projectScope,
+          params: { version: "v1" },
+        },
+        expected: ["Delete immutable process blueprint \"blue1\" version \"v1\"", "This cannot be undone"],
+        preview: false,
+      },
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_process_blueprint_input",
+          ...projectScope,
+          params: target,
+          body: { yaml: inputYaml("input1") },
+        },
+        expected: ["Create INLINE input \"input1\"", "process blueprint \"blue1\"", "version \"v1\""],
+        preview: true,
+      },
+      {
+        tool: "harness_update",
+        args: {
+          resource_type: "release_process_blueprint_input",
+          resource_id: "input1",
+          ...projectScope,
+          params: target,
+          body: { yaml: inputYaml("input1") },
+        },
+        expected: ["Replace INLINE input \"input1\"", "process blueprint \"blue1\"", "version \"v1\""],
+        preview: true,
+      },
+      {
+        tool: "harness_delete",
+        args: {
+          resource_type: "release_process_blueprint_input",
+          resource_id: "input1",
+          ...projectScope,
+          params: target,
+        },
+        expected: ["Delete INLINE input \"input1\"", "process blueprint \"blue1\"", "version \"v1\""],
+        preview: false,
+      },
+    ];
+    for (const prompt of prompts) {
+      const result = await server.call(prompt.tool, prompt.args, false);
+      const message = confirmationMessage(result);
+      for (const expected of [...prompt.expected, 'org "org1"', 'project "proj1"']) {
+        expect(message).toContain(expected);
+      }
+      if (prompt.preview) {
+        expect(message).toContain("YAML preview:");
+        expect(message).toContain("enabled: false");
+        expect(message).toContain("retries: 0");
+        expect(message).toContain('empty: ""');
+      }
+    }
     expect(server.request).not.toHaveBeenCalled();
 
     server.request.mockResolvedValue(undefined);

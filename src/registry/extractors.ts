@@ -17,6 +17,7 @@ import { toUtcDateString, parseCustomWindow } from "../utils/ccm-time.js";
 import { redactSensitiveFields } from "../utils/redact.js";
 import { buildRunStatus, buildLiveMetrics } from "./loadtest-live.js";
 import { detectPipelineYamlDialect } from "../utils/pipeline-dialect.js";
+import { formatBodyPreview } from "../utils/body-preview.js";
 
 /** Vibe returns unwrapped, mixed-case DTOs. Keep contract fields without forwarding internal metadata. */
 function pickVibeFields(value: unknown, fields: readonly string[]): Record<string, unknown> {
@@ -2800,6 +2801,121 @@ export function yamlWriteBody(input: Record<string, unknown>): Record<string, un
   const out: Record<string, unknown> = { yaml: b.yaml };
   if (b.git_details !== undefined) out.git_details = b.git_details;
   return out;
+}
+
+export function validateReleaseBlueprintVersion(input: Readonly<Record<string, unknown>>): void {
+  if (typeof input.version !== "string" || input.version.length === 0) {
+    throw new Error("version is required and must be a non-empty string");
+  }
+}
+
+export function releaseBlueprintInlineBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body as Record<string, unknown> | undefined;
+  if (body?.git_details !== undefined) {
+    throw new Error("body.git_details is not supported; process blueprints and their inputs accept inline YAML only");
+  }
+  return { yaml: yamlWriteBody(input).yaml };
+}
+
+function releaseBlueprintYamlEntity(
+  yaml: string,
+  root: "processBlueprint" | "processInput",
+): Record<string, unknown> {
+  let document: unknown;
+  try {
+    document = YAML.parse(yaml);
+  } catch (err) {
+    throw new Error(`body.yaml must be valid YAML: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isRecord(document)) return {};
+  const entity = document[root];
+  return isRecord(entity) ? entity : {};
+}
+
+function releaseBlueprintYamlId(yaml: string, root: "processBlueprint" | "processInput"): unknown {
+  return releaseBlueprintYamlEntity(yaml, root).id;
+}
+
+export function releaseBlueprintAddVersionBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = releaseBlueprintInlineBody(input);
+  const yamlId = releaseBlueprintYamlId(body.yaml as string, "processBlueprint");
+  if (yamlId !== input.blueprint_id) {
+    throw new Error("body.yaml processBlueprint.id must match blueprint_id for add_version");
+  }
+  return body;
+}
+
+export function releaseBlueprintInputUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = releaseBlueprintInlineBody(input);
+  const yamlId = releaseBlueprintYamlId(body.yaml as string, "processInput");
+  if (yamlId !== input.input_id) {
+    throw new Error("body.yaml processInput.id must match input_id for update");
+  }
+  return body;
+}
+
+function releaseBlueprintNoteScope(input: Record<string, unknown>): string {
+  const org = input.resource_scope === "account" ? undefined : input.org_id;
+  const project = input.resource_scope === "account" || input.resource_scope === "org" ? undefined : input.project_id;
+  const location = [
+    typeof org === "string" && org ? `org ${JSON.stringify(org)}` : undefined,
+    typeof project === "string" && project ? `project ${JSON.stringify(project)}` : undefined,
+  ].filter(Boolean).join(", ");
+  return location
+    ? ` in ${location}`
+    : ` at ${typeof input.resource_scope === "string" ? input.resource_scope : "account"} scope`;
+}
+
+function releaseBlueprintNoteField(
+  input: Record<string, unknown>,
+  root: "processBlueprint" | "processInput",
+  field: "id" | "version",
+): string | undefined {
+  const body = input.body as Record<string, unknown> | undefined;
+  if (typeof body?.yaml !== "string") return undefined;
+  try {
+    const value = releaseBlueprintYamlEntity(body.yaml, root)[field];
+    return typeof value === "string" && value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function releaseBlueprintNoteValue(value: unknown): string {
+  return typeof value === "string" && value ? JSON.stringify(value) : "unknown";
+}
+
+function releaseBlueprintNotePreview(input: Record<string, unknown>): string {
+  const body = input.body as Record<string, unknown> | undefined;
+  return typeof body?.yaml === "string" ? `\nYAML preview:\n${formatBodyPreview(body.yaml)}` : "";
+}
+
+export function releaseBlueprintConfirmNote(operation: "create" | "add_version" | "delete") {
+  return (input: Record<string, unknown>): string => {
+    const blueprintId = input.blueprint_id ?? releaseBlueprintNoteField(input, "processBlueprint", "id");
+    const version = input.version ?? releaseBlueprintNoteField(input, "processBlueprint", "version");
+    const blueprint = releaseBlueprintNoteValue(blueprintId);
+    const target = `process blueprint ${blueprint} version ${releaseBlueprintNoteValue(version)}`;
+    const scope = releaseBlueprintNoteScope(input);
+    if (operation === "delete") return `Delete immutable ${target}${scope}. This cannot be undone.`;
+    if (operation === "add_version") {
+      return `Add immutable ${target}${scope}. Existing versions cannot be updated.${releaseBlueprintNotePreview(input)}`;
+    }
+    return `Create ${target} as its first immutable version${scope}.${releaseBlueprintNotePreview(input)}`;
+  };
+}
+
+export function releaseBlueprintInputConfirmNote(operation: "create" | "update" | "delete") {
+  return (input: Record<string, unknown>): string => {
+    const inputId = input.input_id ?? releaseBlueprintNoteField(input, "processInput", "id");
+    const target =
+      `INLINE input ${releaseBlueprintNoteValue(inputId)} on process blueprint ${releaseBlueprintNoteValue(input.blueprint_id)} ` +
+      `version ${releaseBlueprintNoteValue(input.version)}`;
+    const scope = releaseBlueprintNoteScope(input);
+    if (operation === "delete") return `Delete ${target}${scope}. This cannot be undone.`;
+    const verb = operation === "create" ? "Create" : "Replace";
+    return `${verb} ${target}${scope}.${releaseBlueprintNotePreview(input)}`;
+  };
 }
 
 // ---------------------------------------------------------------------------

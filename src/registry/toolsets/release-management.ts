@@ -4,7 +4,6 @@
  * Account via Harness-Account header (headerBasedScoping).
  */
 import type { BodySchema, ParamsSchema, PreflightContext, ToolsetDefinition } from "../types.js";
-import YAML from "yaml";
 import {
   normalizeReleaseActivityExecutionInput,
   normalizeReleasePhaseExecutionInput,
@@ -13,7 +12,12 @@ import {
   releaseActivityExecutionListExtract,
   releaseActivityInputGetExtract,
   releaseActivityOutputGetExtract,
+  releaseBlueprintAddVersionBody,
+  releaseBlueprintConfirmNote,
   releaseBlueprintContentListExtract,
+  releaseBlueprintInlineBody,
+  releaseBlueprintInputConfirmNote,
+  releaseBlueprintInputUpdateBody,
   releaseExecutionActivityOutputPath,
   releaseExecutionPhaseInputPath,
   releaseExecutionPhaseOutputPath,
@@ -31,6 +35,7 @@ import {
   releasePhaseOutputGetExtract,
   releaseProcessListPreflight,
   releaseTaskListExtract,
+  validateReleaseBlueprintVersion,
   rmgYamlEntityDeleteExtract,
   rmgYamlEntityExtract,
   RMG_DEFAULT_DAYS_BACK,
@@ -219,51 +224,6 @@ const releaseBlueprintInputTargetParams: ParamsSchema = {
     { name: "input_id", required: true, description: "INLINE process input identifier" },
   ],
 };
-
-function validateReleaseBlueprintVersion(input: Readonly<Record<string, unknown>>): void {
-  if (typeof input.version !== "string" || input.version.length === 0) {
-    throw new Error("version is required and must be a non-empty string");
-  }
-}
-
-function releaseBlueprintInlineBody(input: Record<string, unknown>): Record<string, unknown> {
-  const body = input.body as Record<string, unknown> | undefined;
-  if (body?.git_details !== undefined) {
-    throw new Error("body.git_details is not supported; process blueprints and their inputs accept inline YAML only");
-  }
-  return { yaml: yamlWriteBody(input).yaml };
-}
-
-function releaseBlueprintYamlId(yaml: string, root: "processBlueprint" | "processInput"): unknown {
-  let document: unknown;
-  try {
-    document = YAML.parse(yaml);
-  } catch (err) {
-    throw new Error(`body.yaml must be valid YAML: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (document === null || typeof document !== "object" || Array.isArray(document)) return undefined;
-  const entity = (document as Record<string, unknown>)[root];
-  if (entity === null || typeof entity !== "object" || Array.isArray(entity)) return undefined;
-  return (entity as Record<string, unknown>).id;
-}
-
-function releaseBlueprintAddVersionBody(input: Record<string, unknown>): Record<string, unknown> {
-  const body = releaseBlueprintInlineBody(input);
-  const yamlId = releaseBlueprintYamlId(body.yaml as string, "processBlueprint");
-  if (yamlId !== input.blueprint_id) {
-    throw new Error("body.yaml processBlueprint.id must match blueprint_id for add_version");
-  }
-  return body;
-}
-
-function releaseBlueprintInputUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
-  const body = releaseBlueprintInlineBody(input);
-  const yamlId = releaseBlueprintYamlId(body.yaml as string, "processInput");
-  if (yamlId !== input.input_id) {
-    throw new Error("body.yaml processInput.id must match input_id for update");
-  }
-  return body;
-}
 
 const RELEASE_CREATE_FIELDS = [
   "processIdentifier",
@@ -620,7 +580,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           bodyBuilder: releaseBlueprintInlineBody,
           bodySchema: releaseBlueprintBodySchema,
           responseExtractor: rmgYamlEntityExtract,
-          confirmNote: "Create the process blueprint identity and its first immutable version.",
+          confirmNote: releaseBlueprintConfirmNote("create"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           description: "Create a process blueprint identity with its first immutable version",
         },
         delete: {
@@ -632,7 +593,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           pathParams: { blueprint_id: "identifier", version: "version" },
           paramsSchema: releaseBlueprintVersionParams,
           responseExtractor: rmgYamlEntityDeleteExtract,
-          confirmNote: "Delete only the specified immutable process blueprint version. This cannot be undone.",
+          confirmNote: releaseBlueprintConfirmNote("delete"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           description: "Delete one immutable process blueprint version; blueprint_id and version are required",
         },
       },
@@ -657,7 +619,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           bodyBuilder: releaseBlueprintAddVersionBody,
           bodySchema: releaseBlueprintBodySchema,
           responseExtractor: rmgYamlEntityExtract,
-          confirmNote: "Add a new immutable process blueprint version; existing versions cannot be updated.",
+          confirmNote: releaseBlueprintConfirmNote("add_version"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           actionDescription: "Append an immutable version from processBlueprint YAML; processBlueprint.id must match blueprint_id",
         },
       },
@@ -727,7 +690,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           bodyBuilder: releaseBlueprintInlineBody,
           bodySchema: releaseBlueprintInputBodySchema,
           responseExtractor: rmgYamlEntityExtract,
-          confirmNote: "Create an INLINE input set on the specified immutable process blueprint version.",
+          confirmNote: releaseBlueprintInputConfirmNote("create"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           description: "Create an INLINE input set from processInput YAML",
         },
         update: {
@@ -741,7 +705,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           bodyBuilder: releaseBlueprintInputUpdateBody,
           bodySchema: releaseBlueprintInputBodySchema,
           responseExtractor: rmgYamlEntityExtract,
-          confirmNote: "Replace the INLINE input set on the specified immutable process blueprint version.",
+          confirmNote: releaseBlueprintInputConfirmNote("update"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           description: "Replace an INLINE input set; processInput.id must match input_id",
         },
         delete: {
@@ -753,7 +718,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           pathParams: { blueprint_id: "identifier", version: "version", input_id: "inputIdentifier" },
           paramsSchema: releaseBlueprintInputTargetParams,
           responseExtractor: rmgYamlEntityDeleteExtract,
-          confirmNote: "Delete the INLINE input set from the specified immutable process blueprint version. This cannot be undone.",
+          confirmNote: releaseBlueprintInputConfirmNote("delete"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           description: "Delete an INLINE input set by blueprint_id, version, and input_id",
         },
       },
