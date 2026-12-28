@@ -13,6 +13,7 @@ import {
   PREFERRED_RESOURCE_TYPE_NAMES,
   TOOLSET_ALIASES,
   TOOLSET_GROUP_ALIASES,
+  LEGACY_EXECUTE_REDIRECTS,
 } from "../../src/registry/index.js";
 import type { ResourceScope, ToolsetDefinition } from "../../src/registry/types.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
@@ -78,7 +79,6 @@ const ALLOWED_SINGLE_OP_COUNTS_BY_TOOLSET: Readonly<Record<string, number>> = {
   scs: 15,
   sto: 6,
   dbops: 4,
-  autonomous_work: 5,
   access_control: 1,
   settings: 1,
   "ai-evals": 5,
@@ -509,13 +509,13 @@ describe("Coding standards — registry resource contract", () => {
     expect(additiveNames).toContain("registries-lifecycle");
     expect(additiveNames).toContain("pipelines");
 
-    // Subtractive group selection: "-sre" removes incidents, alerts, deploys, runbooks, timelines
+    // Subtractive group selection: "-sre" removes incidents, investigations, alerts, deploys, runbooks, timelines
     const subtractiveReg = new Registry({
       ...MINIMAL_CONFIG,
       HARNESS_TOOLSETS: "-sre",
     });
     const subtractiveNames = subtractiveReg.getAllToolsets().map((t) => t.name);
-    for (const removed of ["incidents", "alerts", "deploys", "runbooks", "timelines"]) {
+    for (const removed of ["incidents", "investigations", "alerts", "deploys", "runbooks", "timelines"]) {
       expect(subtractiveNames).not.toContain(removed);
     }
     expect(subtractiveNames).toContain("pipelines");
@@ -531,32 +531,54 @@ describe("Coding standards — registry resource contract", () => {
     expect(res.resource_types?.every((r) => r.toolset === "feature-flags")).toBe(true);
   });
 
-  it("redirects consolidated legacy single-action execute resource types (work_item_resume, work_item_approve, budget_grant) to their parent resource actions", async () => {
-    const client = {
-      request: vi.fn().mockResolvedValue({ status: "OK" }),
-    } as unknown as HarnessClient;
+  it("keeps worker-agents as an agents alias after autonomous_work removal", async () => {
+    expect(TOOLSET_ALIASES["worker-agents"]).toBe("agents");
+    expect(TOOLSET_GROUP_ALIASES["worker-agents"]).toBeUndefined();
+    expect(ALL_TOOLSET_NAMES).not.toContain("autonomous_work");
 
-    await registry.dispatchExecute(client, "work_item_resume", "run", {
-      work_item_id: "wi-1",
-      org_id: "org1",
-      project_id: "proj1",
-    });
-    expect((client.request as ReturnType<typeof vi.fn>).mock.calls[0]![0].path).toBe("/adlc/api/workitems/wi-1/resume");
+    const described = registry.describeToolset("worker-agents") as { error?: string; toolset?: string };
+    expect(described.error).toBeUndefined();
+    expect(described.toolset).toBe("agents");
 
-    await registry.dispatchExecute(client, "work_item_approve", "run", {
-      work_item_id: "wi-1",
-      org_id: "org1",
-      project_id: "proj1",
-      body: { decision: "APPROVE" },
-    });
-    expect((client.request as ReturnType<typeof vi.fn>).mock.calls[1]![0].path).toBe("/adlc/api/workitems/wi-1/approve");
+    const byOp = registry.describeByOperation({ operation: "list", toolset: "worker-agents" }) as {
+      error?: string;
+      resource_types?: Array<{ toolset: string }>;
+    };
+    expect(byOp.error).toBeUndefined();
+    expect(byOp.resource_types?.length).toBeGreaterThan(0);
+    expect(byOp.resource_types?.every((r) => r.toolset === "agents")).toBe(true);
 
-    await registry.dispatchExecute(client, "budget_grant", "run", {
-      budget_id: "b-1",
-      org_id: "org1",
-      project_id: "proj1",
-    });
-    expect((client.request as ReturnType<typeof vi.fn>).mock.calls[2]![0].path).toBe("/adlc/api/budgets/b-1/grant");
+    const explicit = new Registry({ ...MINIMAL_CONFIG, HARNESS_TOOLSETS: "worker-agents" });
+    expect(explicit.getAllToolsets().map((t) => t.name)).toEqual(["agents"]);
+
+    const additive = new Registry({ ...MINIMAL_CONFIG, HARNESS_TOOLSETS: "+worker-agents" });
+    expect(additive.getAllToolsets().some((t) => t.name === "agents")).toBe(true);
+
+    const subtractive = new Registry({ ...MINIMAL_CONFIG, HARNESS_TOOLSETS: "-worker-agents" });
+    expect(subtractive.getAllToolsets().some((t) => t.name === "agents")).toBe(false);
+
+    const { registerDescribeTool } = await import("../../src/tools/harness-describe.js");
+    for (const mode of ["compact", "full"] as const) {
+      const modeRegistry = new Registry({ ...MINIMAL_CONFIG, HARNESS_SCHEMA_MODE: mode });
+      let toolsetSchema: { safeParse: (value: unknown) => { success: boolean } } | undefined;
+      const server = {
+        registerTool: (_name: string, schema: { inputSchema?: { shape?: { toolset?: typeof toolsetSchema } } }) => {
+          toolsetSchema = schema.inputSchema?.shape?.toolset;
+        },
+      };
+      registerDescribeTool(server as never, modeRegistry);
+      expect(toolsetSchema, `${mode} registers toolset schema`).toBeDefined();
+      expect(toolsetSchema!.safeParse("worker-agents").success, `${mode} admits worker-agents`).toBe(true);
+      // Full mode uses z.enum of enabled toolsets + aliases; removed toolsets must not be listed.
+      if (mode === "full") {
+        expect(toolsetSchema!.safeParse("autonomous_work").success).toBe(false);
+      }
+    }
+
+    expect(() => registry.getResource("work_item")).toThrow(/Unknown resource_type/);
+    expect(LEGACY_EXECUTE_REDIRECTS.work_item_resume).toBeUndefined();
+    expect(LEGACY_EXECUTE_REDIRECTS.work_item_approve).toBeUndefined();
+    expect(LEGACY_EXECUTE_REDIRECTS.budget_grant).toBeUndefined();
   });
 
   it("every resource declares identifierFields (may be empty for metadata-only types)", () => {

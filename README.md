@@ -2130,13 +2130,12 @@ Security exemption execute workflow:
 
 ## Toolset Filtering
 
-By default, 45 of 54 toolsets are enabled. Nine toolsets are opt-in and excluded from the defaults:
+By default, 45 of 53 toolsets are enabled. Eight toolsets are opt-in and excluded from the defaults:
 
 - **`investigations`** — AI-SRE investigations (findings, hypotheses, next actions, summary, Slack thread replies). Opt-in while the investigations feature is off for most accounts.
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
 - **`ansible`** — Harness Ansible (inventories, playbooks, hosts, activity). Opt-in because it is project-scoped and adds concepts many users do not need.
 - **`appsec`** — Traceable Application & API Security (API inventory, OpenAPI specs, sample spans, sensitive data types, runtime threat activities, security events, AST scans, and inventory trends). Opt-in because it requires a dedicated `HARNESS_APPSEC_API_KEY` and targets `api.traceable.ai`.
-- **`autonomous_work`** — Development Harness (autonomous work). Opt-in; see toolset description for scope.
 - **`ti`** — Test Intelligence (test results reported by CI test steps, via `test_case`). Opt-in until the gateway route to the TI service public API is confirmed on every production environment.
 - **`observability-evaluations`** — Scheduled production-telemetry evaluation rules. Opt-in because it depends on the deployed scoring control plane.
 - **`unified-search`** — Semantic search across every source search-service serves. Opt-in because the backend is not deployed on every cluster and is feature-flagged per account (see [Unified Search](#unified-search)).
@@ -2210,7 +2209,6 @@ Available toolset names:
 | `evidence-vault`        | attestation                                                                                                                                                                                                                                                                                     |
 | `sto`                   | security_issue, security_issue_filter, pipeline_security_issue, pipeline_security_step, security_exemption, security_exemption_bulk, remediation_diff                                                                                                                                           |
 | `dbops`                 | database_schema, database_instance, database_snapshot_object, database_changeset_existence, database_default_authoring_instance, database_llm_authoring_pipeline, database_execute_llm_authoring_pipeline                                                                                       |
-| `autonomous_work` *(opt-in)* | work_item, work_timeline, work_budget, work_phase, work_phase_artifact, work_artifact, budget, budget_usage, work_class, work_trigger, capability, risk_evaluator, team, member, member_template, software_component, content_source_connector |
 | `access_control`        | user, user_group, service_account, role, role_assignment, resource_group, permission                                                                                                                                                                                                            |
 | `governance`            | policy, policy_set, policy_evaluation                                                                                                                                                                                                                                                           |
 | `freeze`                | freeze_window, global_freeze                                                                                                                                                                                                                                                                    |
@@ -2252,7 +2250,7 @@ Available toolset names:
                           |
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
-                | 54 Toolsets (45 default) |
+                | 53 Toolsets (45 default) |
                 |  300 Resource Types|
                  +--------+---------+
                           |

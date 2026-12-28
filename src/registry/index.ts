@@ -43,7 +43,6 @@ import { scsToolset } from "./toolsets/scs.js";
 import { evidenceVaultToolset } from "./toolsets/evidence-vault.js";
 import { stoToolset } from "./toolsets/sto.js";
 import { dbopsToolset } from "./toolsets/dbops.js";
-import { autonomousWorkToolset } from "./toolsets/autonomous_work.js";
 import { accessControlToolset } from "./toolsets/access-control.js";
 import { settingsToolset } from "./toolsets/settings.js";
 import { platformToolset } from "./toolsets/platform.js";
@@ -103,7 +102,7 @@ export const TOOLSET_ALIASES: Readonly<Record<string, string>> = {
   devx: "idp",
   sre: "incidents",
   resilience: "chaos",
-  "worker-agents": "autonomous_work",
+  "worker-agents": "agents",
   kg: "knowledge-graph",
   access: "access_control",
   account: "platform",
@@ -118,7 +117,6 @@ export const TOOLSET_GROUP_ALIASES: Readonly<Record<string, readonly string[]>> 
   artifacts: ["registries", "registries-v3", "registries-firewall", "registries-lifecycle"],
   evals: ["ai-evals", "observability-evaluations"],
   sre: ["incidents", "investigations", "alerts", "deploys", "runbooks", "timelines"],
-  "worker-agents": ["autonomous_work", "agents"],
   kg: ["knowledge-graph", "semantic-layer"],
   access: ["access_control", "audit"],
   account: ["platform", "settings", "freeze", "overrides", "file_store"],
@@ -215,7 +213,6 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   evidenceVaultToolset,
   stoToolset,
   dbopsToolset,
-  autonomousWorkToolset,
   accessControlToolset,
   settingsToolset,
   platformToolset,
@@ -478,9 +475,6 @@ const warnedDeprecatedAliases = new Set<string>();
  * were consolidated into `executeActions` on their parent entity.
  */
 export const LEGACY_EXECUTE_REDIRECTS: Readonly<Record<string, { resourceType: string; action: string }>> = {
-  work_item_resume: { resourceType: "work_item", action: "resume" },
-  work_item_approve: { resourceType: "work_item", action: "approve" },
-  budget_grant: { resourceType: "budget", action: "grant" },
 };
 
 function validateResourceAliases(
