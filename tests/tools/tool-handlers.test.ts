@@ -5595,6 +5595,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "release_group.set_auto_execute_on_schedule",
       "release_process_blueprint.add_version", "release_process_blueprint.create", "release_process_blueprint.delete",
       "release_process_blueprint_input.create", "release_process_blueprint_input.delete", "release_process_blueprint_input.update",
+      "release_process_execution.abort", "release_process_execution.create", "release_process_execution.trigger_subprocess",
       "release_process_input.create", "release_process_input.delete", "release_process_input.update",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);

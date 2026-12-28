@@ -2616,10 +2616,14 @@ export function releaseFreezeListExtract(raw: unknown, input?: Record<string, un
   };
 }
 
-/** GET /api/release/{id}/execution/activities — Spring page at root. */
+/** Release/process activity pages and process-phase activity graph responses. */
 export function releaseActivityExecutionListExtract(raw: unknown): unknown {
   const r = raw as {
     content?: unknown[];
+    activities?: unknown[];
+    process_execution_id?: string;
+    phase_execution_id?: string;
+    total_running_activities?: number;
     totalElements?: number;
     totalPages?: number;
     size?: number;
@@ -2628,18 +2632,45 @@ export function releaseActivityExecutionListExtract(raw: unknown): unknown {
     first?: boolean;
     last?: boolean;
   };
-  const items = Array.isArray(r.content) ? r.content : [];
+  const paginated = Array.isArray(r.content);
+  const items = paginated ? r.content! : Array.isArray(r.activities) ? r.activities : [];
   return {
     items,
     total: typeof r.totalElements === "number" ? r.totalElements : items.length,
+    ...(r.process_execution_id !== undefined ? { process_execution_id: r.process_execution_id } : {}),
+    ...(r.phase_execution_id !== undefined ? { phase_execution_id: r.phase_execution_id } : {}),
+    ...(typeof r.total_running_activities === "number"
+      ? { total_running_activities: r.total_running_activities }
+      : {}),
+    ...(paginated
+      ? {
+          pagination: {
+            page: r.number,
+            size: r.size,
+            total_pages: r.totalPages,
+            total_elements: r.totalElements,
+            number_of_elements: r.numberOfElements,
+            first: r.first,
+            last: r.last,
+          },
+        }
+      : {}),
+  };
+}
+
+/** Process execution history nests its Spring page under the outer content field. */
+export function releaseProcessExecutionPageExtract(raw: unknown): unknown {
+  const page = rmgAsRecord(rmgAsRecord(raw).content);
+  const items = Array.isArray(page.content) ? page.content : [];
+  return {
+    items,
+    total: typeof page.totalElements === "number" ? page.totalElements : items.length,
     pagination: {
-      page: r.number,
-      size: r.size,
-      total_pages: r.totalPages,
-      total_elements: r.totalElements,
-      number_of_elements: r.numberOfElements,
-      first: r.first,
-      last: r.last,
+      page: page.number,
+      size: page.size,
+      total_pages: page.totalPages,
+      total_elements: page.totalElements,
+      last: page.last,
     },
   };
 }
@@ -2741,11 +2772,13 @@ export function releasePhaseListExtract(raw: unknown): {
   items: unknown[];
   total: number;
   release_id?: string;
+  process_execution_id?: string;
   total_running_phases?: number;
 } {
   const r = raw as {
     phases?: unknown[];
     release_id?: string;
+    process_execution_id?: string;
     total_running_phases?: number;
   };
   const items = Array.isArray(r.phases) ? r.phases : [];
@@ -2753,6 +2786,7 @@ export function releasePhaseListExtract(raw: unknown): {
     items,
     total: items.length,
     ...(r.release_id ? { release_id: r.release_id } : {}),
+    ...(r.process_execution_id ? { process_execution_id: r.process_execution_id } : {}),
     ...(typeof r.total_running_phases === "number" ? { total_running_phases: r.total_running_phases } : {}),
   };
 }
