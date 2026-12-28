@@ -408,6 +408,13 @@ describe("AppSec tools over HQL", () => {
         () => rows(full),
       );
       expect(get.result.schema).toBe("schema text");
+      const fullList = await dispatch(
+        "appsec_entity",
+        "list",
+        { scope: "MCP_TOOL", compact: false },
+        () => rows(full),
+      );
+      expect(JSON.stringify(fullList.result)).toContain("schema text");
     });
 
     it("rejects an unknown scope", async () => {

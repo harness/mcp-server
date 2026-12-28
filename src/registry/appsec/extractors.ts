@@ -281,8 +281,9 @@ export function appsecEntitiesListExtract(
 
   const filterUrl = buildAppSecFilterUrl(scope, input);
   return {
-    // Lists opt out of generic compaction, so drop the bulky fields here.
-    items: single ? items : items.map(compactAppSecItem),
+    // Lists opt out of generic compaction, so drop the bulky fields here,
+    // unless the caller explicitly asked for the full representation.
+    items: single || input?.compact === false ? items : items.map(compactAppSecItem),
     ...(!Number.isNaN(total) ? { total } : {}),
     scope,
     ...(warning ? { warning } : {}),
