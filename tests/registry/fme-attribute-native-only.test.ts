@@ -417,10 +417,22 @@ describe("fme_attribute routes and scope", () => {
     [{ offset: -1 }, pagingErrors.offset],
     [{ offset: 1.5 }, pagingErrors.offset],
     [{ offset: "0" }, pagingErrors.offset],
+    [{ offset: Number.NaN }, pagingErrors.offset],
+    [{ offset: Number.POSITIVE_INFINITY }, pagingErrors.offset],
+    [{ offset: Number.MAX_SAFE_INTEGER + 1 }, pagingErrors.offset],
+    [{ page: "0" }, pagingErrors.page],
+    [{ page: Number.NaN }, pagingErrors.page],
+    [{ page: Number.POSITIVE_INFINITY }, pagingErrors.page],
+    [{ page: Number.MAX_SAFE_INTEGER + 1 }, pagingErrors.page],
+    [{ page: 1e308, limit: 100 }, pagingErrors.page],
+    [{ page: 1e308, size: 100 }, pagingErrors.page],
+    [{ page: Math.floor(Number.MAX_SAFE_INTEGER / 100) + 1, limit: 100 }, pagingErrors.offset],
     [{ limit: 0 }, pagingErrors.limit],
     [{ limit: 101 }, pagingErrors.limit],
     [{ limit: 1.5 }, pagingErrors.limit],
     [{ limit: "20" }, pagingErrors.limit],
+    [{ limit: Number.NaN }, pagingErrors.limit],
+    [{ limit: Number.POSITIVE_INFINITY }, pagingErrors.limit],
     [{ offset: 7, limit: 0 }, pagingErrors.limit],
     [{ offset: 7, limit: 101 }, pagingErrors.limit],
     [{ offset: 7, limit: 1.5 }, pagingErrors.limit],
@@ -441,7 +453,9 @@ describe("fme_attribute routes and scope", () => {
 
   it.each([
     ["explicit offset=0 and limit=100 win without validating page", { page: -1, size: 10 }, { offset: 0, limit: 100 }, 0],
+    ["maximum safe explicit offset wins without multiplying page", { page: 1e308 }, { offset: Number.MAX_SAFE_INTEGER, limit: 100 }, Number.MAX_SAFE_INTEGER],
     ["page uses explicit limit=100 over size", { page: 2, size: 10 }, { limit: 100 }, 200],
+    ["largest page at size=100 produces a safe offset", { page: Math.floor(Number.MAX_SAFE_INTEGER / 100), size: 100 }, {}, Math.floor(Number.MAX_SAFE_INTEGER / 100) * 100],
   ])("public list paging boundary: %s", async (_label, topLevel, filters, expectedOffset) => {
     const request = vi.fn().mockResolvedValue(LIST_RESPONSE);
     const { server } = setupTools({ request });

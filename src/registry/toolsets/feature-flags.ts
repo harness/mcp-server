@@ -726,7 +726,7 @@ function compactFmeAttribute(item: Record<string, unknown>): Record<string, unkn
 
 function applyFmeAttributeListPaging(input: Record<string, unknown>): void {
   const offset = input.offset;
-  if (offset !== undefined && (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0)) {
+  if (offset !== undefined && (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)) {
     throw new Error("fme_attribute.list: offset must be a non-negative integer.");
   }
 
@@ -737,10 +737,14 @@ function applyFmeAttributeListPaging(input: Record<string, unknown>): void {
 
   if (offset !== undefined || input.page === undefined) return;
   const page = input.page;
-  if (typeof page !== "number" || !Number.isInteger(page) || page < 0) {
+  if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 0) {
     throw new Error("fme_attribute.list: page must be a non-negative integer.");
   }
-  input.offset = page * limit;
+  const computedOffset = page * limit;
+  if (!Number.isSafeInteger(computedOffset)) {
+    throw new Error("fme_attribute.list: offset must be a non-negative integer.");
+  }
+  input.offset = computedOffset;
 }
 
 function fmeAttributeDeleteNote(input: Record<string, unknown>): string | undefined {
