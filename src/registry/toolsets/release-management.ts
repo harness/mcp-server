@@ -293,6 +293,12 @@ const releaseSubprocessParamsSchema: ParamsSchema = {
   ],
 };
 
+const releaseProcessExecutionCreateParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "process_id", required: true, description: "Orchestration process identifier to execute" },
+  ],
+};
+
 const releaseProcessExecutionCreateBodySchema: BodySchema = {
   description: "Direct process execution input. gitBranch is optional; the service uses the default branch when it is omitted.",
   fields: [
@@ -316,19 +322,19 @@ type ReleaseExecutionParent =
   | { kind: "process"; id: string };
 
 function requireReleaseExecutionParent(input: Readonly<Record<string, unknown>>): ReleaseExecutionParent {
-  const releaseId = input.release_id;
-  const processExecutionId = input.process_execution_id;
-  const hasRelease = releaseId !== undefined && releaseId !== null && releaseId !== "";
-  const hasProcess = processExecutionId !== undefined && processExecutionId !== null && processExecutionId !== "";
-  if (hasRelease === hasProcess) {
+  const normalize = (value: unknown, field: string): string | undefined => {
+    if (value === undefined || value === null || value === "") return undefined;
+    if (typeof value !== "string" || !value.trim()) throw new Error(`${field} must be a non-empty string`);
+    return value.trim();
+  };
+  const releaseId = normalize(input.release_id, "release_id");
+  const processExecutionId = normalize(input.process_execution_id, "process_execution_id");
+  if ((releaseId !== undefined) === (processExecutionId !== undefined)) {
     throw new Error("Exactly one of release_id or process_execution_id is required");
   }
-  if (hasRelease) {
-    if (typeof releaseId !== "string") throw new Error("release_id must be a non-empty string");
-    return { kind: "release", id: releaseId };
-  }
-  if (typeof processExecutionId !== "string") throw new Error("process_execution_id must be a non-empty string");
-  return { kind: "process", id: processExecutionId };
+  return releaseId !== undefined
+    ? { kind: "release", id: releaseId }
+    : { kind: "process", id: processExecutionId! };
 }
 
 function releaseExecutionPhaseListPath(input: Record<string, unknown>): string {
@@ -777,6 +783,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/orchestration/process/{identifier}/execute`,
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
           pathParams: { process_id: "identifier" },
+          paramsSchema: releaseProcessExecutionCreateParamsSchema,
           bodyBuilder: (input) => releaseBody(input, ["inputIdentifier", "inputYaml", "gitBranch"]),
           bodySchema: releaseProcessExecutionCreateBodySchema,
           confirmNote: (input) => `Starts a direct execution of process "${String(input.process_id)}".`,

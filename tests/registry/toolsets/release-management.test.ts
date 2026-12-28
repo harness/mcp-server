@@ -1091,7 +1091,7 @@ describe("release-management direct process executions", () => {
 
     const result = await registry.dispatch(client, "release_execution_phase", "list", {
       ...scope,
-      process_execution_id: "exec-1",
+      process_execution_id: "  exec-1  ",
       parent_execution_id: "parent-phase-exec-1",
       status: "RUNNING,PAUSED",
     });
@@ -1261,7 +1261,169 @@ describe("release-management direct process executions", () => {
       release_id: "release-1",
       process_execution_id: "exec-1",
     })).rejects.toThrow("Exactly one of release_id or process_execution_id is required");
+    for (const field of ["release_id", "process_execution_id"]) {
+      await expect(registry.dispatch(client, resourceType, operation, { [field]: "   " }))
+        .rejects.toThrow(`${field} must be a non-empty string`);
+    }
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("advertises required create and process-phase parameters through harness_describe", async () => {
+    const server = makePublicToolServer();
+    registerDescribeTool(server, makeRegistry());
+
+    const executionDescription = parseToolResult(await server.call("harness_describe", {
+      resource_type: "release_process_execution",
+    }));
+    const create = executionDescription.operations.find((entry: { operation: string }) => entry.operation === "create");
+    expect(create.paramsSchema.fields).toContainEqual({
+      name: "process_id",
+      required: true,
+      description: "Orchestration process identifier to execute",
+    });
+
+    const activityDescription = parseToolResult(await server.call("harness_describe", {
+      resource_type: "release_execution_activity",
+    }));
+    const action = activityDescription.executeActions.find((entry: { action: string }) => entry.action === "list_for_process_phase");
+    expect(action.paramsSchema.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "phase_identifier", required: true }),
+      expect.objectContaining({ name: "phase_execution_id", required: false }),
+      expect.objectContaining({ name: "parent_execution_id", required: false }),
+    ]));
+  });
+
+  it("merges params.process_id through public harness_create", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ identifier: "proc1", executionId: "exec-1", yaml: "inputs: {}" });
+
+    const result = await server.call("harness_create", {
+      resource_type: "release_process_execution",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+      params: { process_id: "proc1" },
+      body: { inputIdentifier: "input1", inputYaml: "inputs: {}", gitBranch: "feature/create" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/execute",
+      params: scopeQuery,
+      body: { inputIdentifier: "input1", inputYaml: "inputs: {}", gitBranch: "feature/create" },
+      retryPolicy: "do_not_retry",
+    }));
+  });
+
+  it("maps resource_id through public harness_get", async () => {
+    const server = makePublicServer();
+    const response = {
+      executionInfo: { executionId: "exec-1", processIdentifier: "proc1", status: "Running", executionType: "PROCESS" },
+      yaml: "process: {}",
+    };
+    server.request.mockResolvedValue(response);
+
+    const result = await server.call("harness_get", {
+      resource_type: "release_process_execution",
+      resource_id: "exec-1",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1",
+      params: scopeQuery,
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(result)).toEqual(response);
+  });
+
+  it("applies default history compaction through public harness_list", async () => {
+    const server = makePublicServer();
+    const item = {
+      executionId: "exec-1",
+      processName: "Deploy",
+      processIdentifier: "proc1",
+      processInputIdentifier: "input1",
+      status: "Running",
+      executionType: "PROCESS",
+      startedAt: 0,
+      triggeredBy: { name: "User", avatar: "large-image-url" },
+      bulkyYaml: "x".repeat(2_000),
+    };
+    server.request.mockResolvedValue({
+      content: {
+        content: [item],
+        totalElements: 1,
+        totalPages: 1,
+        size: 20,
+        number: 0,
+        last: true,
+      },
+    });
+
+    const result = await server.call("harness_list", {
+      resource_type: "release_process_execution",
+      filters: { process_id: "proc1" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    const payload = resultJson(result);
+    expect(payload.total).toBe(1);
+    expect(payload.items).toEqual([{
+      executionId: "exec-1",
+      processName: "Deploy",
+      processIdentifier: "proc1",
+      processInputIdentifier: "input1",
+      status: "Running",
+      executionType: "PROCESS",
+      startedAt: 0,
+    }]);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/executions",
+      params: {},
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("allows list_for_process_phase through public harness_execute in read-only mode", async () => {
+    const server = makePublicServer({ HARNESS_READ_ONLY: true });
+    server.request.mockResolvedValue({
+      process_execution_id: "exec-1",
+      phase_execution_id: "phase-exec-1",
+      activities: [],
+      total_running_activities: 0,
+    });
+
+    const result = await server.call("harness_execute", {
+      resource_type: "release_execution_activity",
+      action: "list_for_process_phase",
+      resource_id: "exec-1",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+      params: { phase_identifier: "deploy", phase_execution_id: "phase-exec-1" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1/phase/deploy/activities",
+      params: { ...scopeQuery, phaseExecutionId: "phase-exec-1" },
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(result)).toEqual({
+      items: [],
+      total: 0,
+      process_execution_id: "exec-1",
+      phase_execution_id: "phase-exec-1",
+      total_running_activities: 0,
+    });
   });
 });
 
