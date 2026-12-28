@@ -105,6 +105,12 @@ const customRoutes: Array<[string, string, string, Record<string, unknown>]> = [
   ["release_execution_phase_output", "get", "release_id", { phase_identifier: "phase" }],
   ["release_execution_phase_input", "get", "phase_identifier", { release_id: "release" }],
   ["release_execution_activity_output", "get", "activity_identifier", { release_id: "release", phase_identifier: "phase" }],
+  ["release_execution_phase", "list", "release_id", {}],
+  ["release_execution_phase", "list", "process_execution_id", {}],
+  ["release_execution_activity", "list", "release_id", {}],
+  ["release_execution_activity", "list", "process_execution_id", {}],
+  ["release_input", "get", "release_id", {}],
+  ["release_input", "get", "process_execution_id", {}],
 ];
 
 describe.each(customRoutes)("%s.%s segment %s", (resource, operation, field, defaults) => {
