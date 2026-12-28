@@ -2556,14 +2556,13 @@ export function rmgNextRequestListExtract(field: string) {
     const items = Array.isArray(r[field]) ? r[field] : [];
     const hasCursor = typeof input?.cursor === "string" && input.cursor.length > 0;
     const last = typeof r.last === "boolean" ? r.last : undefined;
+    const cursor = typeof input?.cursor === "string" ? input.cursor : undefined;
+    const nextCursor = last === true || typeof nextRequest.cursor !== "string" ? undefined : nextRequest.cursor;
+    const unpaginated = last === undefined && cursor === undefined && nextCursor === undefined;
     return {
       items,
-      total: last === true && !hasCursor ? items.length : undefined,
-      pagination: {
-        cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-        next_cursor: last === true || typeof nextRequest.cursor !== "string" ? undefined : nextRequest.cursor,
-        last,
-      },
+      total: unpaginated || (last === true && !hasCursor) ? items.length : undefined,
+      ...(unpaginated ? {} : { pagination: { cursor, next_cursor: nextCursor, last } }),
     };
   };
 }

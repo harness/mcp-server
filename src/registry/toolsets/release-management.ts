@@ -75,6 +75,7 @@ const RMG_DEFAULT_FREEZE_LIMIT = 20;
 const RMG_MAX_FREEZE_LIMIT = 500;
 
 const TASK_STATUSES = ["TODO", "IN_PROGRESS", "SUCCEEDED", "FAILED", "BLOCKED"] as const;
+const RMG_DEFAULT_CURSOR_LIMIT = 20;
 const RMG_MAX_CURSOR_LIMIT = 500;
 const RMG_MAX_COMMENT_LENGTH = 1024;
 
@@ -93,10 +94,10 @@ const releaseTaskStatusBodySchema: BodySchema = {
 };
 
 const releaseTaskMetadataBodySchema: BodySchema = {
-  description: "Execution task metadata update. At least one of name or description is required.",
+  description: "Execution task metadata update. At least one of name or description must be non-empty.",
   fields: [
     { name: "name", type: "string", required: false, description: "Updated task name" },
-    { name: "description", type: "string", required: false, description: "Updated task description; an empty string clears it" },
+    { name: "description", type: "string", required: false, description: "Updated task description; clear it with an empty string only when also passing a non-empty name" },
   ],
 };
 
@@ -258,20 +259,20 @@ function releaseTaskStatusBody(input: Readonly<Record<string, unknown>>): Record
 
 function releaseTaskMetadataBody(input: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const body = releaseBody(input, ["name", "description"]);
-  if (body.name === undefined && body.description === undefined) {
-    throw new Error("At least one of body.name or body.description is required");
-  }
   for (const field of ["name", "description"] as const) {
     if (body[field] !== undefined && typeof body[field] !== "string") {
       throw new Error(`body.${field} must be a string`);
     }
+  }
+  if ((body.name === undefined || body.name === "") && (body.description === undefined || body.description === "")) {
+    throw new Error("At least one of body.name or body.description must be a non-empty string");
   }
   return body;
 }
 
 async function releaseCursorListPreflight({ input }: PreflightContext): Promise<void> {
   if (input.limit === undefined && input.size !== undefined) input.limit = input.size;
-  if (input.limit === undefined) return;
+  if (input.limit === undefined) input.limit = RMG_DEFAULT_CURSOR_LIMIT;
   if (typeof input.limit !== "number" || !Number.isInteger(input.limit) || input.limit < 1 || input.limit > RMG_MAX_CURSOR_LIMIT) {
     throw new Error(`limit must be an integer between 1 and ${RMG_MAX_CURSOR_LIMIT}`);
   }
@@ -1685,7 +1686,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
               { name: "activity_execution_id", required: false, description: "Optional activity execution ID to pin a runtime activity row" },
             ],
           },
-          responseExtractor: releaseTaskListExtract,
+          responseExtractor: rmgNextRequestListExtract("tasks"),
           skipDeepLink: true,
           actionDescription: "List execution tasks for a specific release phase activity.",
         },
@@ -1723,7 +1724,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           validateInput: releaseTaskMetadataBody,
           responseExtractor: passthrough,
           skipDeepLink: true,
-          actionDescription: "Update an execution task name, description, or both; at least one field is required.",
+          actionDescription: "Update an execution task name, description, or both; at least one field must be non-empty.",
         },
       },
     },
@@ -1751,7 +1752,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
       listFilterFields: [
         { name: "task_execution_id", required: true, description: "taskExecutionId of the execution task" },
         { name: "cursor", description: "Cursor from a previous response pagination.next_cursor" },
-        { name: "limit", type: "number", description: "Maximum comments to return (API maximum 500; harness_list size also accepted)" },
+        { name: "limit", type: "number", description: `Maximum comments to return (default ${RMG_DEFAULT_CURSOR_LIMIT}, API maximum ${RMG_MAX_CURSOR_LIMIT}; harness_list size also accepted)` },
       ],
       relatedResources: [
         {
@@ -1845,7 +1846,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
         { name: "entity_id", required: true, description: "Entity ID; for Task events use taskExecutionId" },
         { name: "event_type", description: "Optional backend event type filter, for example Status" },
         { name: "cursor", description: "Cursor from a previous response pagination.next_cursor" },
-        { name: "limit", type: "number", description: "Maximum events to return (API maximum 500; harness_list size also accepted)" },
+        { name: "limit", type: "number", description: `Maximum events to return (default ${RMG_DEFAULT_CURSOR_LIMIT}, API maximum ${RMG_MAX_CURSOR_LIMIT}; harness_list size also accepted)` },
       ],
       relatedResources: [
         {

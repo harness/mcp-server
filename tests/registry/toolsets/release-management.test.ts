@@ -2579,6 +2579,7 @@ describe("release-management task collaboration public tools", () => {
 
   it("dispatches activity task reads and every supported status transition through harness_execute", async () => {
     const server = makePublicServer();
+    server.request.mockResolvedValueOnce({ tasks: [{ identifier: "activity-task", taskExecutionId: "task-execution-1" }] });
     const activityResult = await server.call("harness_execute", {
       resource_type: "release_execution_task",
       action: "list_for_activity",
@@ -2591,6 +2592,10 @@ describe("release-management task collaboration public tools", () => {
       },
     });
     expect(activityResult.isError, resultText(activityResult)).not.toBe(true);
+    expect(parseToolResult(activityResult)).toEqual({
+      items: [{ identifier: "activity-task", taskExecutionId: "task-execution-1" }],
+      total: 1,
+    });
     expect(server.request.mock.calls[0]?.[0]).toMatchObject({
       method: "GET",
       path: "/gateway/rmg/api/orchestration/execution/release-1/phase/phase-1/activity/activity-1/tasks",
@@ -2630,9 +2635,9 @@ describe("release-management task collaboration public tools", () => {
     expect(server.request).toHaveBeenCalledTimes(1 + TASK_STATUSES_FOR_TEST.length);
   });
 
-  it("requires at least one metadata field and preserves an explicitly empty description", async () => {
+  it("requires a non-empty metadata field and preserves an empty description alongside a name", async () => {
     const server = makePublicServer();
-    for (const body of [{ name: "Renamed task" }, { description: "" }]) {
+    for (const body of [{ description: "Updated description" }, { name: "Renamed task", description: "" }]) {
       const result = await server.call("harness_execute", {
         resource_type: "release_execution_task",
         action: "update_metadata",
@@ -2646,12 +2651,12 @@ describe("release-management task collaboration public tools", () => {
       method: "PUT",
       path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/metadata",
       params: scopeQuery,
-      body: { name: "Renamed task" },
+      body: { description: "Updated description" },
       retryPolicy: "do_not_retry",
     });
-    expect(server.request.mock.calls[1]?.[0].body).toEqual({ description: "" });
+    expect(server.request.mock.calls[1]?.[0].body).toEqual({ name: "Renamed task", description: "" });
 
-    for (const body of [{}, { name: 0 }]) {
+    for (const body of [{}, { description: "" }, { name: "" }, { name: 0 }]) {
       const invalid = await server.call("harness_execute", {
         resource_type: "release_execution_task",
         action: "update_metadata",
@@ -2784,6 +2789,7 @@ describe("release-management task collaboration public tools", () => {
       filters: { task_execution_id: "task-execution-1" },
     }));
     expect(emptyComments).toEqual({ items: [], total: 0, pagination: { last: true } });
+    expect(server.request.mock.calls[1]?.[0].params).toMatchObject({ limit: 20 });
 
     const events = parseToolResult(await server.call("harness_list", {
       resource_type: "release_execution_event",
