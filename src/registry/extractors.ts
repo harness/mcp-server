@@ -2575,6 +2575,31 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+/** RMG cursor lists whose backend payload uses a named collection plus nextRequest/last. */
+export function rmgNextRequestListExtract(
+  field: string,
+  compactItem?: (item: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return (raw: unknown, input?: Record<string, unknown>): unknown => {
+    const r = rmgAsRecord(raw);
+    const nextRequest = rmgAsRecord(r.nextRequest);
+    const rawItems = Array.isArray(r[field]) ? r[field] : [];
+    const items = compactItem
+      ? rawItems.map((item) => item !== null && typeof item === "object" && !Array.isArray(item) ? compactItem(rmgAsRecord(item)) : item)
+      : rawItems;
+    const hasCursor = typeof input?.cursor === "string" && input.cursor.length > 0;
+    const last = typeof r.last === "boolean" ? r.last : undefined;
+    const cursor = typeof input?.cursor === "string" ? input.cursor : undefined;
+    const nextCursor = last === true || typeof nextRequest.cursor !== "string" ? undefined : nextRequest.cursor;
+    const unpaginated = last === undefined && cursor === undefined && nextCursor === undefined;
+    return {
+      items,
+      total: unpaginated || (last === true && !hasCursor) ? items.length : undefined,
+      ...(unpaginated ? {} : { pagination: { cursor, next_cursor: nextCursor, last } }),
+    };
+  };
+}
+
 /** GET /api/release/{id}/environments → standard list envelope with cursor pagination. */
 export function releaseEnvironmentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   const r = rmgAsRecord(raw) as {
@@ -2675,6 +2700,26 @@ export function releaseProcessExecutionPageExtract(raw: unknown): unknown {
   };
 }
 
+/** Non-paginated phase activities returned by the orchestration graph endpoint. */
+export function releaseExecutionActivityListExtract(raw: unknown): unknown {
+  const r = rmgAsRecord(raw);
+  const items = Array.isArray(r.activities)
+    ? r.activities.map((item) => {
+      if (!isRecord(item)) return item;
+      const { yaml: _yaml, ...summary } = item;
+      return summary;
+    })
+    : [];
+  return {
+    items,
+    total: items.length,
+    ...(r.release_id !== undefined ? { release_id: r.release_id } : {}),
+    ...(r.process_execution_id !== undefined ? { process_execution_id: r.process_execution_id } : {}),
+    ...(r.phase_execution_id !== undefined ? { phase_execution_id: r.phase_execution_id } : {}),
+    ...(r.total_running_activities !== undefined ? { total_running_activities: r.total_running_activities } : {}),
+  };
+}
+
 function requireReleaseAndPhase(input: Record<string, unknown>): { releaseId: string; phaseId: string } {
   const releaseId = input.release_id;
   const phaseId = input.phase_identifier;
@@ -2746,6 +2791,18 @@ export function releaseActivityOutputGetExtract(
     phase_identifier: input?.phase_identifier,
     activity_identifier: input?.activity_identifier,
     total_outputs: items.length,
+  };
+}
+
+/** Grouped output values shared by the phase and activity output v2 endpoints. */
+export function releaseGroupedOutputExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const r = rmgAsRecord(raw);
+  const values = Array.isArray(r.values) ? r.values : [];
+  return {
+    values,
+    phase_identifier: input?.phase_identifier,
+    ...(input?.activity_identifier !== undefined ? { activity_identifier: input.activity_identifier } : {}),
+    total_values: values.length,
   };
 }
 

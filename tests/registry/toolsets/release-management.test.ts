@@ -15,8 +15,10 @@ import { registerDeleteTool } from "../../../src/tools/harness-delete.js";
 import { registerExecuteTool } from "../../../src/tools/harness-execute.js";
 import {
   releaseEnvironmentListExtract,
+  releaseExecutionActivityListExtract,
   releaseFreezeListExtract,
   releaseGetExtract,
+  releaseGroupedOutputExtract,
   releaseGroupDeleteExtract,
   rmgYamlEntityExtract,
   rmgYamlEntityDeleteExtract,
@@ -119,6 +121,8 @@ const releaseProcessInputResource = resource("release_process_input");
 const releaseDefinitionActivityResource = resource("release_activity");
 const releasePhaseResource = resource("release_execution_phase");
 const releaseTaskResource = resource("release_execution_task");
+const releaseTaskCommentResource = resource("release_execution_task_comment");
+const releaseExecutionEventResource = resource("release_execution_event");
 const releaseActivityResource = resource("release_execution_activity");
 const phaseOutputResource = resource("release_execution_phase_output");
 const phaseInputResource = resource("release_execution_phase_input");
@@ -2074,6 +2078,8 @@ describe("release-management execution resources", () => {
         "release_activity",
         "release_execution_phase",
         "release_execution_task",
+        "release_execution_task_comment",
+        "release_execution_event",
         "release_execution_activity",
         "release_execution_phase_output",
         "release_execution_phase_input",
@@ -2134,9 +2140,9 @@ describe("release-management execution resources", () => {
     expect(releaseDefinitionActivityResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
   });
 
-  it("release_execution_phase is list-only with alternative parent filters", () => {
+  it("release_execution_phase supports alternative parents and release retry targeting", () => {
     expect(releasePhaseResource.operations.get).toBeUndefined();
-    expect(releasePhaseResource.identifierFields).toEqual([]);
+    expect(releasePhaseResource.identifierFields).toEqual(["release_id"]);
     expect(releasePhaseResource.listFilterFields).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: "release_id" }),
@@ -2388,6 +2394,569 @@ describe("release-management execution resources", () => {
       { phase_identifier: "deploy", activity_identifier: "run-pipeline" },
     ) as { activity_identifier: string };
     expect(out.activity_identifier).toBe("run-pipeline");
+  });
+});
+
+describe("release-management execution actions and grouped outputs", () => {
+  const scope = {
+    org_id: "org-1",
+    project_id: "project-1",
+  };
+  const scopeQuery = { orgIdentifier: "org-1", projectIdentifier: "project-1" };
+
+  it("gets activity detail through harness_get with retryIndex=0 and encoded identifiers", async () => {
+    const detail = {
+      identifier: "activity/one",
+      status: "FAILED",
+      retry_index: 0,
+      yaml: "activity: {}",
+    };
+    const server = makePublicServer();
+    server.request.mockResolvedValue(detail);
+
+    const result = await server.call("harness_get", {
+      resource_type: "release_execution_activity",
+      resource_id: "release/one",
+      ...scope,
+      params: {
+        phase_identifier: "phase/one",
+        activity_identifier: "activity/one",
+        activity_execution_id: "activity-exec/0",
+        retry_index: 0,
+      },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/release/release%2Fone/phase/phase%2Fone/activity/activity%2Fone",
+      params: {
+        ...scopeQuery,
+        activityExecutionId: "activity-exec/0",
+        retryIndex: 0,
+      },
+      body: undefined,
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(result)).toEqual(detail);
+  });
+
+  it("lists phase activities with phaseExecutionId, status, and loop-parent filters", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      release_id: "release-1",
+      process_execution_id: "",
+      phase_execution_id: "phase-exec-1",
+      total_running_activities: 0,
+      activities: [{ identifier: "iteration-0", retry_index: 0, yaml: "large yaml" }],
+    });
+
+    const result = await server.call("harness_execute", {
+      resource_type: "release_execution_activity",
+      action: "list_for_phase",
+      resource_id: "release-1",
+      ...scope,
+      params: {
+        phase_identifier: "deploy",
+        phase_execution_id: "phase-exec-1",
+        status: "RUNNING,PAUSED",
+        parent_execution_id: "loop-parent-1",
+      },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/release-1/phase/deploy/activities",
+      params: {
+        ...scopeQuery,
+        phaseExecutionId: "phase-exec-1",
+        status: ["RUNNING", "PAUSED"],
+        parentExecutionId: "loop-parent-1",
+      },
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(result)).toEqual({
+      items: [{ identifier: "iteration-0", retry_index: 0 }],
+      total: 1,
+      release_id: "release-1",
+      process_execution_id: "",
+      phase_execution_id: "phase-exec-1",
+      total_running_activities: 0,
+    });
+    expect(releaseActivityResource.executeActions?.list_for_phase.responseExtractor).toBe(
+      releaseExecutionActivityListExtract,
+    );
+  });
+
+  it("reads activity and phase retry histories with zero maxRetryIndex and execution pins", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({ retries: [{ activityExecutionId: "activity-exec-0", retryIndex: 0 }], last: true })
+      .mockResolvedValueOnce({ retries: [{ phaseExecutionId: "phase-exec-0", retryIndex: 0 }], last: true });
+
+    const activity = await server.call("harness_execute", {
+      resource_type: "release_execution_activity",
+      action: "retry_history",
+      resource_id: "release-1",
+      ...scope,
+      params: {
+        phase_identifier: "deploy",
+        activity_identifier: "manual",
+        activity_execution_id: "activity-exec-0",
+        max_retry_index: 0,
+        cursor: "activity-cursor",
+        limit: 0,
+      },
+    });
+    const phase = await server.call("harness_execute", {
+      resource_type: "release_execution_phase",
+      action: "retry_history",
+      resource_id: "release-1",
+      ...scope,
+      params: { phase_identifier: "deploy", cursor: "next-cursor", limit: 0 },
+    });
+
+    expect(activity.isError, resultText(activity)).not.toBe(true);
+    expect(phase.isError, resultText(phase)).not.toBe(true);
+    expect(server.request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/release/release-1/phase/deploy/activity/manual/retry-history",
+      params: {
+        ...scopeQuery,
+        activityExecutionId: "activity-exec-0",
+        maxRetryIndex: 0,
+        cursor: "activity-cursor",
+        limit: 0,
+      },
+      retryPolicy: "safe",
+    }));
+    expect(server.request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/release/release-1/phase/deploy/retry-history",
+      params: { ...scopeQuery, cursor: "next-cursor", limit: 0 },
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(activity).retries[0].retryIndex).toBe(0);
+    expect(resultJson(phase).retries[0].retryIndex).toBe(0);
+  });
+
+  it("submits empty and nonempty output arrays without dropping false, zero, or empty values", async () => {
+    const server = makePublicServer();
+    const outputs = [
+      { name: "enabled", value: false, type: "boolean" },
+      { name: "count", value: 0, type: "number" },
+      { name: "empty", value: "", type: "string" },
+    ];
+
+    for (const body of [{ outputs: [] }, { outputs }]) {
+      const result = await server.call("harness_execute", {
+        resource_type: "release_execution_activity",
+        action: "submit_output",
+        ...scope,
+        params: { activity_execution_id: "activity-exec-1" },
+        body,
+      });
+      expect(result.isError, resultText(result)).not.toBe(true);
+    }
+
+    expect(server.request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/execution/activity/activity-exec-1/output",
+      params: scopeQuery,
+      body: { outputs: [] },
+      retryPolicy: "do_not_retry",
+    }));
+    expect(server.request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      body: { outputs },
+      retryPolicy: "do_not_retry",
+    }));
+    const invalid = await server.call("harness_execute", {
+      resource_type: "release_execution_activity",
+      action: "submit_output",
+      params: { activity_execution_id: "activity-exec-1" },
+      body: {},
+    });
+    expect(invalid.isError).toBe(true);
+    expect(resultText(invalid)).toContain("body.outputs is required");
+    expect(server.request).toHaveBeenCalledTimes(2);
+    expect(releaseActivityResource.executeActions?.submit_output.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+  });
+
+  it("resumes without inputs and restarts with exact falsy input values", async () => {
+    const server = makePublicServer();
+    const inputs = [
+      { name: "enabled", type: "boolean", value: false },
+      { name: "count", type: "number", value: 0 },
+      { name: "empty", type: "string", value: "" },
+    ];
+
+    const resumed = await server.call("harness_execute", {
+      resource_type: "release_execution_phase",
+      action: "action",
+      ...scope,
+      params: { phase_execution_id: "phase-exec-1" },
+      body: { action: "resume", ignored: true },
+    });
+    const restarted = await server.call("harness_execute", {
+      resource_type: "release_execution_phase",
+      action: "action",
+      ...scope,
+      params: { phase_execution_id: "phase-exec-1" },
+      body: { action: "restart", inputs },
+    });
+    const invalid = await server.call("harness_execute", {
+      resource_type: "release_execution_phase",
+      action: "action",
+      params: { phase_execution_id: "phase-exec-1" },
+      body: { action: "resume", inputs: [] },
+    });
+
+    expect(resumed.isError, resultText(resumed)).not.toBe(true);
+    expect(restarted.isError, resultText(restarted)).not.toBe(true);
+    expect(invalid.isError).toBe(true);
+    expect(resultText(invalid)).toContain("only valid when body.action is restart");
+    expect(server.request).toHaveBeenCalledTimes(2);
+    expect(server.request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/execution/phase/phase-exec-1/action",
+      params: scopeQuery,
+      body: { action: "resume" },
+      retryPolicy: "do_not_retry",
+    }));
+    expect(server.request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      body: { action: "restart", inputs },
+      retryPolicy: "do_not_retry",
+    }));
+    expect(releasePhaseResource.executeActions?.action.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+  });
+
+  it("retries and ignores on-hold activities with high-risk no-retry policies", async () => {
+    const server = makePublicServer();
+    const subprocessInfo = {
+      processIdentifier: "child-process",
+      processInputIdentifier: "child-input",
+      releaseInput: "",
+      output: {},
+    };
+
+    const retried = await server.call("harness_execute", {
+      resource_type: "release_execution_activity",
+      action: "resolve_on_hold",
+      ...scope,
+      params: { activity_execution_id: "activity-exec-1" },
+      body: {
+        action: "retry",
+        retryWith: "SUBPROCESS",
+        subprocessInfo,
+        inputs: [{ name: "enabled", type: "boolean", value: false }],
+      },
+    });
+    const ignored = await server.call("harness_execute", {
+      resource_type: "release_execution_activity",
+      action: "resolve_on_hold",
+      ...scope,
+      params: { activity_execution_id: "activity-exec-1" },
+      body: { action: "ignore", outputs: [{ name: "count", value: 0 }] },
+    });
+
+    expect(retried.isError, resultText(retried)).not.toBe(true);
+    expect(ignored.isError, resultText(ignored)).not.toBe(true);
+    expect(server.request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/activity/activity-exec-1/onhold/action",
+      body: {
+        action: "retry",
+        retryWith: "SUBPROCESS",
+        subprocessInfo,
+        inputs: [{ name: "enabled", type: "boolean", value: false }],
+      },
+      retryPolicy: "do_not_retry",
+    }));
+    expect(server.request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      body: { action: "ignore", outputs: [{ name: "count", value: 0 }] },
+      retryPolicy: "do_not_retry",
+    }));
+    const invalid = await server.call("harness_execute", {
+      resource_type: "release_execution_activity",
+      action: "resolve_on_hold",
+      params: { activity_execution_id: "activity-exec-1" },
+      body: { action: "retry", retryWith: "SUBPROCESS" },
+    });
+    expect(invalid.isError).toBe(true);
+    expect(resultText(invalid)).toContain("body.subprocessInfo is required");
+    expect(server.request).toHaveBeenCalledTimes(2);
+    expect(releaseActivityResource.executeActions?.resolve_on_hold.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+  });
+
+  it("reads grouped phase and activity outputs with empty groups, pins, and encoded paths", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({ values: [] })
+      .mockResolvedValueOnce({
+        values: [{
+          metadata: { signal: "", approved: false, count: 0 },
+          output: [{ name: "result", value: "" }],
+        }],
+      });
+
+    const phase = await server.call("harness_execute", {
+      resource_type: "release_execution_phase_output",
+      action: "grouped",
+      resource_id: "release/one",
+      ...scope,
+      params: { phase_identifier: "phase/one", phase_execution_id: "phase-exec/0" },
+    });
+    const activity = await server.call("harness_execute", {
+      resource_type: "release_execution_activity_output",
+      action: "grouped",
+      resource_id: "release/one",
+      ...scope,
+      params: {
+        phase_identifier: "phase/one",
+        activity_identifier: "activity/one",
+        activity_execution_id: "activity-exec/0",
+      },
+    });
+
+    expect(phase.isError, resultText(phase)).not.toBe(true);
+    expect(activity.isError, resultText(activity)).not.toBe(true);
+    expect(server.request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/release/release%2Fone/phase/phase%2Fone/output/v2",
+      params: { ...scopeQuery, phaseExecutionId: "phase-exec/0" },
+      retryPolicy: "safe",
+    }));
+    expect(server.request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/release/release%2Fone/phase/phase%2Fone/activity/activity%2Fone/output/v2",
+      params: { ...scopeQuery, activityExecutionId: "activity-exec/0" },
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(phase)).toEqual({ values: [], phase_identifier: "phase/one", total_values: 0 });
+    expect(resultJson(activity)).toEqual({
+      values: [{
+        metadata: { signal: "", approved: false, count: 0 },
+        output: [{ name: "result", value: "" }],
+      }],
+      phase_identifier: "phase/one",
+      activity_identifier: "activity/one",
+      total_values: 1,
+    });
+    expect(phaseOutputResource.executeActions?.grouped.responseExtractor).toBe(releaseGroupedOutputExtract);
+    expect(activityOutputResource.executeActions?.grouped.responseExtractor).toBe(releaseGroupedOutputExtract);
+  });
+
+  it("lists paused-phase artifact updates with a phaseExecutionId pin and read-safe policy", async () => {
+    const response = {
+      hasUpdates: false,
+      updates: [{ inputName: "artifact", currentTag: "", latestTag: "2.0.0" }],
+    };
+    const server = makePublicServer();
+    server.request.mockResolvedValue(response);
+
+    const result = await server.call("harness_execute", {
+      resource_type: "release_execution_phase",
+      action: "list_artifact_updates",
+      ...scope,
+      params: { phase_execution_id: "phase-exec-1" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/phase/phase-exec-1/artifact-updates",
+      params: scopeQuery,
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(result)).toEqual(response);
+    expect(releasePhaseResource.executeActions?.list_artifact_updates.operationPolicy).toEqual({
+      risk: "read",
+      retryPolicy: "safe",
+    });
+  });
+
+  it("compacts execution list items without dropping action IDs, false, zero, or empty values", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({
+        content: [{
+          identifier: "activity-1",
+          description: "",
+          status: "FAILED",
+          activityExecutionId: "activity-exec-0",
+          phaseExecutionId: "phase-exec-0",
+          retryIndex: 0,
+          startTs: 0,
+          manual: { taskCount: 0 },
+          yaml: "bulky yaml",
+          internalField: "drop",
+        }],
+        totalElements: 1,
+        number: 0,
+        size: 20,
+      })
+      .mockResolvedValueOnce({
+        release_id: "release-1",
+        total_running_phases: 0,
+        phases: [{
+          identifier: "deploy",
+          description: "",
+          phase_execution_id: "phase-exec-0",
+          retry_index: 0,
+          is_restartable: false,
+          completed_activities: 0,
+          yaml: "not in the phase schema",
+          internalField: "drop",
+        }],
+      });
+
+    const activities = await server.call("harness_list", {
+      resource_type: "release_execution_activity",
+      filters: { release_id: "release-1" },
+    });
+    const phases = await server.call("harness_list", {
+      resource_type: "release_execution_phase",
+      filters: { release_id: "release-1" },
+    });
+
+    expect(resultJson(activities).items[0]).toMatchObject({
+      identifier: "activity-1",
+      description: "",
+      activityExecutionId: "activity-exec-0",
+      phaseExecutionId: "phase-exec-0",
+      retryIndex: 0,
+      startTs: 0,
+      manual: { taskCount: 0 },
+    });
+    expect(resultJson(activities).items[0]).not.toHaveProperty("yaml");
+    expect(resultJson(activities).items[0]).not.toHaveProperty("internalField");
+    expect(resultJson(phases).items[0]).toMatchObject({
+      identifier: "deploy",
+      description: "",
+      phase_execution_id: "phase-exec-0",
+      retry_index: 0,
+      is_restartable: false,
+      completed_activities: 0,
+    });
+    expect(resultJson(phases).items[0]).not.toHaveProperty("internalField");
+
+    const graphItem = compactItems([{
+      identifier: "iteration-0",
+      activity_execution_id: "activity-exec-0",
+      retry_index: 0,
+      start_ts: 0,
+      depends_on: [],
+      yaml: "bulky yaml",
+    }], releaseActivityResource.compactItem)[0];
+    expect(graphItem).toMatchObject({
+      activity_execution_id: "activity-exec-0",
+      retry_index: 0,
+      start_ts: 0,
+      depends_on: [],
+    });
+    expect(graphItem).not.toHaveProperty("yaml");
+  });
+
+  it("shows effective values and targets in every new transition approval prompt", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const request = vi.fn();
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const server = publicToolServer("none");
+    registerExecuteTool(server, registry, client, config);
+
+    async function prompt(resourceType: string, action: string, body: Record<string, unknown>) {
+      const result = await server.call("harness_execute", {
+        resource_type: resourceType,
+        action,
+        params: resourceType === "release_execution_phase"
+          ? { phase_execution_id: "phase-exec-1" }
+          : { activity_execution_id: "activity-exec-1" },
+        body,
+      });
+      return confirmationMessage(result);
+    }
+
+    const emptySubmission = await prompt("release_execution_activity", "submit_output", { outputs: [] });
+    expect(emptySubmission).toContain("Submits outputs []");
+    expect(emptySubmission).toContain("with no output values");
+    expect(emptySubmission).toContain('"activity-exec-1"');
+
+    const submission = await prompt("release_execution_activity", "submit_output", {
+      outputs: [{ name: "enabled", value: false }, { name: "count", value: 0 }, { name: "empty", value: "" }],
+    });
+    expect(submission).toContain('{"name":"enabled","value":false}');
+    expect(submission).toContain('{"name":"count","value":0}');
+    expect(submission).toContain('{"name":"empty","value":""}');
+
+    const resumed = await prompt("release_execution_phase", "action", { action: "resume" });
+    expect(resumed).toContain("Resumes paused phase execution");
+    expect(resumed).toContain("with no changed inputs");
+
+    const restarted = await prompt("release_execution_phase", "action", {
+      action: "restart",
+      inputs: [{ name: "enabled", type: "boolean", value: false }],
+    });
+    expect(restarted).toContain("Restarts paused phase execution");
+    expect(restarted).toContain('"value":false');
+
+    const retried = await prompt("release_execution_activity", "resolve_on_hold", {
+      action: "retry",
+      retryWith: "SUBPROCESS",
+      subprocessInfo: {
+        processIdentifier: "child-process",
+        processInputIdentifier: "child-input",
+        releaseInput: "",
+        output: {},
+      },
+      inputs: [{ name: "count", type: "number", value: 0 }],
+    });
+    expect(retried).toContain("Retries on-hold activity execution");
+    expect(retried).toContain('processIdentifier="child-process"');
+    expect(retried).toContain('processInputIdentifier="child-input"');
+    expect(retried).toContain('"value":0');
+
+    const ignored = await prompt("release_execution_activity", "resolve_on_hold", {
+      action: "ignore",
+      outputs: [{ name: "empty", value: "" }],
+    });
+    expect(ignored).toContain("Ignores on-hold activity execution");
+    expect(ignored).toContain('{"name":"empty","value":""}');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("advertises activity detail and execution actions in toolset discovery", () => {
+    expect(releaseManagementToolset.description).toContain("output submission");
+    expect(releaseManagementToolset.description).toContain("on-hold retry/ignore");
+    expect(releaseManagementToolset.description).toContain(
+      "harness_get release|release_execution_activity by release ID",
+    );
+    expect(releaseManagementToolset.description).toContain("release_input accepts either parent ID");
+    expect(releaseActivityResource.identifierFields).toEqual(["release_id", "process_execution_id"]);
+  });
+
+  it("keeps every new read safe and all transitions explicitly no-retry", () => {
+    for (const [definition, actions] of [
+      [releaseActivityResource, ["list_for_phase", "retry_history"]],
+      [releasePhaseResource, ["retry_history", "list_artifact_updates"]],
+      [phaseOutputResource, ["grouped"]],
+      [activityOutputResource, ["grouped"]],
+    ] as const) {
+      for (const action of actions) {
+        expect(definition.executeActions?.[action]?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+      }
+    }
+    expect(releaseActivityResource.operations.get?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
   });
 });
 
@@ -3842,6 +4411,344 @@ describe("release-management governance public tools", () => {
     expect(request.mock.calls[0]?.[0].path).toBe("/gateway/rmg/api/releaseGroup/rg-1");
   });
 });
+
+describe("release-management task collaboration public tools", () => {
+  const scope = { org_id: "org1", project_id: "proj1" };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+
+  it("declares explicit risk and retry policies for task collaboration and audit reads", () => {
+    expect(releaseTaskResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releaseTaskResource.executeActions?.list_for_activity.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releaseTaskResource.executeActions?.update_status.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseTaskResource.executeActions?.update_metadata.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseTaskCommentResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    for (const operation of ["create", "update"] as const) {
+      expect(releaseTaskCommentResource.operations[operation]?.operationPolicy).toEqual({
+        risk: "low_write",
+        retryPolicy: "do_not_retry",
+      });
+    }
+    expect(releaseTaskCommentResource.operations.delete?.operationPolicy).toEqual({
+      risk: "destructive",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseExecutionEventResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+  });
+
+  it("dispatches activity task reads and every supported status transition through harness_execute", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValueOnce({
+      tasks: [{
+        identifier: "activity-task",
+        taskExecutionId: "task-execution-1",
+        required: false,
+        userGroups: [],
+        execute: { script: "bulky-task-configuration" },
+        internalDetail: "drop",
+      }],
+    });
+    const activityResult = await server.call("harness_execute", {
+      resource_type: "release_execution_task",
+      action: "list_for_activity",
+      ...scope,
+      params: {
+        release_id: "release-1",
+        phase_identifier: "phase-1",
+        activity_identifier: "activity-1",
+        activity_execution_id: "activity-execution-1",
+      },
+    });
+    expect(activityResult.isError, resultText(activityResult)).not.toBe(true);
+    expect(parseToolResult(activityResult)).toEqual({
+      items: [{ identifier: "activity-task", taskExecutionId: "task-execution-1", required: false, userGroups: [] }],
+      total: 1,
+    });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/release-1/phase/phase-1/activity/activity-1/tasks",
+      params: { ...scopeQuery, activityExecutionId: "activity-execution-1" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    });
+
+    for (const [index, status] of TASK_STATUSES_FOR_TEST.entries()) {
+      const result = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_status",
+        resource_id: "task-execution-1",
+        ...scope,
+        body: { status },
+      });
+      expect(result.isError, resultText(result)).not.toBe(true);
+      expect(server.request.mock.calls[index + 1]?.[0]).toMatchObject({
+        method: "PUT",
+        path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/status",
+        params: scopeQuery,
+        body: { status },
+        headerBasedScoping: true,
+        retryPolicy: "do_not_retry",
+      });
+    }
+
+    const invalid = await server.call("harness_execute", {
+      resource_type: "release_execution_task",
+      action: "update_status",
+      resource_id: "task-execution-1",
+      body: { status: "RUNNING" },
+    });
+    expect(invalid.isError).toBe(true);
+    expect(resultText(invalid)).toContain("body.status must be one of");
+    expect(server.request).toHaveBeenCalledTimes(1 + TASK_STATUSES_FOR_TEST.length);
+  });
+
+  it("requires a non-empty metadata field and preserves an empty description alongside a name", async () => {
+    const server = makePublicServer();
+    for (const body of [{ description: "Updated description" }, { name: "Renamed task", description: "" }]) {
+      const result = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_metadata",
+        resource_id: "task-execution-1",
+        ...scope,
+        body,
+      });
+      expect(result.isError, resultText(result)).not.toBe(true);
+    }
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/metadata",
+      params: scopeQuery,
+      body: { description: "Updated description" },
+      retryPolicy: "do_not_retry",
+    });
+    expect(server.request.mock.calls[1]?.[0].body).toEqual({ name: "Renamed task", description: "" });
+
+    for (const body of [{}, { description: "" }, { name: "" }, { name: 0 }]) {
+      const invalid = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_metadata",
+        resource_id: "task-execution-1",
+        body,
+      });
+      expect(invalid.isError).toBe(true);
+    }
+    expect(server.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("enforces the 1024-character comment boundary and rejects empty create/update text", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ commentId: "comment-1" });
+    const comment = "x".repeat(1024);
+    const validCalls = [
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_execution_task_comment",
+          ...scope,
+          params: { task_execution_id: "task-execution-1" },
+          body: { comment },
+        },
+        path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/comment",
+        method: "POST",
+      },
+      {
+        tool: "harness_update",
+        args: {
+          resource_type: "release_execution_task_comment",
+          resource_id: "comment-1",
+          ...scope,
+          body: { comment },
+        },
+        path: "/gateway/rmg/api/orchestration/execution/task/comment/comment-1",
+        method: "PUT",
+      },
+    ];
+    for (const [index, testCase] of validCalls.entries()) {
+      const result = await server.call(testCase.tool, testCase.args);
+      expect(result.isError, resultText(result)).not.toBe(true);
+      expect(server.request.mock.calls[index]?.[0]).toMatchObject({
+        method: testCase.method,
+        path: testCase.path,
+        params: scopeQuery,
+        body: { comment },
+        retryPolicy: "do_not_retry",
+      });
+    }
+
+    const invalidCalls = [
+      { ...validCalls[0]!, args: { ...validCalls[0]!.args, body: { comment: "x".repeat(1025) } } },
+      { ...validCalls[1]!, args: { ...validCalls[1]!.args, body: { comment: "x".repeat(1025) } } },
+      { ...validCalls[0]!, args: { ...validCalls[0]!.args, body: { comment: "" } } },
+      { ...validCalls[1]!, args: { ...validCalls[1]!.args, body: { comment: "   " } } },
+    ];
+    for (const testCase of invalidCalls) {
+      const result = await server.call(testCase.tool, testCase.args);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain("body.comment");
+    }
+    expect(server.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("forwards comment/event cursors and filters, handles falsy and empty pages, and compacts items", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({
+        comments: [{
+          commentId: "comment-1",
+          comment: "Needs review",
+          commentedBy: { name: "Reviewer", email: "reviewer@example.com" },
+          createdAt: 0,
+          lastUpdatedAt: 0,
+          isEdited: false,
+          internalDetail: "drop",
+        }],
+        nextRequest: { cursor: "comments-next" },
+        last: false,
+      })
+      .mockResolvedValueOnce({ comments: [], nextRequest: { cursor: "ignored-on-last-page" }, last: true })
+      .mockResolvedValueOnce({
+        events: [{
+          entityId: "task-execution-1",
+          entityType: "Task",
+          type: "Status",
+          eventMetadata: { from: "", to: "IN_PROGRESS" },
+          createdBy: { name: "Actor", email: "actor@example.com" },
+          createdAt: 0,
+          internalDetail: "drop",
+        }],
+        nextRequest: { cursor: "events-next" },
+        last: false,
+      });
+
+    const invalidLimit = await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      filters: { task_execution_id: "task-execution-1", limit: 0 },
+    });
+    expect(invalidLimit.isError).toBe(true);
+    expect(resultText(invalidLimit)).toContain("limit must be an integer between 1 and 500");
+    expect(server.request).not.toHaveBeenCalled();
+
+    const comments = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      ...scope,
+      filters: { task_execution_id: "task-execution-1", cursor: "comments-current", limit: 1 },
+    }));
+    expect(comments).toEqual({
+      items: [{
+        commentId: "comment-1",
+        comment: "Needs review",
+        commentedBy: { name: "Reviewer", email: "reviewer@example.com" },
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        isEdited: false,
+      }],
+      pagination: { cursor: "comments-current", next_cursor: "comments-next", last: false },
+    });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/comment/summary",
+      params: { ...scopeQuery, cursor: "comments-current", limit: 1 },
+      retryPolicy: "safe",
+    });
+
+    const emptyComments = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      filters: { task_execution_id: "task-execution-1" },
+    }));
+    expect(emptyComments).toEqual({ items: [], total: 0, pagination: { last: true } });
+    expect(server.request.mock.calls[1]?.[0].params).toMatchObject({ limit: 20 });
+
+    const events = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_event",
+      ...scope,
+      filters: {
+        entity_type: "Task",
+        entity_id: "task-execution-1",
+        event_type: "Status",
+        cursor: "events-current",
+        limit: 2,
+      },
+    }));
+    expect(events).toEqual({
+      items: [{
+        entityId: "task-execution-1",
+        entityType: "Task",
+        type: "Status",
+        eventMetadata: { from: "", to: "IN_PROGRESS" },
+        createdBy: { name: "Actor", email: "actor@example.com" },
+        createdAt: 0,
+      }],
+      pagination: { cursor: "events-current", next_cursor: "events-next", last: false },
+    });
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/Task/events/task-execution-1",
+      params: { ...scopeQuery, eventType: "Status", cursor: "events-current", limit: 2 },
+      retryPolicy: "safe",
+    });
+  });
+
+  it("compacts release tasks without dropping action IDs or false values", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      tasks: [{
+        identifier: "task-1",
+        name: "Manual approval",
+        status: "TODO",
+        required: false,
+        userGroups: [],
+        expectedDuration: "1h",
+        taskExecutionId: "task-execution-1",
+        execute: { large: "configuration" },
+        internalDetail: "drop",
+      }],
+      last: true,
+    });
+    const result = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task",
+      filters: { release_id: "release-1" },
+    }));
+    expect(result.items[0]).toMatchObject({
+      identifier: "task-1",
+      required: false,
+      userGroups: [],
+      taskExecutionId: "task-execution-1",
+    });
+    expect(result.items[0]).not.toHaveProperty("execute");
+    expect(result.items[0]).not.toHaveProperty("internalDetail");
+  });
+
+  it("requires destructive confirmation and deletes the selected comment", async () => {
+    const server = makePublicServer();
+    const args = {
+      resource_type: "release_execution_task_comment",
+      resource_id: "comment-1",
+      ...scope,
+    };
+    const prompt = await server.call("harness_delete", args, false);
+    expect(confirmationMessage(prompt)).toContain("This is destructive and cannot be undone");
+    expect(server.request).not.toHaveBeenCalled();
+
+    const result = await server.call("harness_delete", args);
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(parseToolResult(result)).toMatchObject({ deleted: true, resource_id: "comment-1" });
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/orchestration/execution/task/comment/comment-1",
+      params: scopeQuery,
+      body: undefined,
+      retryPolicy: "do_not_retry",
+    }));
+  });
+});
+
+const TASK_STATUSES_FOR_TEST = ["TODO", "IN_PROGRESS", "SUCCEEDED", "FAILED", "BLOCKED"] as const;
 
 describe("release-management extractors", () => {
   it("releaseGetExtract flattens releaseInfo envelope", () => {
