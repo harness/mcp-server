@@ -1,6 +1,6 @@
 import { encodePathSegment } from "../../utils/path.js";
-import type { ToolsetDefinition, BodySchema } from "../types.js";
-import { passthrough, fmeListExtract, fmeGetExtract, fmeV4PaginatedListExtract, fmeV4EntityExtract, fmeExperimentResultExtract, fmeActionExtract } from "../extractors.js";
+import type { ToolsetDefinition, BodySchema, BodyFieldSpec, ParamsSchema, PathBuilderConfig, PreflightContext } from "../types.js";
+import { passthrough, fmeListExtract, fmeGetExtract, fmeV4PaginatedListExtract, fmeV4EntityExtract, fmeExperimentResultExtract, fmeExperimentSummaryExtract, fmeRawDataListExtract, fmeActionExtract } from "../extractors.js";
 import { isFmeHarnessNativeSelected, logFmeDeprecation, requireFmeIdentifier, requireHarnessNativeSegmentScope, resolveFmeDualMode } from "../scope-utils.js";
 
 // The confirmed Harness-native FME v4 API (/fme/api/v4/...) does not use the
@@ -171,6 +171,260 @@ function compactFmeExperiment(item: Record<string, unknown>): Record<string, unk
   return slim;
 }
 
+function compactFmeFeatureFlagDefinition(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of [
+    "id",
+    "featureFlag",
+    "environment",
+    "defaultTreatment",
+    "baselineTreatment",
+    "trafficAllocation",
+    "isKilled",
+    "killed",
+    "prerequisites",
+    "flagSets",
+    "createdAt",
+    "updatedAt",
+    "modifiedAt",
+    "openInHarness",
+  ]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
+function compactFmeSegment(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of [
+    "id",
+    "name",
+    "description",
+    "segmentType",
+    "trafficType",
+    "status",
+    "tags",
+    "owners",
+    "createdAt",
+    "updatedAt",
+    "modifiedAt",
+    "openInHarness",
+  ]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
+function compactFmeSegmentDefinition(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of [
+    "id",
+    "segment",
+    "environment",
+    "segmentType",
+    "trafficType",
+    "description",
+    "status",
+    "createdAt",
+    "updatedAt",
+    "modifiedAt",
+    "openInHarness",
+  ]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
+const FME_CHANGE_REQUEST_STATUSES = ["REQUESTED", "SCHEDULED", "PROCESSING", "PUBLISHED", "REJECTED", "WITHDRAWN", "FAILED"] as const;
+const FME_CHANGE_REQUEST_FILTERS = ["ALL", "APPROVALS", "SUBMISSIONS"] as const;
+const FME_CHANGE_REQUEST_RESOURCE_TYPES = ["FEATURE_FLAG", "SEGMENT"] as const;
+
+// status and environment_id are repeatable query params (status=A&status=B). Accept an array or a
+// comma-separated string and normalize to a string[] so each value becomes its own query param.
+function toFmeQueryList(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const parts = (Array.isArray(raw) ? raw : String(raw).split(","))
+    .map((v) => (typeof v === "string" ? v.trim() : String(v)))
+    .filter((v) => v.length > 0);
+  return parts.length > 0 ? parts : undefined;
+}
+
+function requireFmeChangeRequestProjectScope(input: Record<string, unknown>, config: PathBuilderConfig): void {
+  requireHarnessNativeSegmentScope(
+    { ...input, org_id: input.org_id || config.HARNESS_ORG, project_id: input.project_id || config.HARNESS_PROJECT },
+    "fme_change_request",
+  );
+}
+
+/** Rejects missing, blank and non-string ids, and trims an accepted one in place so the request carries the trimmed value. */
+function requireFmeChangeRequestId(input: Record<string, unknown>, field: string): string {
+  const value = input[field];
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`fme_change_request: "${field}" is required and must be a non-empty string.`);
+  }
+  input[field] = value.trim();
+  return value.trim();
+}
+
+function resolveFmeChangeRequestRoute(input: Record<string, unknown>, config: PathBuilderConfig, suffix = ""): { path: string } {
+  requireFmeChangeRequestProjectScope(input, config);
+  const id = encodePathSegment(requireFmeChangeRequestId(input, "change_request_id"));
+  return { path: `/fme/api/v4/change-requests/${id}${suffix}` };
+}
+
+const FME_CHANGE_REQUEST_OPERATION_TYPES = ["CREATE", "UPDATE", "DELETE", "KILL", "RESTORE"] as const;
+const FME_CHANGE_REQUEST_OPERATIONS_WITH_CHANGE: readonly string[] = ["CREATE", "UPDATE"];
+
+function resolveFmeChangeRequestCreateRoute(input: Record<string, unknown>, config: PathBuilderConfig): { path: string } {
+  requireFmeChangeRequestProjectScope(input, config);
+  requireFmeChangeRequestId(input, "environment_id");
+  return { path: "/fme/api/v4/change-requests" };
+}
+
+function fmeChangeRequestCreateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = (input.body as Record<string, unknown> | undefined) ?? {};
+  const operationType = body.operationType;
+  if (typeof operationType !== "string" || !(FME_CHANGE_REQUEST_OPERATION_TYPES as readonly string[]).includes(operationType)) {
+    throw new Error(`fme_change_request.create: body.operationType is required (${FME_CHANGE_REQUEST_OPERATION_TYPES.join(" | ")}).`);
+  }
+  const resourceType = body.resourceType ?? "FEATURE_FLAG";
+  if (resourceType !== "FEATURE_FLAG") {
+    throw new Error("fme_change_request.create: only resourceType FEATURE_FLAG is supported.");
+  }
+  if (typeof body.resourceName !== "string" || body.resourceName.length === 0) {
+    throw new Error("fme_change_request.create: body.resourceName (the flag name) is required.");
+  }
+  const hasChange = body.change !== undefined && body.change !== null;
+  if (FME_CHANGE_REQUEST_OPERATIONS_WITH_CHANGE.includes(operationType) && !hasChange) {
+    throw new Error(`fme_change_request.create: body.change is required for operationType ${operationType}.`);
+  }
+  if (!FME_CHANGE_REQUEST_OPERATIONS_WITH_CHANGE.includes(operationType) && hasChange) {
+    throw new Error(`fme_change_request.create: body.change must not be sent for operationType ${operationType}.`);
+  }
+  if (hasChange) {
+    if (typeof body.change !== "object" || Array.isArray(body.change)) {
+      throw new Error(`fme_change_request.create: body.change must be an object for operationType ${operationType}.`);
+    }
+    const change = body.change as Record<string, unknown>;
+    if ("title" in change || "comment" in change) {
+      throw new Error("fme_change_request.create: put title/comment on body, not inside body.change.");
+    }
+    if (operationType === "UPDATE" && Object.keys(change).length === 0) {
+      throw new Error("fme_change_request.create: body.change must have at least one property for operationType UPDATE.");
+    }
+  }
+  if (body.approvers !== undefined && body.approvers !== null && !Array.isArray(body.approvers)) {
+    throw new Error("fme_change_request.create: body.approvers must be an array.");
+  }
+  return {
+    resourceType,
+    operationType,
+    resourceName: body.resourceName,
+    ...(hasChange ? { change: body.change } : {}),
+    ...(body.approvers != null ? { approvers: body.approvers } : {}),
+    ...(typeof body.title === "string" ? { title: body.title } : {}),
+    ...(typeof body.comment === "string" ? { comment: body.comment } : {}),
+  };
+}
+
+const fmeChangeRequestCreateSchema: BodySchema = {
+  description:
+    "Submit a change to a feature flag definition in one environment. Pass environment_id as a param. The environment's " +
+    "approval settings decide whether it is applied at once (PUBLISHED) or waits (REQUESTED).",
+  fields: [
+    { name: "operationType", type: "string", required: true, description: "CREATE | UPDATE | DELETE | KILL | RESTORE" },
+    { name: "resourceName", type: "string", required: true, description: "Feature flag name (not an id)" },
+    { name: "resourceType", type: "string", required: false, description: "FEATURE_FLAG (default; the only supported value)" },
+    {
+      name: "change",
+      type: "object",
+      required: false,
+      description:
+        "CREATE: the full definition, as in fme_feature_flag_definition create. UPDATE: a JSON Merge Patch, as in " +
+        "fme_feature_flag_definition update. Must be omitted for DELETE, KILL and RESTORE. No title/comment inside.",
+    },
+    {
+      name: "approvers",
+      type: "array",
+      required: false,
+      description:
+        "USER ({type:'USER', email|id}) or GROUP ({type:'GROUP', identifier}) approvers. Required when the environment " +
+        "requires approval; ignored when no gate applies; not allowed (422) under a pipeline gate.",
+      itemType: "object",
+    },
+    { name: "title", type: "string", required: false, description: "Optional short title" },
+    { name: "comment", type: "string", required: false, description: "Optional comment" },
+  ],
+};
+
+function fmeChangeRequestCreateNote(input: Record<string, unknown>): string | undefined {
+  const body = input.body as Record<string, unknown> | undefined;
+  const environmentId = typeof input.environment_id === "string" ? input.environment_id.trim() : "";
+  if (!body || typeof body.operationType !== "string" || typeof body.resourceName !== "string" || !environmentId) return undefined;
+  return (
+    `Submits a ${body.operationType} change request for feature flag "${body.resourceName}" in environment ` +
+    `${environmentId}. Where the environment has no approval gate it is applied at once (a DELETE removes the flag).`
+  );
+}
+
+function fmeChangeRequestApproveNote(input: Record<string, unknown>): string {
+  const id = typeof input.change_request_id === "string" ? input.change_request_id.trim() : "";
+  return (
+    `Approving change request${id ? ` "${id}"` : ""} applies it to its environment, including a flag DELETE, KILL or ` +
+    "RESTORE. Check the request with harness_get first."
+  );
+}
+
+function fmeChangeRequestActionBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = (input.body as Record<string, unknown> | undefined) ?? {};
+  return typeof body.comment === "string" ? { comment: body.comment } : {};
+}
+
+const fmeChangeRequestActionSchema: BodySchema = {
+  description: "Optional comment recorded with the action.",
+  fields: [
+    { name: "comment", type: "string", required: false, description: "Optional comment recorded with the action (max 480 chars)" },
+  ],
+};
+
+function applyFmeChangeRequestListQuery(input: Record<string, unknown>): void {
+  if (input.workspace_id) {
+    throw new Error("fme_change_request: Harness-native (org_id/project_id) only - pass org_id+project_id instead of workspace_id.");
+  }
+
+  const statuses = toFmeQueryList(input.status);
+  if (statuses) input.status = statuses;
+  else delete input.status;
+  const environmentIds = toFmeQueryList(input.environment_id);
+  if (environmentIds) input.environment_id = environmentIds;
+  else delete input.environment_id;
+  // The API pages by offset; harness_list sends page (0-indexed) and size.
+  // `limit` and `size` both map to the limit query param and `limit` wins, so it sets the page size.
+  // The registry omits empty query values, so an empty limit must not shadow size.
+  if (input.limit === "" || input.limit === null) delete input.limit;
+  const page = Number(input.page);
+  if (input.offset === undefined && Number.isInteger(page) && page > 0) {
+    const pageSize = Number(input.limit ?? input.size);
+    if (!Number.isInteger(pageSize) || pageSize < 1) {
+      throw new Error("fme_change_request.list: pass size (or limit) together with page, or pass offset directly.");
+    }
+    input.offset = page * pageSize;
+  }
+  if (input.limit !== undefined) delete input.size;
+  // include_diff defaults to false server-side; send it only when true.
+  if (input.include_diff === true || input.include_diff === "true") input.include_diff = true;
+  else delete input.include_diff;
+
+  if (input.entity_type === "SEGMENT" && !input.segment_type) {
+    throw new Error(
+      `fme_change_request.list: segment_type is required when entity_type is SEGMENT (${FME_SEGMENT_KINDS.join(" | ")}).`,
+    );
+  }
+  if (input.segment_type && input.entity_type !== "SEGMENT") {
+    throw new Error("fme_change_request.list: segment_type is only allowed together with entity_type=SEGMENT.");
+  }
+}
+
 function resolveFmeCreateSegmentType(body: Record<string, unknown> | undefined): FmeSegmentKind {
   const primary = body?.segmentType;
   if (primary === undefined || primary === null || primary === "") {
@@ -258,6 +512,14 @@ const fmeSegmentDefinitionDeleteSchema: BodySchema = {
   ],
 };
 
+const fmeEnvironmentDeleteSchema: BodySchema = {
+  description: "Optional comment and/or title recorded with the delete, passed as params.body.",
+  fields: [
+    { name: "comment", type: "string", required: false, description: "Optional comment explaining the change" },
+    { name: "title", type: "string", required: false, description: "Optional short title for the change" },
+  ],
+};
+
 const fmeEnvironmentCreateSchema: BodySchema = {
   description:
     "Create an FME environment (Harness-native org_id+project_id only). name is required (max 15 characters). isProduction is optional (default false). production is accepted as an alias for isProduction.",
@@ -320,6 +582,80 @@ const fmeTrafficTypeCreateSchema: BodySchema = {
   ],
 };
 
+const fmeSdkApiKeyWriteParamsSchema: ParamsSchema = {
+  fields: [{ name: "environment_id", required: true, description: "Environment for the SDK API key. Pass environment_id in params." }],
+};
+
+const fmeSdkApiKeyCreateSchema: BodySchema = {
+  description: "Create a server-side or client-side SDK API key in one environment. Pass environment_id in params, not in the body. The generated key is returned only by this create operation.",
+  fields: [
+    { name: "name", type: "string", required: true, description: "Non-blank key name. The backend rejects names containing %, /, \\, control characters, or exactly . or .." },
+    { name: "type", type: "string", required: true, description: "Required. SERVER_SIDE or CLIENT_SIDE." },
+    { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters)" },
+    { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters)" },
+  ],
+};
+
+const fmeSdkApiKeyDeleteSchema: BodySchema = {
+  description: "Optional title and comment for the delete, passed as params.body. Pass environment_id in params, not in params.body.",
+  fields: [
+    { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters)" },
+    { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters)" },
+  ],
+};
+
+function compactFmeSdkApiKey(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of ["name", "type", "environmentId", "createdAt"]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
+function applyFmeSdkApiKeyListPaging(input: Record<string, unknown>): void {
+  if (input.offset !== undefined || input.page === undefined) return;
+  const page = Number(input.page);
+  const limit = Number(input.limit ?? input.size ?? 20);
+  if (!Number.isInteger(page) || page < 0 || !Number.isInteger(limit) || limit < 1) {
+    throw new Error("fme_sdk_api_key.list: page must be a non-negative integer and size/limit must be a positive integer.");
+  }
+  input.offset = page * limit;
+}
+
+function fmeSdkApiKeyDeleteNote(input: Record<string, unknown>): string | undefined {
+  const keyName = typeof input.sdk_api_key_name === "string" && input.sdk_api_key_name.trim() ? input.sdk_api_key_name : "";
+  const environment = typeof input.environment_id === "string" && input.environment_id.trim() ? input.environment_id : "";
+  if (!keyName || !environment) return undefined;
+  const parts = [`environment ${JSON.stringify(environment)}`];
+  if (typeof input.project_id === "string" && input.project_id) parts.unshift(`project ${JSON.stringify(input.project_id)}`);
+  if (typeof input.org_id === "string" && input.org_id) parts.unshift(`org ${JSON.stringify(input.org_id)}`);
+  return `Delete SDK API key ${JSON.stringify(keyName)} in ${parts.join(", ")}. This is destructive and cannot be undone.`;
+}
+
+async function fmeSdkApiKeyDeleteScopePrefetch(ctx: PreflightContext): Promise<void> {
+  if (ctx.input.resource_scope !== "project") return;
+  if (!ctx.input.org_id) ctx.input.org_id = ctx.registry.orgId;
+  if (!ctx.input.project_id) ctx.input.project_id = ctx.registry.projectId;
+}
+
+function resolveNativeOnlySdkApiKeyRoute(
+  input: Record<string, unknown>,
+  config: PathBuilderConfig,
+  opts: { collection?: boolean; environmentRequired?: boolean } = {},
+) {
+  const scopedInput = input.resource_scope === "project"
+    ? { ...input, org_id: input.org_id || config.HARNESS_ORG, project_id: input.project_id || config.HARNESS_PROJECT }
+    : input;
+  requireHarnessNativeSegmentScope(scopedInput, "fme_sdk_api_key");
+  if (opts.environmentRequired !== false) {
+    requireFmeIdentifier(input, "environment_id", "fme_sdk_api_key");
+  }
+  const path = opts.collection
+    ? "/fme/api/v4/sdk-api-keys"
+    : `/fme/api/v4/sdk-api-keys/${encodePathSegment(requireFmeIdentifier(input, "sdk_api_key_name", "fme_sdk_api_key"))}`;
+  return { path, product: "harness" as const, scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS };
+}
+
 function resolveNativeOnlyTrafficTypeRoute(input: Record<string, unknown>, operation: string, opts: { collection?: boolean } = {}) {
   const mode = resolveFmeDualMode(input, "fme_traffic_type");
   if (mode.mode === "legacy") {
@@ -333,8 +669,18 @@ function resolveNativeOnlyTrafficTypeRoute(input: Record<string, unknown>, opera
   return { path, product: "harness" as const, scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS };
 }
 
+// Nested prerequisites shape shared by definition create and update.
+const fmePrerequisiteFeatureFlagsField: BodyFieldSpec = {
+  name: "featureFlags",
+  type: "array",
+  required: true,
+  itemType: "object",
+  description:
+    "Parent flags, each {flagName: string, acceptedTreatments: string[]}. flagName is an existing flag in the same project and traffic type with a definition in this environment; acceptedTreatments lists one or more of that parent's treatment names. [] means no prerequisites.",
+};
+
 const fmeFeatureFlagDefinitionCreateSchema: BodySchema = {
-  description: "Create a feature flag definition in a specific environment (initial treatments, rules, and default rule required)",
+  description: "Create a feature flag definition in a specific environment (initial treatments, rules, and default rule required; optional prerequisites in Harness-native mode)",
   fields: [
     { name: "treatments", type: "array", required: true, description: "Array of treatment objects with name (string) and optional configurations (JSON string). Required.", itemType: "object" },
     { name: "defaultTreatment", type: "string", required: true, description: "The treatment to serve when no rules match or the flag is killed. Must match a treatment name. Required." },
@@ -344,11 +690,19 @@ const fmeFeatureFlagDefinitionCreateSchema: BodySchema = {
     { name: "trafficAllocation", type: "number", required: false, description: "Percentage of traffic to include (0–100)" },
     { name: "comment", type: "string", required: false, description: "Comment describing the change" },
     { name: "title", type: "string", required: false, description: "Harness-native mode only. Optional definition title." },
+    {
+      name: "prerequisites",
+      type: "object",
+      required: false,
+      description:
+        "Harness-native mode only. Parent flags that must each serve one of their accepted treatments before this flag evaluates its rules; otherwise this flag serves its defaultTreatment. Not a targeting-rule dependency matcher. Shape: {featureFlags: [{flagName, acceptedTreatments}]}. Omit for none. The API rejects null, {}, unknown parents or treatments, self-references, cycles and over-limit count or depth. SDKs without prerequisite support ignore it.",
+      fields: [fmePrerequisiteFeatureFlagsField],
+    },
   ],
 };
 
 const fmeFeatureFlagDefinitionUpdateSchema: BodySchema = {
-  description: "Update a feature flag definition in a specific environment (treatments, rules, targeting, traffic allocation)",
+  description: "Update a feature flag definition in a specific environment (treatments, rules, targeting, traffic allocation, prerequisites)",
   fields: [
     { name: "treatments", type: "array", required: false, description: "Array of treatment objects with name (string) and optional configurations (JSON string)", itemType: "object" },
     { name: "defaultTreatment", type: "string", required: false, description: "The treatment to serve when no rules match or the flag is killed" },
@@ -358,6 +712,14 @@ const fmeFeatureFlagDefinitionUpdateSchema: BodySchema = {
     { name: "trafficAllocation", type: "number", required: false, description: "Percentage of traffic to include (0–100)" },
     { name: "comment", type: "string", required: false, description: "Comment describing the change" },
     { name: "title", type: "string", required: false, description: "Harness-native mode only. Optional definition title." },
+    {
+      name: "prerequisites",
+      type: "object",
+      required: false,
+      description:
+        "Harness-native mode only. Replaces the whole prerequisite list. Omit to keep the current prerequisites; send {featureFlags: []} to remove all; to remove one, send the remaining entries. null and {} are rejected (not a clear). Same shape and validation as create.",
+      fields: [fmePrerequisiteFeatureFlagsField],
+    },
   ],
 };
 
@@ -390,6 +752,11 @@ const fmeSegmentUpdateSchema: BodySchema = {
   ],
 };
 
+const segmentKeyParams = [
+  { name: "segment_name", required: true, description: "Name of the STANDARD segment" },
+  { name: "environment_id", required: true, description: "Environment containing the definition" },
+];
+
 const fmeSegmentDefinitionKeysAddSchema: BodySchema = {
   description: "Add or replace membership keys on a segment definition. Body.keys is required (empty allowed only with replace=true). Optional comment/title.",
   fields: [
@@ -417,25 +784,26 @@ function pickTitleComment(body: unknown): Record<string, unknown> {
   };
 }
 
-function fmeSegmentDefinitionKeysBody(input: Record<string, unknown>, opts: { requireNonEmpty: boolean }): Record<string, unknown> {
-  const body = input.body as Record<string, unknown> | undefined;
-  const keys = body?.keys;
-  const replace = input.replace === true || input.replace === "true";
-  if (!Array.isArray(keys) || (opts.requireNonEmpty && keys.length === 0)) {
-    throw new Error(
-      opts.requireNonEmpty
-        ? "fme_segment_definition.remove_keys requires body.keys with at least one key."
-        : "fme_segment_definition.add_keys requires body.keys (array; empty only when replace=true).",
-    );
+function validateSegmentKeys(input: Readonly<Record<string, unknown>>, action: "add_keys" | "remove_keys"): void {
+  const { replace } = input;
+  if (action === "add_keys" && replace !== undefined && typeof replace !== "boolean" && replace !== "true" && replace !== "false") {
+    throw new Error("fme_segment_definition.add_keys: params.replace must be true or false.");
   }
-  if (!opts.requireNonEmpty && keys.length === 0 && !replace) {
-    throw new Error("fme_segment_definition.add_keys requires body.keys (array; empty only when replace=true).");
+  const keys = (input.body as Record<string, unknown> | undefined)?.keys;
+  const canClear = action === "add_keys" && (replace === true || replace === "true");
+  if (!Array.isArray(keys) || (!canClear && keys.length === 0)) {
+    throw new Error(action === "remove_keys"
+      ? "fme_segment_definition.remove_keys requires body.keys with at least one key."
+      : "fme_segment_definition.add_keys requires body.keys (array; empty only when replace=true).");
   }
-  return {
-    keys,
-    ...(body?.comment !== undefined ? { comment: body.comment } : {}),
-    ...(body?.title !== undefined ? { title: body.title } : {}),
-  };
+  if (keys.length > 10_000 || keys.some((key) => typeof key !== "string")) {
+    throw new Error(`fme_segment_definition.${action}: body.keys must contain at most 10000 strings.`);
+  }
+}
+
+function fmeSegmentDefinitionKeysBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body as Record<string, unknown>;
+  return { keys: body.keys, ...pickTitleComment(body) };
 }
 
 const fmeSegmentDefinitionCreateSchema: BodySchema = {
@@ -630,6 +998,19 @@ function resolveNativeOnlyDefinitionRoute(
   };
 }
 
+// The legacy Split.io definition API (SplitExternal) is @JsonIgnoreProperties(ignoreUnknown = true),
+// so prerequisites sent in workspace_id mode would be silently dropped with a 200 instead of
+// rejected. Fail fast before any request is sent.
+function fmeFeatureFlagDefinitionBody(input: Record<string, unknown>, operation: "create" | "update"): unknown {
+  const prerequisites = (input.body as Record<string, unknown> | null | undefined)?.prerequisites;
+  if (prerequisites !== undefined && !isFmeHarnessNativeSelected(input, "fme_feature_flag_definition")) {
+    throw new Error(
+      `fme_feature_flag_definition.${operation}: prerequisites requires org_id+project_id (not supported with deprecated workspace_id).`,
+    );
+  }
+  return input.body;
+}
+
 export const featureFlagsToolset: ToolsetDefinition = {
   name: "feature-flags",
   displayName: "Feature Management & Experimentation",
@@ -770,7 +1151,12 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           routeResolver: (input) => resolveNativeOnlyEnvironmentRoute(input, "delete"),
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          bodyBuilder: (input) => {
+            const picked = pickTitleComment(input.body);
+            return Object.keys(picked).length > 0 ? picked : undefined;
+          },
           responseExtractor: passthrough,
+          bodySchema: fmeEnvironmentDeleteSchema,
           description:
             "Delete (archive) an environment by environment_id (Harness-native only). Returns 400 hasDependents while SDK API keys, flags, or segments still target it. Create via EnvironmentStarterKit always provisions client/server API keys, so a brand-new environment cannot be deleted until those keys are removed.",
         },
@@ -898,7 +1284,8 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: passthrough,
           bodySchema: fmeFeatureFlagDeleteSchema,
-          description: "Delete a feature flag from a workspace (legacy) or org_id+project_id-scoped project (Harness-native)",
+          description:
+            "Delete a feature flag from a workspace (legacy) or org_id+project_id-scoped project (Harness-native). Blocked while active definitions or ACTIVE fme_experiment runs remain.",
         },
         update: {
           method: "PATCH",
@@ -1092,7 +1479,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           },
           responseExtractor: fmeActionExtract,
           actionDescription:
-            "Archive a feature flag. Requires feature_flag_name, plus workspace_id (legacy) or org_id+project_id (Harness-native). Subject to OPA policy checks (409 on failure). Optional comment/title recorded with the change.",
+            "Archive a feature flag. Requires feature_flag_name, plus workspace_id (legacy) or org_id+project_id (Harness-native). Blocked by ACTIVE fme_experiment runs (parent_type='FEATURE_FLAG') and subject to OPA policy checks (409 on failure). Optional comment/title recorded with the change.",
           bodySchema: fmeFeatureFlagArchiveSchema,
         },
         unarchive: {
@@ -1136,10 +1523,11 @@ export const featureFlagsToolset: ToolsetDefinition = {
       scopeOptional: true,
       identifierFields: ["workspace_id", "environment_id", "feature_flag_name"],
       product: "fme",
+      compactItem: compactFmeFeatureFlagDefinition,
       listFilterFields: [
         { name: "feature_flag_name", description: "Feature flag name whose definitions to list. Required.", required: true },
         { name: "offset", description: "Pagination offset (default 0)", type: "number" },
-        { name: "limit", description: "Page size (default 100, max 100)", type: "number" },
+        { name: "limit", description: "Page size (default 100, max 100; overrides harness_list size)", type: "number" },
       ],
       operations: {
         list: {
@@ -1147,10 +1535,10 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           routeResolver: (input) => resolveNativeOnlyDefinitionRoute(input, "list", { collection: true }),
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { feature_flag_name: "feature_flag_name", offset: "offset", limit: "limit" },
-          responseExtractor: passthrough,
+          queryParams: { feature_flag_name: "feature_flag_name", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
           description:
-            "List feature flag definitions for a flag across environments (org_id+project_id only). Requires feature_flag_name. Pagination uses offset and limit (default 100, max 100). Do not pass environment_id.",
+            "List feature flag definitions for a flag across environments (org_id+project_id only). Requires feature_flag_name. Pagination uses offset and limit (harness_list size maps to limit; pass compact=false to inspect rules and treatments). Killed definitions (isKilled: true) serve defaultTreatment rather than defaultRule; environments without a definition return 'control'. Do not pass environment_id.",
         },
         get: {
           method: "GET",
@@ -1173,7 +1561,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           queryParams: { environment_id: "environment_id" },
           responseExtractor: passthrough,
           description:
-            "Get a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
+            "Get a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation). Native responses include prerequisites ({featureFlags: []} when none). Killed definitions (isKilled: true) serve defaultTreatment rather than defaultRule; environments without a definition return 404 and evaluate to 'control'. Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
         },
         create: {
           method: "POST",
@@ -1194,11 +1582,11 @@ export const featureFlagsToolset: ToolsetDefinition = {
             environment_id: "environmentId",
           },
           queryParams: { environment_id: "environment_id" },
-          bodyBuilder: (input) => input.body,
+          bodyBuilder: (input) => fmeFeatureFlagDefinitionBody(input, "create"),
           responseExtractor: passthrough,
           bodySchema: fmeFeatureFlagDefinitionCreateSchema,
           description:
-            "Create a feature flag definition in a specific environment. Requires treatments (array of treatment objects), defaultTreatment (string matching a treatment name), and defaultRule (array of bucket objects). Optional: rules, baselineTreatment, trafficAllocation, comment, title (Harness-native only). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
+            "Create a feature flag definition in a specific environment. Requires treatments (array of treatment objects), defaultTreatment (string matching a treatment name), and defaultRule (array of bucket objects). Optional: rules, baselineTreatment, trafficAllocation, comment; title and prerequisites are Harness-native only. Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id.",
         },
         update: {
           method: "PUT",
@@ -1225,11 +1613,11 @@ export const featureFlagsToolset: ToolsetDefinition = {
             environment_id: "environmentId",
           },
           queryParams: { environment_id: "environment_id" },
-          bodyBuilder: (input) => input.body,
+          bodyBuilder: (input) => fmeFeatureFlagDefinitionBody(input, "update"),
           responseExtractor: passthrough,
           bodySchema: fmeFeatureFlagDefinitionUpdateSchema,
           description:
-            "Update a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation, baseline treatment). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id. Native update is JSON Merge Patch: omit a field to leave it unchanged; treatments/rules/defaultRule are omit-to-keep but reject explicit null (not clearable). Legacy update is a full replace.",
+            "Update a feature flag definition in a specific environment (treatments, rules, default rule, traffic allocation, baseline treatment). Requires feature_flag_name and environment_id. Pass org_id+project_id (preferred) or deprecated workspace_id. Native update is JSON Merge Patch: omit a field to leave it unchanged; treatments/rules/defaultRule are omit-to-keep but reject explicit null (not clearable). prerequisites: omit to keep, {featureFlags: []} to clear, full list to replace. Legacy update is a full replace.",
         },
         delete: {
           method: "DELETE",
@@ -1555,6 +1943,78 @@ export const featureFlagsToolset: ToolsetDefinition = {
         },
       },
     },
+    // ── FME SDK API Keys ──────────────────────────────────────────────────
+    {
+      resourceType: "fme_sdk_api_key",
+      displayName: "FME SDK API Key",
+      description:
+        "Server-side or client-side SDK credential in one environment, using Harness-native org_id+project_id scope. Create and delete require params.environment_id; list and delete never return the credential, and create returns it once.",
+      toolset: "feature-flags",
+      scope: "project",
+      scopeOptional: true,
+      identifierFields: ["environment_id", "sdk_api_key_name"],
+      compactItem: compactFmeSdkApiKey,
+      listFilterFields: [
+        { name: "environment_id", description: "Filter to one environment. Pass in params; required for create and delete." },
+        { name: "type", description: "Optional key-type filter: SERVER_SIDE | CLIENT_SIDE. Omit to return both.", enum: ["SERVER_SIDE", "CLIENT_SIDE"] },
+        { name: "offset", description: "Pagination offset (default 0). If omitted, harness_list page maps to page × limit.", type: "number" },
+        { name: "limit", description: "Page size (default 20, max 100)", type: "number" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          routeResolver: (input, config) => resolveNativeOnlySdkApiKeyRoute(input, config, { collection: true, environmentRequired: false }),
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          inputNormalizer: applyFmeSdkApiKeyListPaging,
+          queryParams: { environment_id: "environment_id", type: "type", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
+          description: "List server-side and client-side SDK API keys with non-sensitive metadata. Optional environment_id, type, offset, and limit. Without environment_id, view permission is required on every environment in the project (else 403); pass environment_id to avoid that requirement.",
+        },
+        create: {
+          method: "POST",
+          path: "",
+          routeResolver: (input, config) => resolveNativeOnlySdkApiKeyRoute(input, config, { collection: true }),
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          paramsSchema: fmeSdkApiKeyWriteParamsSchema,
+          queryParams: { environment_id: "environment_id" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => {
+            const body = input.body as Record<string, unknown> | undefined;
+            return {
+              name: body?.name,
+              type: body?.type,
+              ...(body?.title !== undefined ? { title: body.title } : {}),
+              ...(body?.comment !== undefined ? { comment: body.comment } : {}),
+            };
+          },
+          responseExtractor: fmeV4EntityExtract,
+          bodySchema: fmeSdkApiKeyCreateSchema,
+          description: "Create an SDK API key with environment_id in params. Body requires name and type (SERVER_SIDE or CLIENT_SIDE). Optional title is limited to 120 characters and comment to 480. Returns the generated credential only once. Returns 402 when the account is in read-only mode. Can return 404 when the SDK-key write gate is off. Names are unique across the account, so 409 can come from another project.",
+        },
+        delete: {
+          method: "DELETE",
+          path: "",
+          routeResolver: (input, config) => resolveNativeOnlySdkApiKeyRoute(input, config),
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          confirmNote: fmeSdkApiKeyDeleteNote,
+          confirmPrefetch: fmeSdkApiKeyDeleteScopePrefetch,
+          paramsSchema: fmeSdkApiKeyWriteParamsSchema,
+          queryParams: { environment_id: "environment_id" },
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => {
+            const body = input.body as Record<string, unknown> | undefined;
+            return {
+              ...(body?.title !== undefined ? { title: body.title } : {}),
+              ...(body?.comment !== undefined ? { comment: body.comment } : {}),
+            };
+          },
+          responseExtractor: passthrough,
+          bodySchema: fmeSdkApiKeyDeleteSchema,
+          description: "Delete an SDK API key by sdk_api_key_name with environment_id in params. Ambiguous duplicate names in that environment return 400 without mutation. Can return 404 when the SDK-key write gate is off.",
+        },
+      },
+    },
     // ── FME Traffic Types ─────────────────────────────────────────────────
     {
       resourceType: "fme_traffic_type",
@@ -1754,16 +2214,17 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_segment",
       displayName: "FME Segment",
       description:
-        "FME segment (STANDARD, LARGE, or RULE_BASED). Harness-native only (org_id+project_id). Supports list, get, create, update, and delete. list/get/update/delete require segment_type (one kind per call). Create requires name, trafficType, and segmentType. Update can change description, tags, and owners.",
+        "FME segment (STANDARD, LARGE, or RULE_BASED). Harness-native only (org_id+project_id). Supports list, get, create, update, and delete. list/get/update/delete require segment_type (one kind per call). Create requires name, trafficType, and segmentType. Update changes description, tags, and owners. Delete enforces 400 hasDependents server-side; FME v4 has no reverse-dependency query endpoint for membership edits.",
       toolset: "feature-flags",
       scope: "project",
       scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
       identifierFields: ["segment_name"],
+      compactItem: compactFmeSegment,
       listFilterFields: [
         { name: "segment_type", description: "Required. One kind per list call: STANDARD | LARGE | RULE_BASED.", enum: [...FME_SEGMENT_KINDS], required: true },
         { name: "status", description: "Optional list filter: ACTIVE | ARCHIVED. Omit for the default.", enum: [...FME_SEGMENT_STATUSES] },
         { name: "offset", description: "Pagination offset", type: "number" },
-        { name: "limit", description: "Page size (max 100, default 100)", type: "number" },
+        { name: "limit", description: "Page size (max 100, default 100; overrides harness_list size)", type: "number" },
       ],
       operations: {
         list: {
@@ -1776,9 +2237,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
             return { path: "/fme/api/v4/segments" };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { segment_type: "segment_type", status: "status", offset: "offset", limit: "limit" },
-          responseExtractor: passthrough,
-          description: "List segments of one kind. Requires filters.segment_type (STANDARD | LARGE | RULE_BASED). Optional filters.status (ACTIVE | ARCHIVED), offset, and limit.",
+          queryParams: { segment_type: "segment_type", status: "status", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
+          description: "List segments of one kind. Requires filters.segment_type (STANDARD | LARGE | RULE_BASED). Optional filters.status (ACTIVE | ARCHIVED), offset, and limit (harness_list size maps to limit).",
         },
         get: {
           method: "GET",
@@ -1882,16 +2343,17 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_segment_definition",
       displayName: "FME Segment Definition",
       description:
-        "Environment-specific segment definition. Harness-native only (org_id+project_id). list, get, create, update (description), delete, and execute list_keys/add_keys/remove_keys. Delete fails with hasDependents while keys remain.",
+        "Environment-specific segment definition. Harness-native only (org_id+project_id). list, get, create, update (description), delete, and execute list_keys/add_keys/remove_keys (STANDARD keys only; RULE_BASED matcher bodies are not exposed on v4). Delete fails with hasDependents while keys remain.",
       toolset: "feature-flags",
       scope: "project",
       scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
       identifierFields: ["segment_name", "environment_id"],
+      compactItem: compactFmeSegmentDefinition,
       listFilterFields: [
         { name: "environment_id", description: "FME environment ID (get from fme_environment)", required: true },
         { name: "status", description: "Optional list filter: ACTIVE | ARCHIVED.", enum: [...FME_SEGMENT_STATUSES] },
         { name: "offset", description: "Pagination offset", type: "number" },
-        { name: "limit", description: "Page size (max 100, default 100)", type: "number" },
+        { name: "limit", description: "Page size (max 100, default 100; overrides harness_list size)", type: "number" },
       ],
       operations: {
         list: {
@@ -1903,9 +2365,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
             return { path: "/fme/api/v4/segment-definitions" };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { environment_id: "environment_id", status: "status", offset: "offset", limit: "limit" },
-          responseExtractor: passthrough,
-          description: "List segment definitions in an environment, with pagination (offset/limit, max 100) and an optional status filter.",
+          queryParams: { environment_id: "environment_id", status: "status", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
+          description: "List segment definitions in an environment, with pagination (offset/limit, max 100; harness_list size maps to limit) and an optional status filter.",
         },
         get: {
           method: "GET",
@@ -1993,6 +2455,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
             return { path: `/fme/api/v4/segment-definitions/${segmentName}/keys` };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
+          paramsSchema: { fields: segmentKeyParams },
           queryParams: { environment_id: "environment_id", offset: "offset", limit: "limit" },
           responseExtractor: passthrough,
           actionDescription:
@@ -2007,14 +2470,24 @@ export const featureFlagsToolset: ToolsetDefinition = {
             requireFmeIdentifier(input, "environment_id", "fme_segment_definition");
             return { path: `/fme/api/v4/segment-definitions/${segmentName}/keys` };
           },
-          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry", destructiveWhen: "replace" },
+          validateInput: (input) => validateSegmentKeys(input, "add_keys"),
+          confirmNote: (input) => input.replace === true || input.replace === "true"
+            ? "Replace the entire segment membership. Any key not in the new set will be removed."
+            : undefined,
           skipScopeBodyInjection: true,
+          paramsSchema: {
+            fields: [
+              ...segmentKeyParams,
+              { name: "replace", required: false, description: "Boolean. True replaces all membership; false (default) appends." },
+            ],
+          },
           queryParams: { environment_id: "environment_id", replace: "replace" },
-          bodyBuilder: (input) => fmeSegmentDefinitionKeysBody(input, { requireNonEmpty: false }),
+          bodyBuilder: fmeSegmentDefinitionKeysBody,
           responseExtractor: passthrough,
           bodySchema: fmeSegmentDefinitionKeysAddSchema,
           actionDescription:
-            "Add membership keys to a segment definition. Requires org_id, project_id, segment_name, environment_id, and body.keys. Pass replace=true to replace the full key set (empty keys allowed only then). Optional body comment/title.",
+            "Add membership keys to a segment definition. Requires org_id, project_id, segment_name, environment_id, and body.keys. Pass replace=true for destructive full replacement (empty keys clear all members). Optional body comment/title.",
         },
         remove_keys: {
           method: "POST",
@@ -2028,7 +2501,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           skipScopeBodyInjection: true,
           queryParams: { environment_id: "environment_id" },
-          bodyBuilder: (input) => fmeSegmentDefinitionKeysBody(input, { requireNonEmpty: true }),
+          paramsSchema: { fields: segmentKeyParams },
+          validateInput: (input) => validateSegmentKeys(input, "remove_keys"),
+          bodyBuilder: fmeSegmentDefinitionKeysBody,
           responseExtractor: passthrough,
           bodySchema: fmeSegmentDefinitionKeysRemoveSchema,
           actionDescription:
@@ -2497,27 +2972,198 @@ export const featureFlagsToolset: ToolsetDefinition = {
           // compact whitelist, so skip compaction rather than gutting the row to {metricId, category}.
           skipCompact: true,
           description:
-            "List evaluated metric results for an experiment's latest calculation run. One MetricResult per (metric, " +
-            "comparison treatment) pair. If the experiment has never been calculated, or a filtered metric id doesn't " +
-            "exist on the experiment, returns 200 with a partial/empty result. No environment_id filter — the " +
-            "experiment has exactly one environment (see fme_experiment.environment).",
+            "List latest metric results ({items, total, calculatedAt}), one row per (metric, comparison treatment). " +
+            "metricResultState holds the multiple-comparison-adjusted decision (SUCCESS, FAILURE, INSUFFICIENT_SAMPLE, WAITING_NORMALITY, NO_DATA_*, FAILED_METRIC; do not recompute p-values). " +
+            "Match non-null calculatedAt with summary before interpreting direction. Never-calculated or unknown filtered metric IDs return 200 partial/empty. No environment_id filter (see fme_experiment.environment).",
         },
       },
       executeActions: {
         summary: {
           method: "GET",
           path: "",
+          paramsSchema: { fields: [{ name: "experiment_id", required: true, description: "Experiment ID" }] },
           routeResolver: (input) => {
             requireHarnessNativeSegmentScope(input, "fme_experiment_result");
             const id = encodePathSegment(requireFmeIdentifier(input, "experiment_id", "fme_experiment_result"));
-            return { path: `/fme/api/v4/experiments/${id}/summary` };
+            return { path: `/fme/api/v4/experiments/${id}` };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
+          responseExtractor: fmeExperimentSummaryExtract,
+          actionDescription:
+            "Get the experiment's overall summary: {sampleCounts: [{treatment, count, srmState}], calculatedAt}. Needs " +
+            "Experiment VIEW only, not metric VIEW. Requires org_id, project_id, experiment_id. srmState is null for the baseline, BALANCED when valid, " +
+            "IMBALANCED on sample ratio mismatch (invalidates directional comparisons), or INSUFFICIENT_DATA. If never " +
+            "calculated, returns 200 with zero counts, srmState INSUFFICIENT_DATA per comparison treatment, and calculatedAt null.",
+        },
+      },
+    },
+    // ── FME Change Request (Harness-native only) ──
+    {
+      resourceType: "fme_change_request",
+      displayName: "FME Change Request",
+      description:
+        "Change requests (approval workflow items) for feature flag and segment changes. Harness-native only. list defaults " +
+        "to pending (REQUESTED) and is project-scoped (resource_scope='account' lists the account). create submits a flag " +
+        "change; get/approve/reject/withdraw take change_request_id. All but list need org_id + project_id. The API checks " +
+        "permission (403) and status (409).",
+      toolset: "feature-flags",
+      scope: "project",
+      supportedScopes: ["account", "project"],
+      scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
+      identifierFields: ["change_request_id"],
+      searchAliases: ["approval", "approvals", "change proposal", "pending approval"],
+      listFilterFields: [
+        {
+          name: "status",
+          description:
+            "Filter by one or more lifecycle statuses (array or comma-separated). Defaults to [REQUESTED] (pending approval); explicit values replace the default.",
+          enum: [...FME_CHANGE_REQUEST_STATUSES],
+        },
+        {
+          name: "filter",
+          description:
+            "APPROVALS = change requests where the caller is an approver (excludes the caller's own submissions); SUBMISSIONS = submitted by the caller; ALL (default) = both.",
+          enum: [...FME_CHANGE_REQUEST_FILTERS],
+        },
+        {
+          name: "environment_id",
+          description:
+            "Filter to one or more environment IDs (array or comma-separated; get from fme_environment). Each must belong to the project.",
+        },
+        {
+          name: "entity_type",
+          description: "Filter to one changed-entity kind. SEGMENT requires segment_type.",
+          enum: [...FME_CHANGE_REQUEST_RESOURCE_TYPES],
+        },
+        {
+          name: "segment_type",
+          description: "Segment kind. Required when entity_type=SEGMENT; not allowed otherwise.",
+          enum: [...FME_SEGMENT_KINDS],
+        },
+        {
+          name: "include_diff",
+          description:
+            "true adds diff {after, changes} to each item. Off by default: for flags diff.after is a full definition, so items can be as large as a flag definition.",
+          type: "boolean",
+        },
+        { name: "offset", description: "Pagination offset (default 0)", type: "number" },
+        { name: "limit", description: "Page size (1-100, default 100)", type: "number" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          routeResolver: (input) => {
+            applyFmeChangeRequestListQuery(input);
+            return { path: "/fme/api/v4/change-requests" };
+          },
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            status: "status",
+            filter: "filter",
+            environment_id: "environment_id",
+            entity_type: "resource_type",
+            segment_type: "segment_type",
+            include_diff: "include_diff",
+            offset: "offset",
+            size: "limit",
+            limit: "limit",
+          },
+          responseExtractor: fmeV4PaginatedListExtract,
+          // resourceName, resourceType, environment, createdBy and approvalConfig identify what a change
+          // request is about and who must act on it; the generic compact whitelist would drop all of them.
+          skipCompact: true,
+          description:
+            "List change requests (harness_list size maps to limit; pass offset directly via filters). Defaults to pending " +
+            "(REQUESTED) only. Each item has id, status, resourceType, resourceName, resourceId, segmentType (segments " +
+            "only), operationType, environment {id, name}, approvalConfig {approvers[] with per-approver status, " +
+            "reviewedBy, reviewedAt, comment}, title, comment, createdBy, createdAt, modifiedAt, publishedAt, " +
+            "publishedMetadata; fields may be null. diff only with include_diff=true. Use environment_id values " +
+            "from fme_environment.",
+        },
+        create: {
+          method: "POST",
+          path: "",
+          scope: "project",
+          routeResolver: (input, config) => resolveFmeChangeRequestCreateRoute(input, config),
+          // A DELETE submitted where no approval gate applies removes the flag at once, like fme_feature_flag_definition delete.
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          confirmNote: fmeChangeRequestCreateNote,
+          userFixableStatuses: [403, 409, 422],
+          queryParams: { environment_id: "environment_id" },
+          bodyBuilder: fmeChangeRequestCreateBody,
+          bodySchema: fmeChangeRequestCreateSchema,
+          responseExtractor: passthrough,
+          description:
+            "Submit a change request for a feature flag definition (org_id + project_id + environment_id required). " +
+            "Returns 201 with status REQUESTED (waits for approval or a pipeline) or PUBLISHED (no gate applied, or a " +
+            "KILL in an environment that allows direct kills: applied at once, and an open request on that flag is " +
+            "auto-rejected), plus diff and governance. Under human approval pass body.approvers; under a pipeline gate " +
+            "do not (422 approversNotAllowed). 409 pendingChangeConflict: an open request exists (its id is in the " +
+            "error). 422 governanceError: a policy blocked it. After a 500, check list/get before resubmitting.",
+        },
+        get: {
+          method: "GET",
+          path: "",
+          scope: "project",
+          routeResolver: (input, config) => resolveFmeChangeRequestRoute(input, config),
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          responseExtractor: passthrough,
+          description:
+            "Get one change request by change_request_id (org_id + project_id required), including each approver's " +
+            "status in approvalConfig.approvers, publishedMetadata once applied, and diff {after, changes} (the " +
+            "proposed state and its differences from the base). Use it to poll the final status after approve " +
+            "returns SCHEDULED or PROCESSING.",
+        },
+      },
+      executeActions: {
+        approve: {
+          method: "POST",
+          path: "",
+          scope: "project",
+          routeResolver: (input, config) => resolveFmeChangeRequestRoute(input, config, "/approve"),
+          // Approving can apply a pending flag DELETE.
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          confirmNote: fmeChangeRequestApproveNote,
+          userFixableStatuses: [403, 409, 422],
+          bodyBuilder: fmeChangeRequestActionBody,
           responseExtractor: passthrough,
           actionDescription:
-            "Get the experiment's overall summary: {sampleCounts: [{treatment, count, srmState}], calculatedAt}. Requires " +
-            "org_id, project_id, experiment_id. srmState is null for the baseline. If the experiment has never been " +
-            "calculated, returns 200 with zero counts, srmState INSUFFICIENT_DATA per comparison treatment, and calculatedAt null.",
+            "Approve a REQUESTED change request; the change is then applied. Requires org_id, project_id, " +
+            "change_request_id. Optional body comment. Returns the change request (status PUBLISHED, or SCHEDULED/" +
+            "PROCESSING while the apply is pending; poll get). 403: the caller is not a listed approver or is the " +
+            "submitter. 409 invalidState: not REQUESTED; 409 staleDefinition/hasDependents or 422: the apply failed (FAILED).",
+          bodySchema: fmeChangeRequestActionSchema,
+        },
+        reject: {
+          method: "POST",
+          path: "",
+          scope: "project",
+          routeResolver: (input, config) => resolveFmeChangeRequestRoute(input, config, "/reject"),
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          userFixableStatuses: [403, 409, 422],
+          bodyBuilder: fmeChangeRequestActionBody,
+          responseExtractor: passthrough,
+          actionDescription:
+            "Reject a REQUESTED change request (status REJECTED). Requires org_id, project_id, change_request_id. " +
+            "Optional body comment. 403: the caller is not a listed approver or is the submitter. 409 invalidState: " +
+            "the change request is not REQUESTED.",
+          bodySchema: fmeChangeRequestActionSchema,
+        },
+        withdraw: {
+          method: "POST",
+          path: "",
+          scope: "project",
+          routeResolver: (input, config) => resolveFmeChangeRequestRoute(input, config, "/withdraw"),
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          userFixableStatuses: [403, 409, 422],
+          bodyBuilder: fmeChangeRequestActionBody,
+          responseExtractor: passthrough,
+          actionDescription:
+            "Withdraw a REQUESTED or SCHEDULED change request (status WITHDRAWN). Requires org_id, project_id, " +
+            "change_request_id. Optional body comment. Allowed for the submitter and the environment's withdraw-allowed " +
+            "group (else 403). 409 invalidState: the change request is in any other status.",
+          bodySchema: fmeChangeRequestActionSchema,
         },
       },
     },
@@ -2580,6 +3226,111 @@ export const featureFlagsToolset: ToolsetDefinition = {
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           responseExtractor: passthrough,
           description: "Get a single event type by ID.",
+        },
+      },
+    },
+    // ── FME raw impressions and events (Harness-native only; read-only, list only) ──
+    // Spot checks over recent raw SDK data, not bulk export: one time window of at most 24h within
+    // the last 7 days, at most 500 rows, newest first, no pagination (hasMore says to narrow down).
+    {
+      resourceType: "fme_impression",
+      displayName: "FME Impression",
+      description:
+        "Recent raw impressions of one feature flag in one environment: who was evaluated, which treatment " +
+        "and rule they got, and when. Harness-native only (org_id + project_id). Read-only, list only. " +
+        "Use it to confirm a flag is being evaluated and each treatment is served. Window: default last " +
+        "hour, max 24h, within the last 7 days; at most 500 rows, newest first. Backed by /fme/api/v4/impressions.",
+      toolset: "feature-flags",
+      scope: "project",
+      scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
+      identifierFields: [],
+      listFilterFields: [
+        { name: "feature_flag_name", description: "Feature flag name (get from fme_feature_flag)", required: true },
+        { name: "environment_id", description: "Environment ID (get from fme_environment)", required: true },
+        { name: "start_time", description: "Inclusive window start, ISO-8601 (default: end_time minus 1 hour, not older than 7 days)" },
+        { name: "end_time", description: "Exclusive window end, ISO-8601 (default: now). Must be within the last 7 days; the window is at most 24 hours" },
+        { name: "treatment", description: "Only these treatments (array, up to 20)" },
+        { name: "key", description: "Only this matching key" },
+        { name: "limit", description: "Max rows, 1-500. Overrides harness_list size (default 20, max 100)", type: "number" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          routeResolver: (input) => {
+            requireHarnessNativeSegmentScope(input, "fme_impression");
+            return { path: "/fme/api/v4/impressions" };
+          },
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            feature_flag_name: "feature_flag_name",
+            environment_id: "environment_id",
+            start_time: "start_time",
+            end_time: "end_time",
+            treatment: "treatment",
+            key: "key",
+            size: "limit",
+            limit: "limit",
+          },
+          responseExtractor: fmeRawDataListExtract,
+          // Rows are small and every field (key, treatment, label, timestamps) is the answer; the
+          // generic compact whitelist would drop most of them.
+          skipCompact: true,
+          description:
+            "List recent impressions, newest first. Returns {items, total, hasMore, limit, startAt, endAt}; startAt/endAt " +
+            "are the effective window. When hasMore is true, narrow the window or add treatment/key filters. Rate " +
+            "limit: 60 requests per minute per account, shared with fme_event.",
+        },
+      },
+    },
+    {
+      resourceType: "fme_event",
+      displayName: "FME Event",
+      description:
+        "Recent raw events of one event type in one environment, as tracked by the SDKs: key, traffic type, " +
+        "value, properties and timestamps. Harness-native only (org_id + project_id). Read-only, list only. " +
+        "Use it to confirm events arrive with the expected values and properties. Window: default last hour, " +
+        "max 24h, within the last 7 days; at most 500 rows, newest first. Backed by /fme/api/v4/events.",
+      toolset: "feature-flags",
+      scope: "project",
+      scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
+      identifierFields: [],
+      listFilterFields: [
+        { name: "event_type_id", description: "Event type ID (get from fme_event_type)", required: true },
+        { name: "environment_id", description: "Environment ID (get from fme_environment)", required: true },
+        { name: "start_time", description: "Inclusive window start, ISO-8601 (default: end_time minus 1 hour, not older than 7 days)" },
+        { name: "end_time", description: "Exclusive window end, ISO-8601 (default: now). Must be within the last 7 days; the window is at most 24 hours" },
+        { name: "traffic_type", description: "Only this traffic type name (get from fme_traffic_type)" },
+        { name: "key", description: "Only this key" },
+        { name: "limit", description: "Max rows, 1-500. Overrides harness_list size (default 20, max 100)", type: "number" },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          routeResolver: (input) => {
+            requireHarnessNativeSegmentScope(input, "fme_event");
+            return { path: "/fme/api/v4/events" };
+          },
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            event_type_id: "event_type_id",
+            environment_id: "environment_id",
+            start_time: "start_time",
+            end_time: "end_time",
+            traffic_type: "traffic_type",
+            key: "key",
+            size: "limit",
+            limit: "limit",
+          },
+          responseExtractor: fmeRawDataListExtract,
+          // Rows are small and every field (key, value, properties, timestamps) is the answer; the
+          // generic compact whitelist would drop most of them.
+          skipCompact: true,
+          description:
+            "List recent events, newest first. Returns {items, total, hasMore, limit, startAt, endAt}; startAt/endAt " +
+            "are the effective window. When hasMore is true, narrow the window or add traffic_type/key filters. Rate " +
+            "limit: 60 requests per minute per account, shared with fme_impression.",
         },
       },
     },

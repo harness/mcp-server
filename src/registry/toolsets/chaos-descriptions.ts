@@ -195,9 +195,10 @@ export const descBodyChaosServiceUpdate = `Chaos service update body. Required: 
 
 export const descChaosLoadtest = `Load test (Resilience Testing) instance. Supports list, get, create, delete; run/stop via execute actions. To create a script from a HAR recording, use the convert_har action.
 Locust is supported on Linux VM and Kubernetes (script + image modes). K6 is genuinely Kubernetes-only at the backend. JMeter is restricted to Kubernetes by MCP for parity with the Harness UI (the backend itself does not enforce this for JMeter) — Linux VM supports Locust only; MCP rejects K6/JMeter with a Linux target_type at create time. JMeter accepts script/script_image scalars like Locust/K6 (plus properties/env_vars/thresholds/worker_count); 'tool_config' remains available as an advanced escape hatch (e.g. .zip bundles).
-To create one, follow the prerequisite chain declared in relatedResources: (1) pick a load-runner infra via chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes), then (2) list chaos_service with infrastructure_ids='<environment_id>/<infra_id>' and pick one — or create a chaos_service if the list is empty — feeding its identity into service_references. When picking a Kubernetes infra, remember to set target_type='kubernetes' explicitly; it is not derived from the infra you chose.
+Execution infrastructure has three options: (1) Harness-managed Kubernetes (managed_infra=true, target_type='kubernetes' — no environment_id, infra_id, or service_references; Harness provisions a namespace per project), (2) Customer Kubernetes (chaos_enabled_infrastructure + chaos_service), or (3) Linux VM (chaos_infrastructure + chaos_service). When picking a customer Kubernetes infra, set target_type='kubernetes' explicitly; it is not derived from the infra you chose.
 
 Response / read schema (what list/get returns — agents NEVER need to construct these on create; MCP builds them automatically):
+- managedInfra: boolean (true when Harness provisions Kubernetes infrastructure per run)
 - toolConfig.<tool> (canonical, per loadTestManager LocustSpec / K6Spec / JMeterSpec):
     mode: "script" | "image"
     script: { content? (base64), image?, entrypoint?, loadArgs?, imagePullSecret? }
@@ -213,15 +214,16 @@ Response / read schema (what list/get returns — agents NEVER need to construct
       name: <name>
       description?: <string>
       tags?: [<string>]
-      serviceReferences?: [<chaosService identity>]
+      serviceReferences?: [<chaosService identity>]   # omitted for managedInfra
     spec:
       identity: <slug>
       toolType: Locust | K6 | JMeter
       infraType: kubernetes | linux           # derived from targetType
       targetType: kubernetes | machine-chaos-linux | linux-chaos
       cleanupPolicy: delete | retain
-      infraId: <id>
-      envId: <id>
+      managedInfra: true                      # present when managed_infra=true
+      infraId: <id>                           # omitted when managed_infra=true
+      envId: <id>                             # omitted when managed_infra=true
       toolConfig: { <tool>: { mode, script, tunables, ... } }
 - Derived convenience scalars (read-side projection of toolConfig.<tool> by MCP, matching the create-side scalars):
     target_url, users, duration_sec, ramp_up_sec, worker_count, spawn_rate, host_url, iterations, rps_limit,
@@ -596,26 +598,32 @@ Step 1 -- Name / description / tags:
     spec:
       identity: <identity>              # auto-derived slug from name unless user supplies one
 
-Step 2 -- Execution environment target type:
-  Ask "Linux VM" (target_type=machine-chaos-linux) or "Kubernetes" (target_type=kubernetes). Wait for the user to choose.
-  Linux VM supports Locust only. Kubernetes supports Locust, K6, or JMeter.
+Step 2 -- Execution infrastructure mode & target type:
+  Offer all three infrastructure options and wait for the user to choose:
+    (a) Harness-managed Kubernetes (managed_infra=true, target_type='kubernetes') -- zero-setup infrastructure provisioned by Harness per run. Supports Locust, K6, or JMeter. The target URL must be reachable from Harness clusters (typically public).
+    (b) Customer Kubernetes (managed_infra=false, target_type='kubernetes') -- run on your own Kubernetes chaos infrastructure. Supports Locust, K6, or JMeter.
+    (c) Linux VM (managed_infra=false, target_type='machine-chaos-linux') -- run on your own Linux VM load-runner infrastructure. Supports Locust only.
   YAML populated after this step (delta only):
     spec:
       targetType: kubernetes | machine-chaos-linux
       infraType:  kubernetes | linux    # derived from targetType, not user-supplied
+      managedInfra: true                # present ONLY when managed_infra=true
 
-Step 3 -- Load-runner infrastructure (see chaos_loadtest.relatedResources for canonical guidance):
-  Linux VM   -> harness_list resource_type=chaos_infrastructure           (loadEnabled + ACTIVE only).
-  Kubernetes -> harness_list resource_type=chaos_enabled_infrastructure   (already ACTIVE + chaos-enabled).
-  From the chosen row: environmentID -> environment_id, infraID -> infra_id. Do NOT choose an infra yourself.
-  If NO eligible infra is returned (empty list, or every row fails the eligibility filter above), STOP and tell the user no eligible load-runner infra exists in the current scope. Ask them to (a) switch org/project scope, (b) pick a different target type at Step 2 (Linux VM <-> Kubernetes), or (c) exit/stop. Do NOT fall back to an ineligible infra and do NOT proceed to Step 4 -- a load test cannot be created without an eligible infra.
-  YAML populated after this step (delta only):
-    spec:
-      infraId: <infraID from the chosen infra row>
-      envId:   <environmentID from the chosen infra row>
+Step 3 -- Load-runner infrastructure (SKIP when managed_infra=true; see chaos_loadtest.relatedResources for user-owned guidance):
+  If managed_infra=true: skip Step 3 AND Step 4 completely (do NOT pass environment_id, infra_id, or service_references; Harness provisions infrastructure automatically). Proceed directly to Step 5.
+  If managed_infra=false (or omitted):
+    Linux VM   -> harness_list resource_type=chaos_infrastructure           (loadEnabled + ACTIVE only).
+    Kubernetes -> harness_list resource_type=chaos_enabled_infrastructure   (already ACTIVE + chaos-enabled).
+    From the chosen row: environmentID -> environment_id, infraID -> infra_id. Do NOT choose an infra yourself.
+    If NO eligible infra is returned (empty list, or every row fails the eligibility filter above), STOP and tell the user no eligible load-runner infra exists in the current scope. Ask them to (a) switch org/project scope, (b) switch to Harness-managed Kubernetes (if enabled) or a different target type at Step 2, or (c) exit/stop. Do NOT fall back to an ineligible infra and do NOT proceed to Step 4 -- a user-owned load test cannot be created without an eligible infra.
+    YAML populated after this step (delta only):
+      spec:
+        infraId: <infraID from the chosen infra row>
+        envId:   <environmentID from the chosen infra row>
 
-Step 4 -- Resilience Testing Services (chaos_service):
-  Call harness_list resource_type=chaos_service with infrastructure_ids='<environment_id>/<infra_id>'. Show the list to the user.
+Step 4 -- Resilience Testing Services (SKIP when managed_infra=true):
+  If managed_infra=true: skip (managed tests cannot link chaos_service references).
+  Otherwise: call harness_list resource_type=chaos_service with infrastructure_ids='<environment_id>/<infra_id>'. Show the list to the user.
   The user may (a) pick one or more identities from the list, OR (b) onboard a brand-new service via chaos_service's create flow -- offer BOTH options regardless of whether the list is empty. Pass the chosen identity/identities as service_references.
   YAML populated after this step (delta only):
     metadata:
@@ -841,6 +849,7 @@ export const descDeleteLoadtest = `Delete a load test instance`;
 export const descUpdateLoadtest = `Update fields on an existing load test (PUT -- partial by field, full-replace within a field). Omit a field entirely to leave it unchanged.
 
 - name / description / tags / environment_id / infra_id / target_type / max_duration_sec: simple scalar replace when supplied.
+- managed_infra: boolean (optional). Set true to switch to Harness-managed Kubernetes infrastructure (automatically sets target_type='kubernetes', clears stored environment_id/infra_id/service_references, and requires omitting environment_id, infra_id, and non-empty service_references). Set false to switch back to user-owned infrastructure (supply environment_id and infra_id when switching from a managed test). Omit to leave unchanged.
 - service_references / variables: replace the ENTIRE list when non-null (a non-null service_references must still be non-empty); there is no per-item merge.
 - cleanup_policy / resources: identical top-level spec fields to create -- see their own field descriptions (descLoadtestCleanupPolicy / descLoadtestResources). Not repeated here.
 - Editing the script, image, tunables, properties, thresholds, or env vars (toolConfig.<tool>) requires resupplying the FULL desired sub-object -- the backend overwrites toolConfig.<tool> wholesale on any non-null write (no per-field merge server-side, except variables and JMeter's masked-.zip workspace preservation). You have two ways to do this:
@@ -1013,8 +1022,8 @@ spec.includeInPassiveScan opts a custom rule into passive scans. Omit it or set 
 Supports list and get for every rule. Use the rule identity as riskRuleId when filtering scanned_risk findings.`;
 
 export const descChaosRiskScan = `A chaos risk scan: an analysis run that inspects services (from a pipeline execution, a service-discovery agent, or a source code repository) and produces risk findings (scanned_risk).
-Supports full CRUD (create, get, list, update, delete) plus execute actions: 'retry' (re-run an errored scan), 'abort' (stop a running scan), 'report' (full findings report), 'report_download' (signed PDF URL), 'heatmap' (services vs risk-rules matrix), and 'submit_findings' (submit externally analysed CodeRepository findings).
-scanType is PipelineExecution, DiscoveryAgent, or CodeRepository. The matching source must be supplied on create. DiscoveryAgent is an infrastructure scan. PipelineExecution is a pipeline scan. A service-onboarding scan is chaos_onboarding trigger_risk_scan, not this create. CodeRepository scans use detectionMethod External and complete when their findings are submitted.`;
+Supports full CRUD (create, get, list, update, delete) plus execute actions: 'retry' (re-run an errored scan), 'abort' (stop a running scan), 'report' (full findings report), 'report_download' (signed PDF URL), 'heatmap' (services vs risk-rules matrix), and 'submit_findings' (submit externally analysed CodeRepository or CIRiskScan findings).
+scanType is PipelineExecution, DiscoveryAgent, CodeRepository, or CIRiskScan. The matching source must be supplied on create. DiscoveryAgent is an infrastructure scan. PipelineExecution is a pipeline scan. A service-onboarding scan is chaos_onboarding trigger_risk_scan, not this create. CodeRepository and CIRiskScan scans use detectionMethod External and complete when their findings are submitted.`;
 
 // Scanned Risk operation descriptions
 export const descListScannedRisks = `List risk findings detected by chaos risk scans. Supports filtering by severity, risk rule, validation type, target service, environment/agent, tags, time range, and free-text search.`;
@@ -1043,18 +1052,19 @@ export const descRiskRuleCustomOnly = `When true, return only this account's cus
 export const descRiskRuleIncludeInPassiveScan = `When true, a custom rule is returned only if its spec.includeInPassiveScan is true; a rule stored with false or without the flag is left out. With is_system, system rules are unchanged. With custom_only, only opted-in custom rules are returned. Alone, every system rule plus this account's opted-in custom rules.`;
 
 // Risk Scan operation descriptions
-export const descListRiskScans = `List chaos risk scans. Supports filtering by scan type, status, pipeline/agent/environment identity, tags, time range, and free-text search.`;
+export const descListRiskScans = `List chaos risk scans. Supports filtering by scan type, status, pipeline/agent/environment identity, repo_url (CodeRepository and CIRiskScan), tags, time range, and free-text search. For a CIRiskScan baseline, pass filters scan_type CIRiskScan and repo_url. Skip and baseline are per source.codeRepository.scope (branch, commit, pullRequest). A commit or pullRequest scan is never the baseline for a branch scan. A pullRequest skip matches PR number, head SHA, and base SHA.`;
 export const descGetRiskScan = `Get a single chaos risk scan by its identity.`;
 export const descCreateRiskScan = `Create a chaos risk scan. Requires identity, name, scanType, and source.
 scanType DiscoveryAgent with source.discoveryAgent { agentIdentity, environmentIdentity } is an infrastructure scan. It moves chaos_onboarding stats.infrastructureScans.
 scanType PipelineExecution with source.pipeline { pipelineIdentity, pipelineExecutionID } is a pipeline scan. Onboarding a pipeline so it can be scanned is chaos_pipeline_onboarding, not this call.
-scanType CodeRepository uses source.codeRepository { repoURL, commitSHA, branch, provider, linkedServices }. Those scans are created with detectionMethod External and wait for submit_findings.
+scanType CodeRepository uses source.codeRepository { repoURL, commitSHA, branch, provider, linkedServices }. Those scans are created with detectionMethod External and wait for submit_findings. An on-demand code scan may omit commitSHA; it is stored QUEUED until update sets ANALYSING and the commit.
+scanType CIRiskScan uses the same source.codeRepository object. scope pullRequest also requires pullRequestNumber, targetBranch, and baseSHA (the merge-base of the target branch and HEAD). CIRiskScan may omit commitSHA until submit_findings. Tag each finding ciRange:pullRequest. detectionMethod defaults to External.
 This does not advance a chaos_onboarding service step. That scan is trigger_risk_scan.`;
-export const descSubmitRiskScanFindings = `Submit externally analysed findings for a CodeRepository risk scan and complete it. Each finding references a SourceCode risk rule; severity, category and rule name are taken from the rule. At most 100 findings per scan.`;
-export const descBodySubmitRiskScanFindings = `Findings payload: { findings: [{ riskRuleId, riskName, description, impact, module, evidence: [..], remediation: [..], resilienceTestingRec: [.. must name a fault from the rule ..], codeLocations: [{ file, startLine, endLine, snippet }] (1-5) }] }.`;
+export const descSubmitRiskScanFindings = `Submit externally analysed findings for a CodeRepository or CIRiskScan risk scan and complete it. The scan must already be ANALYSING. Each finding references a SourceCode risk rule; severity, category and rule name are taken from the rule. At most 100 findings per scan. Include commitSHA when the scan was created without one. A CI pull request scan tags findings ciRange:pullRequest. An empty findings array plus commitSHA records a skip.`;
+export const descBodySubmitRiskScanFindings = `Findings payload: { findings: [{ riskRuleId, riskName, description, impact, module, evidence: [..], remediation: [..], resilienceTestingRec: [.. must name a fault from the rule ..], codeLocations: [{ file, startLine, endLine, snippet }] (1-5), tags?: ciRange:commit|pullRequest }], commitSHA? }. commitSHA is the HEAD SHA, required when the scan was created without one.`;
 export const descRiskScanFindings = `Array of findings. Each needs riskRuleId, riskName, evidence, remediation, resilienceTestingRec and 1-5 codeLocations with a verbatim snippet at the scanned commit. module is the repository-relative module path ('.' for the root).`;
-export const descRiskScanDetectionMethod = `Detection method. AI (default) for PipelineExecution and DiscoveryAgent scans; External for CodeRepository scans (default when scanType is CodeRepository).`;
-export const descUpdateRiskScan = `Update a chaos risk scan's name, description, or tags.`;
+export const descRiskScanDetectionMethod = `Detection method. AI (default) for PipelineExecution and DiscoveryAgent scans; External for CodeRepository and CIRiskScan scans (the default for both).`;
+export const descUpdateRiskScan = `Update a chaos risk scan's name, description, tags, source, status, or errorMessage. On a QUEUED or ANALYSING External CodeRepository or CIRiskScan, source may fill codeRepository (repoURL, branch, commitSHA, scope, pullRequestNumber, targetBranch, baseSHA) and status may move QUEUED to ANALYSING, or either status to ERRORED with errorMessage.`;
 export const descDeleteRiskScan = `Delete a chaos risk scan by its identity.`;
 export const descRetryRiskScan = `Retry an errored chaos risk scan by its identity.`;
 export const descAbortRiskScan = `Abort a running chaos risk scan by its identity.`;
@@ -1064,13 +1074,13 @@ export const descGetRiskScanHeatmap = `Get the risk-detection heatmap for a scan
 
 // Risk Scan create body descriptions
 export const descBodyRiskScanCreate = `Risk scan creation payload. Provide identity, name, scanType, and the source object matching the scanType.`;
-export const descBodyRiskScanUpdate = `Risk scan update payload. All fields optional; only provided fields are changed.`;
+export const descBodyRiskScanUpdate = `Risk scan update payload. All fields optional; only provided fields are changed. On a QUEUED or ANALYSING External CodeRepository or CIRiskScan, source may patch codeRepository fields (repoURL, commitSHA, scope, pullRequestNumber, targetBranch, baseSHA, branch) in place. status moves QUEUED to ANALYSING, or QUEUED or ANALYSING to ERRORED. errorMessage is the reason stored with ERRORED.`;
 export const descRiskScanIdentity = `Unique identifier (slug) for the risk scan.`;
 export const descRiskScanName = `Human-readable name of the risk scan.`;
 export const descRiskScanDescription = `Optional description of the risk scan.`;
 export const descRiskScanTags = `Optional list of tags for the risk scan.`;
-export const descRiskScanType = `Origin of the scan. One of: PipelineExecution, DiscoveryAgent, CodeRepository.`;
-export const descRiskScanSource = `Source object identifying what triggered the scan. Use { pipeline: { pipelineIdentity, pipelineExecutionID } } for PipelineExecution, { discoveryAgent: { agentIdentity, environmentIdentity } } for DiscoveryAgent, or { codeRepository: { repoURL (host/org/repo), commitSHA, branch, provider, linkedServices: [{ module, chaosServiceIdentity }] } } for CodeRepository. A code scan stores both branch and commitSHA. The next scan of that repo and branch diffs from that commit instead of reading the whole tree.`;
+export const descRiskScanType = `Origin of the scan. One of: PipelineExecution, DiscoveryAgent, CodeRepository, CIRiskScan.`;
+export const descRiskScanSource = `Source object identifying what triggered the scan. Use { pipeline: { pipelineIdentity, pipelineExecutionID } } for PipelineExecution, { discoveryAgent: { agentIdentity, environmentIdentity } } for DiscoveryAgent, or { codeRepository: { repoURL (host/org/repo), commitSHA, branch, provider, scope, pullRequestNumber, targetBranch, baseSHA, linkedServices: [{ module, chaosServiceIdentity }] } } for CodeRepository and CIRiskScan. An on-demand CodeRepository scan and a CIRiskScan may omit commitSHA until update or submit_findings. CIRiskScan with scope pullRequest also sets pullRequestNumber, targetBranch, and baseSHA. A code scan stores both branch and commitSHA once they are known. The next scan of that repo and branch diffs from that commit instead of reading the whole tree.`;
 
 // Scanned Risk / Risk Scan filter field descriptions
 export const descScannedRiskSeverity = `Filter by severity. Comma-separated. Values: Critical, High, Medium, Low.`;
@@ -1081,7 +1091,8 @@ export const descScannedRiskScanType = `Filter by scan type of the detecting sca
 export const descRiskEnvironmentIdentity = `Filter by environment identity.`;
 export const descRiskAgentIdentity = `Filter by service-discovery agent identity.`;
 export const descRiskPipelineIdentity = `Filter by pipeline identity.`;
-export const descRiskScanStatus = `Filter by scan status. Values: PENDING, COLLECTING, ANALYSING, REPORTING, COMPLETED, ERRORED, ABORTED.`;
+export const descRiskRepoURL = `Filter CodeRepository and CIRiskScan by normalised repository URL (host/org/repo, no scheme).`;
+export const descRiskScanStatus = `Filter by scan status. Values: QUEUED, PENDING, COLLECTING, ANALYSING, REPORTING, COMPLETED, ERRORED, ABORTED. Pass the value as status; queued is accepted and sent as QUEUED.`;
 export const descRiskSearch = `Free-text search by name.`;
 export const descRiskSortField = `Field to sort by.`;
 export const descRiskSortAscending = `Sort ascending when true, descending when false.`;
@@ -1242,8 +1253,10 @@ Returns a diff showing what changed between revision1 and revision2. Use list_re
 Pass via params (NOT body): template_id (path — template identity, required), hub_identity (query — hub the template belongs to, required), revision1 (query — required), revision2 (query — required).`;
 
 export const descRunLoadtest = `Run a load test instance. Returns the run identity (run_identity if supplied, otherwise a generated UUID) and its initial status; the run executes asynchronously.
+Managed-infra runs start in PreparingInfra while Harness provisions the delegate and project namespace (first run in a project can take several minutes; subsequent runs on warm infra advance within ~10s; preparation timeout is 900s).
+Managed-infra quota/error codes (E2017-E2021): E2017 MANAGED_INFRA_UNAVAILABLE (no cluster/agent capacity or tearing down), E2018 MANAGED_INFRA_DELEGATE_NOT_CONNECTED, E2019 MANAGED_INFRA_LIMIT_REACHED (caps vary by account size S/M/L — e.g. 1000-5000 VUs/run, up to 20 workers/run, 10000s duration, 5 runs/project, 20 runs/account, 100 active workers/account, 10 projects/account), E2020 MANAGED_INFRA_PROVISIONING_FAILED, E2021 MANAGED_INFRA_PREPARATION_TIMEOUT.
 Track progress with chaos_loadtest_run status or live_metrics. Once the run is Finished, Stopped, or Failed, offer the user its AI insights via chaos_loadtest_run ai_insights (run_id = this run's identity). Use generate_ai_insights only if ai_insights returns NotGenerated, Failed, or Skipped.`;
-export const descStopLoadtest = `Stop a running load test`;
+export const descStopLoadtest = `Stop a running or preparing load test. Stopping a PreparingInfra run transitions it directly to Stopped without waiting for infrastructure provisioning.`;
 export const descEstimateWorkers = `Estimate the number of workers (load generator pods) needed for a target concurrency, based on per-worker cpu/memory. Returns recommendedWorkers along with usersPerWorker, bindingConstraint, and warnings.
 Nothing is saved; to apply the result, set worker_count on chaos_loadtest create/update. Pass load_test_identity to calibrate per-user cost from that load test's recent runs instead of the tool defaults (the response includes 'calibration' when used). For JMeter, usersPerWorker is also the thread count the plan should declare, since each worker runs the full plan.
 Use this in the Worker Count step of chaos_loadtest create/update when the user asks for an estimate or has no preference. Only tool_type and target_users are required.`;
@@ -1264,7 +1277,8 @@ export const descConvertHarContent = `The HAR file content, as JSON text or a pa
 
 export const descChaosLoadtestRun = `A single run of a chaos_loadtest, started via chaos_loadtest run. Read-only; run and stop stay on chaos_loadtest.
 Use it to check run status, poll a run in progress (status, live_metrics), and read or generate AI insights.
-Run status: Pending -> Running -> (Stopping ->) Stopped | Finished | Failed. Stopped, Finished, and Failed are terminal.
+Run status: (PreparingInfra ->) Pending -> Running -> (Stopping ->) Stopped | Finished | Failed. Stopped, Finished, and Failed are terminal.
+Managed-infra runs carry managedInfra=true and infraPreparation { state: PROVISIONING | READY | TEARING_DOWN | FAILED, stage, requestedAt, readyAt?, errorCode?, errorMessage? }; failures use E2017-E2021.
 AI insights status: NotGenerated -> Pending/Generating -> Ready | Failed | Skipped. Insights are generated automatically when a run finishes.
 list requires loadtest_id (from chaos_loadtest list/get). run_id comes from this resource's list or from the identity returned by chaos_loadtest run.`;
 
@@ -1286,9 +1300,10 @@ export const descRunSearch = `Search by run name.`;
 export const descRunId = `Identity of the load test run, as returned by chaos_loadtest run or the run_id on chaos_loadtest_run list/get items.`;
 export const descRunAIInsightsLoadTestIdentity = `Optional. Identity of the load test this run belongs to; returns 404 if that load test is not found.`;
 
-export const descRunStatus = `Get the current status of a run: status, phase, elapsed/total/remaining time, progress, current vs target users, and worker counts. Returns JSON plus a 'markdown' summary that can be shown as-is.
+export const descRunStatus = `Get the current status of a run: status, phase, elapsed/total/remaining time, progress, current vs target users, worker counts, and infra_preparation (for managed-infra runs). Returns JSON plus a 'markdown' summary that can be shown as-is.
 is_terminal is true for Stopped, Finished, and Failed. Poll every poll.recommended_interval_sec (5s) until is_terminal is true.
-Before metrics arrive, values are null (not zero) and data_available is false. 'warnings' flags partial ramp-up data, workers not running, and stale metrics. workers.active is null when the infrastructure does not report per-pod data (for example, Linux VM).`;
+During PreparingInfra (phase='preparing_infra'), Harness is provisioning managed Kubernetes infrastructure; infra_preparation reports { state, stage, requested_at, ready_at, error_code, error_message }.
+Before metrics arrive, values are null (not zero) and data_available is false. 'warnings' flags infrastructure preparation, partial ramp-up data, workers not running, and stale metrics. workers.active is null when the infrastructure does not report per-pod data (for example, Linux VM).`;
 
 export const descRunLiveMetrics = `Get live metrics for a running or finished run. Returns JSON plus a 'markdown' summary (status, latency, throughput, errors, workers, endpoints) that can be shown as-is.
 Fields: latency_ms {p50,p90,p95,p99,max,avg}; throughput {current_rps,total_requests}; errors {total_failures,error_rate_pct,top_failing_endpoints,run_errors}; saturation (workers, users, per-worker cpu/memory); endpoints[]; thresholds[]; series; warnings[]; poll.
@@ -1331,7 +1346,7 @@ Requires the template identity, hub identity, and two revision numbers.`;
 export const descBodyExperimentRun = `Optional runtime inputs for the chaos experiment. Use chaos_experiment_variable list to discover required variables first.`;
 export const descBodyNoBody = `No body required. Resource identified by path parameter.`;
 export const descBodyCreateFromTemplate = `Chaos experiment from template`;
-export const descBodyLoadtestDefinition = `Load test definition (Locust / K6 / JMeter). Required: name, environment_id, infra_id, target_url. Mode: 'inline' (upload raw script, default) or 'image' (Custom Image via script_image; Kubernetes only).
+export const descBodyLoadtestDefinition = `Load test definition (Locust / K6 / JMeter). Required: name, plus either managed_infra=true (Harness-managed Kubernetes) OR environment_id + infra_id (user-owned infra). Mode: 'inline' (upload raw script, default) or 'image' (Custom Image via script_image; Kubernetes only).
 MCP translates your scalars into the canonical toolConfig.<tool> wire shape automatically:
   - users / duration_sec / ramp_up_sec / worker_count / target_url
       → toolConfig.<tool>.tunables.{targetUsers, durationSeconds, rampUpTimeSec, workerCount, targetUrl}
@@ -1359,9 +1374,11 @@ export const descLoadtestType = `Load test tool type: "Locust" (default; Python 
 export const descLoadtestIdentity = `Stable identifier (letters, numbers and underscores). Auto-derived from name by stripping non-alphanumerics when omitted.`;
 export const descLoadtestDescription = `Optional human-readable description. Defaults to "".`;
 export const descLoadtestTags = `Optional tags (array of strings, or comma-separated string). Defaults to [].`;
-export const descLoadtestEnvId = `Environment identifier of the load-runner infrastructure. Use the 'environmentID' from chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes).`;
-export const descLoadtestInfraId = `Load-runner infrastructure identifier. Use the 'infraID' from chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes).`;
-export const descLoadtestTargetType = `Execution environment target type: "machine-chaos-linux" (Linux VM, default), "linux-chaos", or "kubernetes". "workerCount" is only honoured for "kubernetes".`;
+export const descLoadtestEnvId = `Environment identifier of the load-runner infrastructure. On create: required unless managed_infra=true. On update: omit to leave unchanged, or supply when switching managed_infra=false from a managed test. MUST be omitted when managed_infra=true. Use 'environmentID' from chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes).`;
+export const descLoadtestInfraId = `Load-runner infrastructure identifier. On create: required unless managed_infra=true. On update: omit to leave unchanged, or supply when switching managed_infra=false from a managed test. MUST be omitted when managed_infra=true. Use 'infraID' from chaos_infrastructure (Linux VM) or chaos_enabled_infrastructure (Kubernetes).`;
+export const descLoadtestManagedInfra = `Use Harness-managed Kubernetes infrastructure (requires CHAOS_LOAD_MANAGED_INFRA_ENABLED on the account) instead of user-owned infrastructure. When true: MCP sends managedInfra=true and targetType='kubernetes', and rejects/omits environment_id, infra_id, and service_references. See run action description for managed-infra quotas and E2017-E2021 error codes.`;
+export const descLoadtestManagedInfraUpdate = `Switch between Harness-managed Kubernetes infrastructure (true) and user-owned infrastructure (false); omit to leave unchanged. When true: sets target_type='kubernetes', clears stored environment_id/infra_id/service_references, and rejects conflicting owned-infra inputs. When false: sends managedInfra=false explicitly (supply environment_id and infra_id when switching from a managed test).`;
+export const descLoadtestTargetType = `Execution environment target type: "machine-chaos-linux" (Linux VM, default when managed_infra is false/omitted), "linux-chaos", or "kubernetes" (default and only allowed value when managed_infra=true). "workerCount" is only honoured for "kubernetes".`;
 export const descLoadtestTargetUrl = `Base URL of the application under test (e.g. https://www.google.com). Maps to toolConfig.<tool>.tunables.targetUrl. For Locust it is passed as --host; leave blank if the locustfile sets host in code.`;
 export const descLoadtestScript = `Raw script contents for inline mode (script_source=inline). Locust expects Python (locustfile.py); K6 expects JavaScript and MUST contain 'export default function ...' (mandatory — MCP rejects scripts without it); JMeter expects the raw .jmx/.xml test plan text (verbatim; for a .zip bundle use tool_config.jmeter.script.content with a pre-computed base64 string instead). MCP base64-encodes onto the wire — do NOT pre-encode. Lands at toolConfig.<tool>.script.content for all three tools. Required for inline mode; omit for Custom Image mode.`;
 export const descLoadtestScriptSource = `Test definition source: "inline" (default — upload a raw script via 'script') or "image" (use a prebuilt container image via 'script_image'). "image" is K8s-only; VM is always "inline". Inferred as "image" when script_image is set, otherwise "inline".`;
@@ -1940,7 +1957,7 @@ export const descDiscoveredService = `Read-only snapshot of a logical 'service' 
 
 export const descListDiscoveredServices = `List logical services discovered by an SD agent — covers Kubernetes Services/Workloads, AWS resources (ALB/NLB/CLB, EC2, Lambda, RDS), VMs, and VM processes.
 Do not call until agent_identity and environment_id are set. If either is missing, harness_list resource_type=discovered_agent and use that row's identity and environmentIdentifier. Use that identity; do not assume a chaos_k8s_infrastructure identity is an agent id.
-Optional namespace filter applies an equality match on spec.kubernetes.namespace (useful for K8s-typed records). Optional search applies a case-insensitive regex on the service name. To inspect L4 network edges between services, use the future discovered_connection / discovered_service_connection resources.
+Optional namespace filter applies an equality match on spec.kubernetes.namespace (useful for K8s-typed records). Optional search applies a case-insensitive regex on the service name. For L4 traffic use the discovered_service execute actions: list_connections (the graph the UI draws), list_traffic (raw edges), list_dependencies (one service), get_fault_params (one edge) and list_buckets (hourly counters for one edge).
 
 IMPORTANT — pass compact: false on this call. The actionable payload lives inside spec.kubernetes.* (backing workloads with kind/uid, pod replicas with phase, service ports, cluster IPs, GKE NEG annotations) which the default compact mode strips because spec is not in the generic whitelist. The compacted view will silently drop these fields without indicating they exist.`;
 
@@ -1963,6 +1980,27 @@ Do not call until agent_identity and environment_id are set. If either is missin
 Supports search (name substring) and the all toggle (default false → server returns paginated chunk; true → server returns full list and skips the user-name enrichment loop).`;
 
 export const descSDNetworkMapSearch = `Case-insensitive substring match on network-map name. Optional.`;
+
+// discovered_service execute actions
+export const descListDiscoveredServiceConnections = `List every service-to-service L4 connection seen by one SD agent: the service graph the SD UI draws.
+Params: agent_identity and environment_id (required, same as discovered_service list); limit (optional, caps this traffic page, default and maximum 5000); cursor (optional, the nextCursor from the previous response). Omit cursor for the newest edges. The server returns nextCursor when more traffic edges exist; pass it as cursor to read the next slice. The connection fallback (source connection) is unpaged and uncapped, returns the complete legacy result in one response, ignores limit and cursor, and leaves nextCursor empty.
+The result 'source' says where the rows came from. traffic: aggregated edges from the node collector; rows add sourceType/destinationType (discoveredService, node, external, unknown), destinationHostname, counters (connections, closed, failed, bytesToServer, bytesToClient, durationMsTotal), observedBy, firstSeenAt and lastSeenAt, and sourceID or destinationID is empty when that end is not a discovered service. connection: the older records with only service ids, names, namespaces, IP and port. The server returns traffic when traffic discovery is on for the account and the agent has edges.`;
+
+export const descListDiscoveredServiceDependencies = `List one discovered service's traffic edges: upstream (its callers) and downstream (what it calls).
+Params: agent_identity and environment_id (required); service_id (required, the discovered_service 'id', not its name); limit (optional, edges per direction, default 1000, maximum 5000); direction (optional, upstream or downstream, to query only that direction); upstream_cursor and downstream_cursor (optional, the nextUpstreamCursor and nextDownstreamCursor from the previous response). resource_id fills service_id when that field is omitted and does not replace agent_identity. A direction that returns its next cursor has more edges; pass that cursor back to read them. In an unfiltered response, a direction without a next cursor is complete. When an unfiltered response has only one next cursor, set direction to that direction and pass only its cursor; the completed direction returns empty. A direction excluded by a direction filter was not queried and must not be treated as complete. A lone cursor without its matching direction is rejected. When both directions have next cursors, omit direction and pass both to continue together.
+Each row has direction (upstream or downstream), the source and destination peers, protocol, port, counters, observedBy, firstSeenAt and lastSeenAt. The result also reports upstream and downstream counts. Only traffic edges are returned, so the list is empty when traffic discovery is off; list_connections still covers that case.`;
+
+export const descListDiscoveredServiceTraffic = `List the raw L4 traffic edges stored for one SD agent (serviceTrafficEdge), not the connection fallback the UI uses.
+Params: agent_identity and environment_id (required); limit (optional, default 1000, maximum 5000); cursor (optional, the nextCursor from the previous response). Omit cursor for the newest edges. The server returns nextCursor when more edges exist; pass it as cursor to read the next slice. An edge id from any page can be passed to get_fault_params and list_buckets.
+Each edge has id, source and destination peers (type is discoveredService, node, external or unknown, plus name, namespace, hostname, ip), port, protocol, observedBy (client, server or both), counters (connections, closed, failed, bytesToServer, bytesToClient, durationMsTotal), entryPoint, firstSeenAt and lastSeenAt. Empty when traffic discovery is off or the agent has not pushed edges. Take an edge id from here for get_fault_params and list_buckets.`;
+
+export const descGetTrafficEdgeFaultParams = `Return the inputs a network fault needs to disrupt one traffic edge: run it on the source, filtered to the destination.
+Params: agent_identity and environment_id (required); edge_id (required, the edge id from list_traffic). resource_id fills edge_id when that field is omitted and does not replace agent_identity.
+Returns edgeID, target (the source peer), destinationHosts, destinationIPs and destinationPorts. 404 when the edge does not belong to the agent. 422 when the destination is a discovered service with no service IP and no live pod IP, so there is no address to filter on.`;
+
+export const descListTrafficBuckets = `List the hourly client and server counters stored for one traffic edge.
+Params: agent_identity and environment_id (required); edge_id (required, the edge id from list_traffic); from and to (optional RFC3339 instants). resource_id fills edge_id when that field is omitted and does not replace agent_identity. Omit both for the last 24 hours. from must be before to, and the window cannot exceed 30 days.
+Each item has bucketStart plus client and server counters (connections, closed, failed, bytesToServer, bytesToClient, durationMsTotal). Hours with no traffic are absent. 400 for a bad window, 404 when the edge does not belong to the agent.`;
 
 export const descExperimentIdUUID = `Experiment UUID (v4). Optional for create — the server auto-generates a UUID when omitted; only pass an id if you need to control it explicitly. For update, pass the exact id from harness_get to avoid creating a duplicate.`;
 

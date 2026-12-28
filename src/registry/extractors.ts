@@ -16,6 +16,7 @@ import { HarnessApiError } from "../utils/errors.js";
 import { toUtcDateString, parseCustomWindow } from "../utils/ccm-time.js";
 import { redactSensitiveFields } from "../utils/redact.js";
 import { buildRunStatus, buildLiveMetrics } from "./loadtest-live.js";
+import { detectPipelineYamlDialect } from "../utils/pipeline-dialect.js";
 
 /** Vibe returns unwrapped, mixed-case DTOs. Keep contract fields without forwarding internal metadata. */
 function pickVibeFields(value: unknown, fields: readonly string[]): Record<string, unknown> {
@@ -88,6 +89,28 @@ export const ngExtract = (raw: unknown): unknown => {
 };
 
 /**
+ * Add the pipeline YAML dialect when the legacy GET API omits it. Put a derived
+ * version first so serialized response previews retain it.
+ * An authoritative API version is never overwritten.
+ */
+export const pipelineGetExtract = (raw: unknown): unknown => {
+  const result = ngExtract(raw);
+  if (!isRecord(result)) return result;
+
+  const apiVersion = result.version;
+  if (apiVersion !== undefined && apiVersion !== null && String(apiVersion).trim() !== "") {
+    return result;
+  }
+
+  const dialect = detectPipelineYamlDialect(result.yamlPipeline);
+  if (!dialect) return result;
+
+  const withoutVersion = { ...result };
+  delete withoutVersion.version;
+  return { version: dialect, ...withoutVersion };
+};
+
+/**
  * Some Harness APIs wrap the payload as `{ resource }`; others use `{ data }`.
  * Unwrap whichever is present so callers see the inner value.
  */
@@ -145,6 +168,17 @@ export const lwResponseExtract = (raw: unknown): unknown => {
     return raw.response;
   }
   return raw;
+};
+
+/**
+ * Lightwing envelope for `harness_execute` actions: MCP structured content must be an object,
+ * so a bare array becomes `{ items, total }` and a missing or scalar payload becomes `{ result }`.
+ */
+export const lwActionExtract = (raw: unknown): Record<string, unknown> => {
+  const inner = lwResponseExtract(raw);
+  if (Array.isArray(inner)) return { items: inner, total: inner.length };
+  if (isRecord(inner)) return inner;
+  return { result: inner ?? null };
 };
 
 /** Lightwing paginated list inside LWResponse or at root (`items`, `total`). */
@@ -600,6 +634,31 @@ function boundTraceResponse(value: unknown, depth = 0): unknown {
 /** AI Evals responses with credential-shaped fields redacted. */
 export const aiEvalsRedactedExtract = (raw: unknown): unknown => redactSensitiveFields(raw);
 
+export const aiEvalsRegistryListExtract = (raw: unknown): unknown => aiEvalsRedactedExtract(aiEvalsListExtract(raw));
+
+export const aiEvalsAiConfigListExtract = (raw: unknown): unknown => {
+  const { items, total } = aiEvalsDataArrayExtract(raw);
+  return aiEvalsRedactedExtract({ items, total, fme_reachable: (raw as { fme_reachable?: boolean }).fme_reachable });
+};
+
+export const aiEvalsDatasetJsonlExtract = (raw: unknown): { format: string; content: string } => {
+  if (!(raw instanceof ArrayBuffer)) throw new Error("Expected an AI Evals JSONL export.");
+  const content = new TextDecoder().decode(raw);
+  if (content.trim() && !content.trimStart().startsWith("{")) throw new Error("Expected an AI Evals JSONL export.");
+  return { format: "jsonl", content };
+};
+
+export const aiEvalsOnlineRunExtract = (raw: unknown): unknown => {
+  if (!isRecord(raw)) return raw;
+  const { message: _workerMessage, ...run } = raw;
+  return aiEvalsRedactedExtract(run);
+};
+
+export const aiEvalsOnlineRunListExtract = (raw: unknown): { items: unknown[]; total: number } => {
+  const { items, total } = aiEvalsListExtractWithId("run_id")(raw);
+  return { items: items.map(aiEvalsOnlineRunExtract), total };
+};
+
 /** AI Evals trace responses with credential-shaped fields redacted and large values bounded. */
 export const aiEvalsTraceExtract = (raw: unknown): unknown => boundTraceResponse(redactSensitiveFields(raw));
 
@@ -753,6 +812,15 @@ export const harV3DataObjectUnwrap = (raw: unknown): unknown => {
   if (isRecord(raw.data)) return raw.data;
   return raw;
 };
+
+/**
+ * HAR v3 background jobs that answer 202 with no body and no job id. The client reports an empty
+ * 2xx as `{ status: "SUCCESS", message: "No content" }`, which reads as finished; say it was queued.
+ */
+export const harV3Queued = (job: string) => (raw: unknown): unknown =>
+  isRecord(raw) && raw.status === "SUCCESS" && raw.message === "No content"
+    ? { status: "QUEUED", message: `${job} was queued and runs in the background. There is no job id to poll.` }
+    : raw;
 
 /**
  * BulkEvaluateArtifactsV3 (`POST /scans/bulk-evaluate-sync`) returns `{ data: [ArtifactScanDetailsV3] }`,
@@ -973,16 +1041,10 @@ export function runbookRunExtract(raw: unknown): unknown {
 export function runbookExecutionListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
   const items = Array.isArray(raw.results) ? raw.results : [];
-  const hasMore = raw.hasMoreResults === true;
   return {
     items,
     total: items.length,
-    pagination: {
-      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-      // Only emit a cursor that has a page behind it, so an agent's `while (next_cursor)` loop terminates.
-      next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
-      has_more: hasMore,
-    },
+    pagination: cursorPagination(raw, input),
   };
 }
 
@@ -1730,6 +1792,7 @@ export const chaosLoadTestExtract = (raw: unknown): unknown => {
     infraIdentifier: t.infraIdentifier,
     infraType: t.infraType,
     targetType: t.targetType,
+    managedInfra: Boolean(t.managedInfra),
     toolType: t.toolType,
     scriptSource: t.scriptSource,
     importType: t.importType,
@@ -1944,6 +2007,106 @@ export const sdV2PageExtract = (raw: unknown): { items: unknown[]; total: number
   return { items, total: r.pagination?.total ?? items.length };
 };
 
+function sdCursor(raw: unknown, name: string): string | undefined {
+  if (raw === null || typeof raw !== "object") return undefined;
+  const value = (raw as Record<string, unknown>)[name];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function sdCursorHint(param: string, cursor: string | undefined): string | undefined {
+  return cursor ? `More edges match. Call this action again with ${param} set to ${cursor}.` : undefined;
+}
+
+/**
+ * Extract a service-discovery traffic edge list. Same shape as sdV2PageExtract,
+ * plus nextCursor when the server has another page.
+ */
+export const sdTrafficListExtract = (
+  raw: unknown,
+): { items: unknown[]; total: number; nextCursor?: string; _hint?: string } => {
+  const page = sdV2PageExtract(raw);
+  const nextCursor = sdCursor(raw, "nextCursor");
+  const hint = sdCursorHint("cursor", nextCursor);
+  return { ...page, ...(nextCursor ? { nextCursor } : {}), ...(hint ? { _hint: hint } : {}) };
+};
+
+/**
+ * Extract the SD v2 service-connection graph:
+ *   { source: "traffic" | "connection", items: [...], correlationID }
+ * `source` is kept because it tells the caller whether the rows carry traffic counters.
+ */
+export const sdServiceConnectionsExtract = (
+  raw: unknown,
+): { source?: string; items: unknown[]; total: number; nextCursor?: string; _hint?: string } => {
+  const r = raw as { source?: string; items?: unknown[] };
+  const items = r.items ?? [];
+  const nextCursor = sdCursor(raw, "nextCursor");
+  if (items.length === 0 && !nextCursor) {
+    return {
+      source: r.source,
+      items,
+      total: 0,
+      _hint:
+        "Empty result. Check agent_identity and environment_id against discovered_agent, and that the agent has " +
+        "completed a discovery sync. Connections are only recorded between services the agent can see traffic for.",
+    };
+  }
+  const hint = sdCursorHint("cursor", nextCursor);
+  return {
+    source: r.source,
+    items,
+    total: items.length,
+    ...(nextCursor ? { nextCursor } : {}),
+    ...(hint ? { _hint: hint } : {}),
+  };
+};
+
+/**
+ * Extract SD v2 discovered-service dependencies:
+ *   { upstream: [...], downstream: [...], correlationID }
+ * Flattens both lists into `items`, tagging each edge with `direction`, so list compaction and search apply.
+ */
+export const sdServiceDependenciesExtract = (
+  raw: unknown,
+  input?: Record<string, unknown>,
+): {
+  items: Array<Record<string, unknown>>;
+  total: number;
+  upstream: number;
+  downstream: number;
+  nextUpstreamCursor?: string;
+  nextDownstreamCursor?: string;
+  _hint?: string;
+} => {
+  const r = raw as { upstream?: Array<Record<string, unknown>>; downstream?: Array<Record<string, unknown>> };
+  const upstream = (r.upstream ?? []).map(edge => ({ ...edge, direction: "upstream" }));
+  const downstream = (r.downstream ?? []).map(edge => ({ ...edge, direction: "downstream" }));
+  const items = [...upstream, ...downstream];
+  const nextUpstreamCursor = sdCursor(raw, "nextUpstreamCursor");
+  const nextDownstreamCursor = sdCursor(raw, "nextDownstreamCursor");
+  let hint: string | undefined;
+  if (nextUpstreamCursor && nextDownstreamCursor) {
+    hint = [sdCursorHint("upstream_cursor", nextUpstreamCursor), sdCursorHint("downstream_cursor", nextDownstreamCursor)]
+      .filter((line): line is string => line !== undefined)
+      .join(" ");
+  } else if (nextUpstreamCursor) {
+    const status = input?.direction === "upstream" ? "downstream was not queried" : "downstream is complete";
+    hint = `More upstream edges match; ${status}. Call this action again with direction set to upstream and upstream_cursor set to ${nextUpstreamCursor}.`;
+  } else if (nextDownstreamCursor) {
+    const status = input?.direction === "downstream" ? "upstream was not queried" : "upstream is complete";
+    hint = `More downstream edges match; ${status}. Call this action again with direction set to downstream and downstream_cursor set to ${nextDownstreamCursor}.`;
+  }
+  return {
+    items,
+    total: items.length,
+    upstream: upstream.length,
+    downstream: downstream.length,
+    ...(nextUpstreamCursor ? { nextUpstreamCursor } : {}),
+    ...(nextDownstreamCursor ? { nextDownstreamCursor } : {}),
+    ...(hint ? { _hint: hint } : {}),
+  };
+};
+
 // ---------------------------------------------------------------------------
 // Feature Management Enterprise (FME) extractors
 // ---------------------------------------------------------------------------
@@ -1962,6 +2125,16 @@ export function flattenTrafficType(item: Record<string, unknown>): void {
   }
 }
 
+function resolveFmeCollectionTotal(record: Record<string, unknown>, itemCount: number): number {
+  if (typeof record.total === "number" && Number.isFinite(record.total) && record.total >= 0) {
+    return record.total;
+  }
+  if (typeof record.totalCount === "number" && Number.isFinite(record.totalCount) && record.totalCount >= 0) {
+    return record.totalCount;
+  }
+  return itemCount;
+}
+
 /**
  * Public v4 paginated lists (`EnvironmentListResponse`, `TrafficTypeListResponse` / `RolloutStatusListResponse`):
  * `{ data, limit, offset, totalCount }`. Promote `data`→`items` and `totalCount`→`total`, and drop the rest of
@@ -1972,7 +2145,7 @@ export const fmeV4PaginatedListExtract = (raw: unknown): unknown => {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
   const r = raw as Record<string, unknown>;
   if (!Array.isArray(r.data)) return raw;
-  const total = typeof r.totalCount === "number" ? r.totalCount : r.data.length;
+  const total = resolveFmeCollectionTotal(r, r.data.length);
   return { items: r.data, total };
 };
 
@@ -1985,6 +2158,52 @@ export const fmeExperimentResultExtract = (raw: unknown): unknown => {
   const r = raw as Record<string, unknown>;
   if (!Array.isArray(r.data)) return raw;
   return { items: r.data, total: r.data.length, calculatedAt: r.calculatedAt ?? null };
+};
+
+/**
+ * FME raw impressions/events (`{ data, limit, hasMore, startAt, endAt }`) — not paginated, no
+ * `totalCount`. Promote `data`→`items` and keep `hasMore` plus the effective window, which tell the
+ * caller whether to narrow the window or add filters.
+ */
+export const fmeRawDataListExtract = (raw: unknown): unknown => {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.data)) return raw;
+  return {
+    items: r.data,
+    total: r.data.length,
+    hasMore: r.hasMore ?? false,
+    limit: r.limit,
+    startAt: r.startAt,
+    endAt: r.endAt,
+  };
+};
+
+/**
+ * Single-experiment GET (`GET /fme/api/v4/experiments/{id}`): the response is the experiment
+ * definition plus a `summary` object. Return only `{sampleCounts, calculatedAt}` so the
+ * `fme_experiment_result` `summary` action keeps its response contract. A never-calculated
+ * experiment still carries a summary (zero counts, `calculatedAt: null`); a response without one
+ * is a contract violation, so fail loudly instead of returning the experiment definition.
+ */
+export const fmeExperimentSummaryExtract = (raw: unknown): unknown => {
+  const summary =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>).summary
+      : undefined;
+  if (
+    summary === null ||
+    typeof summary !== "object" ||
+    Array.isArray(summary) ||
+    !Array.isArray((summary as Record<string, unknown>).sampleCounts)
+  ) {
+    throw new Error(
+      "Experiment response did not include a summary with sampleCounts. The Harness FME backend may not return " +
+        "summary on GET /fme/api/v4/experiments/{id} yet.",
+    );
+  }
+  const s = summary as Record<string, unknown>;
+  return { sampleCounts: s.sampleCounts, calculatedAt: s.calculatedAt ?? null };
 };
 
 /**
@@ -2002,8 +2221,19 @@ export const fmeV4EntityExtract = (raw: unknown): unknown => {
 
 /** Extract FME feature flag list — passthrough with trafficType.id flattened on each item. */
 export const fmeListExtract = (raw: unknown): unknown => {
-  if (raw && typeof raw === "object") {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const r = raw as Record<string, unknown>;
+    if (Array.isArray(r.data)) {
+      const items = r.data.map((entry) => {
+        if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          const copy = { ...(entry as Record<string, unknown>) };
+          flattenTrafficType(copy);
+          return copy;
+        }
+        return entry;
+      });
+      return { items, total: resolveFmeCollectionTotal(r, items.length) };
+    }
     const objects = r.objects;
     if (Array.isArray(objects)) {
       for (const item of objects) {
@@ -2166,6 +2396,12 @@ export async function releaseFillScopeFromConfig({ input, registry }: PreflightC
   if (!input.project_id && registry.projectId) input.project_id = registry.projectId;
 }
 
+export async function releaseProcessListPreflight(ctx: PreflightContext): Promise<void> {
+  await releaseFillScopeFromConfig(ctx);
+  const processIdentifiers = rmgSplitCsvFilter(ctx.input.process_identifiers);
+  if (processIdentifiers) ctx.input.process_identifiers = processIdentifiers;
+}
+
 /**
  * Resolve the effective scope and time window before the body/query are built.
  * The registry only merges HARNESS_ORG/HARNESS_PROJECT into `input` when the
@@ -2174,6 +2410,30 @@ export async function releaseFillScopeFromConfig({ input, registry }: PreflightC
 export async function releaseListPreflight(ctx: PreflightContext): Promise<void> {
   await releaseFillScopeFromConfig(ctx);
   const { input } = ctx;
+
+  const status = rmgSplitCsvFilter(input.status);
+  if (status) input.status = status;
+  const releaseGroupIds = rmgSplitCsvFilter(input.release_group_ids);
+  if (releaseGroupIds) input.release_group_ids = releaseGroupIds;
+
+  const timeRange = typeof input.time_range === "string" ? input.time_range.trim() : "";
+  if (timeRange) input.time_range = timeRange;
+  if (timeRange && timeRange !== "CUSTOM") {
+    delete input.start_ts;
+    delete input.end_ts;
+    return;
+  }
+
+  if (timeRange === "CUSTOM") {
+    if (
+      input.start_ts == null || input.start_ts === "" ||
+      input.end_ts == null || input.end_ts === ""
+    ) {
+      throw new Error("start_ts and end_ts are required when time_range is CUSTOM");
+    }
+    return;
+  }
+
   const now = Date.now();
   const daysBack = rmgClampInt(input.days_back, 1, RMG_MAX_DAYS_BACK, RMG_DEFAULT_DAYS_BACK);
   if (input.start_ts === undefined || input.start_ts === "") {
@@ -2194,12 +2454,8 @@ export function releaseListBody(input: Record<string, unknown>): Record<string, 
   return { scopes: Object.keys(scope).length > 0 ? [scope] : [] };
 }
 
-/**
- * Normalize the list payload and apply the optional status filter client-side
- * (the endpoint takes no status param). Status matching is case-insensitive
- * because RMG returns both `Running` and `RUNNING` depending on the field.
- */
-export function releaseListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+/** Normalize the list payload while preserving the server-reported total. */
+export function releaseListExtract(raw: unknown): unknown {
   const root = rmgAsRecord(raw);
   const payload = Array.isArray(raw)
     ? { content: raw }
@@ -2207,42 +2463,31 @@ export function releaseListExtract(raw: unknown, input?: Record<string, unknown>
       ? root
       : rmgAsRecord(root.data);
 
-  let items = rmgFirstArrayAt(payload, ["content", "releases", "items"]) ?? [];
-  const pageItemCount = items.length;
-
-  const requestedStatus = typeof input?.status === "string" ? input.status.trim() : "";
-  if (requestedStatus) {
-    const wanted = requestedStatus.toLowerCase();
-    items = items.filter((rel) => {
-      const status = rel.status ?? rel.releaseStatus;
-      return typeof status === "string" && status.toLowerCase() === wanted;
-    });
-  }
-
+  const items = rmgFirstArrayAt(payload, ["content", "releases", "items"]) ?? [];
   const total = ["totalElements", "totalItems", "totalCount", "total"]
     .map((key) => payload[key])
     .find((value): value is number => typeof value === "number");
 
-  return {
-    items,
-    total: requestedStatus ? items.length : (total ?? items.length),
-    ...(requestedStatus
-      ? {
-          status_filter: requestedStatus,
-          _hint:
-            "status is filtered client-side on this page only; total is the filtered count for this page, " +
-            `not the account (${pageItemCount} unfiltered items on this page). ` +
-            "Increment page (keep size and other filters) if matches may exist on later pages.",
-        }
-      : {}),
-  };
+  return { items, total: total ?? items.length };
 }
 
-/** Flatten GET /api/release/{id} → { release: releaseInfo, ... }. */
+/** Flatten GET /api/release/{id} and retain the source plus metadata required for a full update. */
 export function releaseGetExtract(raw: unknown): unknown {
-  const r = raw as { releaseInfo?: Record<string, unknown> };
+  const r = raw as { releaseInfo?: Record<string, unknown>; yaml?: unknown };
   if (r.releaseInfo && typeof r.releaseInfo === "object") {
-    return { release: r.releaseInfo };
+    const yaml = typeof r.yaml === "string" ? r.yaml : undefined;
+    const releaseDocument = yaml === undefined ? {} : rmgAsRecord(YAML.parse(yaml));
+    const duration = rmgAsRecord(releaseDocument.cadence).duration;
+    return {
+      release: r.releaseInfo,
+      ...(yaml !== undefined ? { yaml } : {}),
+      ...(r.releaseInfo.expectedStartTs !== undefined ? { startTs: r.releaseInfo.expectedStartTs } : {}),
+      ...(typeof duration === "string" ? { duration } : {}),
+      ...(r.releaseInfo.processIdentifier !== undefined ? { processIdentifier: r.releaseInfo.processIdentifier } : {}),
+      ...(r.releaseInfo.processInputIdentifier !== undefined
+        ? { processInputIdentifier: r.releaseInfo.processInputIdentifier }
+        : {}),
+    };
   }
   return raw;
 }
@@ -2251,6 +2496,11 @@ function rmgSplitCsvFilter(value: unknown): string[] | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
   const parts = value.split(",").map((s) => s.trim()).filter(Boolean);
   return parts.length > 0 ? parts : undefined;
+}
+
+export function normalizeReleasePhaseExecutionInput(input: Record<string, unknown>): void {
+  const status = rmgSplitCsvFilter(input.status);
+  if (status) input.status = status;
 }
 
 /** Normalize sort/status/type filters before query param mapping (GET list). */
@@ -2294,6 +2544,47 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
       cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
       next_cursor: r.nextRequest?.cursor,
       last: r.last,
+    },
+  };
+}
+
+/** GET /api/release/{id}/environments → standard list envelope with cursor pagination. */
+export function releaseEnvironmentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const r = rmgAsRecord(raw) as {
+    environments?: unknown[];
+    nextRequest?: { cursor?: string };
+    last?: boolean;
+  };
+  const items = Array.isArray(r.environments) ? r.environments : [];
+  return {
+    items,
+    total: items.length,
+    total_scope: "current_page",
+    _hint:
+      "The API does not return a release-wide total; total is the current page's item count. " +
+      "Use pagination.next_cursor until pagination.last is true to reach all environments.",
+    pagination: {
+      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+      next_cursor: r.nextRequest?.cursor,
+      last: r.last,
+    },
+  };
+}
+
+/** GET /api/freeze/list → standard list envelope with cursor pagination. */
+export function releaseFreezeListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const r = rmgAsRecord(raw);
+  const nextRequest = rmgAsRecord(r.nextRequest);
+  const items = Array.isArray(r.freezes) ? r.freezes : [];
+  const hasCursor = typeof input?.cursor === "string" && input.cursor.length > 0;
+  const last = typeof r.last === "boolean" ? r.last : undefined;
+  return {
+    items,
+    total: last === true && !hasCursor ? items.length : undefined,
+    pagination: {
+      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+      next_cursor: last === true || typeof nextRequest.cursor !== "string" ? undefined : nextRequest.cursor,
+      last,
     },
   };
 }
@@ -2462,6 +2753,14 @@ export function rmgYamlEntityDeleteExtract(raw: unknown): unknown {
   if (typeof raw.identifier === "string") out.identifier = raw.identifier;
   if (raw.status !== undefined) out.status = raw.status;
   return out;
+}
+
+/** Release group deletion reports an explicit boolean result. */
+export function releaseGroupDeleteExtract(raw: unknown): unknown {
+  if (isRecord(raw) && raw.data === false) {
+    throw new Error("Release group delete returned data=false");
+  }
+  return rmgYamlEntityDeleteExtract(raw);
 }
 
 export function yamlWriteBody(input: Record<string, unknown>): Record<string, unknown> {
@@ -2643,19 +2942,28 @@ export function projectTimelineEvent(e: unknown): unknown {
 export function timelineListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
   const items = Array.isArray(raw.results) ? raw.results.map(projectTimelineEvent) : [];
-  const hasMore = raw.hasMoreResults === true;
   return {
     items,
     total: items.length,
-    pagination: {
-      cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
-      // Suppressed on the terminal page: the backend echoes the last event's
-      // cursor even when hasMoreResults is false, so surfacing it unconditionally
-      // makes an agent's `while (next_cursor)` loop re-request the final page
-      // forever. Only ever emit a cursor that has a page behind it.
-      next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
-      has_more: hasMore,
-    },
+    pagination: cursorPagination(raw, input),
+  };
+}
+
+/**
+ * Pagination envelope for the AI-SRE `{ nextPageCursor, hasMoreResults }` cursor APIs.
+ * `next_cursor` is suppressed on the terminal page: the backend echoes the last item's
+ * cursor even when hasMoreResults is false, so surfacing it unconditionally makes an
+ * agent's `while (next_cursor)` loop re-request the final page forever.
+ */
+export function cursorPagination(
+  raw: Record<string, unknown>,
+  input?: Record<string, unknown>,
+): { cursor?: string; next_cursor?: string; has_more: boolean } {
+  const hasMore = raw.hasMoreResults === true;
+  return {
+    cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+    next_cursor: hasMore && typeof raw.nextPageCursor === "string" ? raw.nextPageCursor : undefined,
+    has_more: hasMore,
   };
 }
 
@@ -3221,7 +3529,9 @@ export {
 } from "./extractors/scs.js";
 
 export {
+  actionItemExtract,
   addRootCauseTheoryExtract,
+  investigationGetExtract,
   alertGetExtract,
   deployGetExtract,
   extractCostCategoryFilterPanel,
@@ -3231,8 +3541,10 @@ export {
   incidentGetExtract,
   infrastructureExtract,
   infrastructurePageExtract,
+  keyEventExtract,
   observabilityEvalExtract,
   observabilityEvalListExtract,
+  projectInvestigation,
   projectAlert,
   projectIncident,
   queryableTypeSummaryExtract,
@@ -3241,7 +3553,61 @@ export {
   schemaTypesExtract,
   scorecardStatsExtract,
   securityIssueListExtract,
+  sessionSubscriptionExtract,
+  slackThreadReplyExtract,
+  transcriptGetExtract,
+  transcriptListExtract,
   unifiedSearchExecuteExtract,
   unifiedSearchListExtract,
   unifiedSearchSourcesExtract,
 } from "./extractors/domain.js";
+
+export {
+  ccmGovernanceAlertGetExtract,
+  ccmGovernanceAlertListExtract,
+  ccmGovernanceEnforcementListExtract,
+  ccmGovernanceEnforcementRecommendationListExtract,
+  ccmGovernanceEnqueueExtract,
+  ccmGovernanceEvaluationGetExtract,
+  ccmGovernanceExecutionDetailsExtract,
+  ccmGovernanceLastEvaluationExtract,
+  ccmGovernancePotentialRulesExtract,
+  ccmGovernanceRuleListExtract,
+  ccmGovernanceRuleSetFirstExtract,
+  ccmGovernanceRuleSetListExtract,
+  ccmGovernanceStringListExtract,
+  ccmGovernanceTargetListExtract,
+  ccmGovernanceValidateExtract,
+  ccmGovernanceWriteExtract,
+} from "./extractors/ccm-governance.js";
+
+/**
+ * Extract the public CI test-cases response ({ data: { totalItems, ... }, content: [...] })
+ * into the standard { items, total } list shape. A 204 (no test cases found) arrives as an
+ * empty body and yields an empty list.
+ */
+export const testCaseListExtract = (raw: unknown): { items: unknown[]; total: number } => {
+  const r = (raw ?? {}) as { content?: unknown[] | null; data?: { totalItems?: number } };
+  const items = Array.isArray(r.content) ? r.content : [];
+  return { items, total: r.data?.totalItems ?? items.length };
+};
+
+/**
+ * Compact a test case list item. The generic key whitelist would keep only `name`, dropping
+ * suite/class/file, the nested result and the flaky flags; stdout/stderr are bulky and only
+ * returned with compact=false.
+ */
+export function compactTestCase(item: Record<string, unknown>): Record<string, unknown> {
+  const result = (item.result ?? {}) as { status?: unknown; message?: unknown };
+  return {
+    name: item.name,
+    suite_name: item.suite_name,
+    class_name: item.class_name,
+    file_name: item.file_name,
+    result: { status: result.status, message: result.message },
+    duration_ms: item.duration_ms,
+    flaky: item.flaky,
+    quarantine: item.quarantine,
+    problematic: item.problematic,
+  };
+}

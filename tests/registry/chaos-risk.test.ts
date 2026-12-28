@@ -8,9 +8,15 @@
  * identity-based path parameters.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 import { Registry } from "../../src/registry/index.js";
 import type { Config } from "../../src/config.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
+import type { ToolResult } from "../../src/utils/response-formatter.js";
+import { registerListTool } from "../../src/tools/harness-list.js";
+import { registerCreateTool } from "../../src/tools/harness-create.js";
+import { registerUpdateTool } from "../../src/tools/harness-update.js";
+import { registerExecuteTool } from "../../src/tools/harness-execute.js";
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -37,6 +43,30 @@ function makeClient(requestFn?: (...args: unknown[]) => unknown): HarnessClient 
     request: requestFn ?? vi.fn().mockResolvedValue({}),
     account: "test-account",
   } as unknown as HarnessClient;
+}
+
+function makeMcpServer() {
+  const tools = new Map<string, { handler: (...args: unknown[]) => Promise<ToolResult> }>();
+  return {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn().mockResolvedValue({ action: "accept" }),
+    },
+    registerTool: vi.fn((name: string, _schema: unknown, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { handler });
+    }),
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      return tool.handler(args, toolHandlerContext(new AbortController().signal, ACCEPTED_CONFIRMATION));
+    },
+  } as any;
+}
+
+function errorText(result: ToolResult): string {
+  const item = result.content[0];
+  if (!item || item.type !== "text") return "";
+  return item.text;
 }
 
 // ─── scanned_risk ──────────────────────────────────────────────────────────────
@@ -370,6 +400,7 @@ describe("chaos_risk_scan list/get", () => {
       pipeline_identity: "deploy-pipeline",
       agent_identity: "agent-1",
       environment_identity: "env-prod",
+      repo_url: "github.com/acme/payments",
       start_time: 1700000000,
       end_time: 1700100000,
     });
@@ -384,6 +415,7 @@ describe("chaos_risk_scan list/get", () => {
     expect(params.pipelineIdentity).toBe("deploy-pipeline");
     expect(params.agentIdentity).toBe("agent-1");
     expect(params.environmentIdentity).toBe("env-prod");
+    expect(params.repoURL).toBe("github.com/acme/payments");
     expect(params.startTime).toBe(1700000000);
     expect(params.endTime).toBe(1700100000);
   });
@@ -610,6 +642,173 @@ describe("chaos_risk_scan update", () => {
     expect(call.body.name).toBe("Only Name");
     expect(call.body.description).toBeUndefined();
     expect(call.body.tags).toBeUndefined();
+    expect(call.body.source).toBeUndefined();
+    expect(call.body.status).toBeUndefined();
+    expect(call.body.errorMessage).toBeUndefined();
+  });
+
+  it("update: passes source, status, and errorMessage through", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ identity: "scan-1" });
+    const client = makeClient(mockRequest);
+    const source = {
+      codeRepository: { repoURL: "github.com/acme/payments", commitSHA: "abc", scope: "branch", branch: "main" },
+    };
+
+    await registry.dispatch(client, "chaos_risk_scan", "update", {
+      identity: "scan-1",
+      org_id: "org1",
+      project_id: "proj1",
+      body: { source, status: "ANALYSING" },
+    });
+
+    expect(mockRequest.mock.calls[0][0].body).toMatchObject({ source, status: "ANALYSING" });
+
+    await registry.dispatch(client, "chaos_risk_scan", "update", {
+      identity: "scan-1",
+      org_id: "org1",
+      project_id: "proj1",
+      body: { status: "ERRORED", errorMessage: "clone failed" },
+    });
+
+    expect(mockRequest.mock.calls[1][0].body).toMatchObject({ status: "ERRORED", errorMessage: "clone failed" });
+  });
+});
+
+describe("chaos_risk_scan public handlers", () => {
+  const scope = { org_id: "org1", project_id: "proj1" };
+  const ciSource = {
+    codeRepository: {
+      repoURL: "github.com/acme/payments",
+      scope: "pullRequest",
+      pullRequestNumber: "42",
+      targetBranch: "main",
+      baseSHA: "def456",
+    },
+  };
+
+  function handlers(mockRequest: ReturnType<typeof vi.fn>) {
+    const registry = new Registry(makeConfig());
+    const client = makeClient(mockRequest);
+    const server = makeMcpServer();
+    const config = makeConfig();
+    registerListTool(server, registry, client);
+    registerCreateTool(server, registry, client, config);
+    registerUpdateTool(server, registry, client, config);
+    registerExecuteTool(server, registry, client, config);
+    return server;
+  }
+
+  it("advertises repo_url and QUEUED on the list contract", () => {
+    const def = new Registry(makeConfig()).getResource("chaos_risk_scan");
+    const status = def.listFilterFields?.find((field) => field.name === "status");
+    const repo = def.listFilterFields?.find((field) => field.name === "repo_url");
+    expect(status?.enum).toContain("QUEUED");
+    expect(status?.description).toContain("QUEUED");
+    expect(repo?.name).toBe("repo_url");
+    expect(def.operations.list?.description).toContain("repo_url");
+    expect(def.operations.list?.description).not.toMatch(/\brepoURL\b/);
+  });
+
+  it("harness_list sends repo_url and canonicalizes queued and ciriskscan", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ data: [], pagination: { totalItems: 0 } });
+    const server = handlers(mockRequest);
+
+    const result = await server.call("harness_list", {
+      resource_type: "chaos_risk_scan",
+      ...scope,
+      filters: { repo_url: "github.com/acme/payments", status: "queued", scan_type: "ciriskscan" },
+    });
+
+    expect(result.isError).toBeUndefined();
+    const params = mockRequest.mock.calls[0][0].params;
+    expect(params.repoURL).toBe("github.com/acme/payments");
+    expect(params.status).toBe("QUEUED");
+    expect(params.scanType).toBe("CIRiskScan");
+  });
+
+  it("harness_create defaults CIRiskScan to External and keeps the pull request source", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ identity: "ci-scan-1" });
+    const server = handlers(mockRequest);
+
+    const result = await server.call("harness_create", {
+      resource_type: "chaos_risk_scan",
+      ...scope,
+      confirm: true,
+      body: { identity: "ci-scan-1", name: "CI scan", scanType: "CIRiskScan", source: ciSource },
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(mockRequest.mock.calls[0][0].method).toBe("POST");
+    expect(mockRequest.mock.calls[0][0].path).toBe("/chaos/manager/api/v3/risk-scans");
+    expect(mockRequest.mock.calls[0][0].body).toMatchObject({
+      scanType: "CIRiskScan",
+      detectionMethod: "External",
+      source: ciSource,
+    });
+  });
+
+  it("harness_update forwards source, status, and errorMessage", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ identity: "scan-1" });
+    const server = handlers(mockRequest);
+    const source = {
+      codeRepository: { repoURL: "github.com/acme/payments", commitSHA: "abc", scope: "branch", branch: "main" },
+    };
+
+    const analysing = await server.call("harness_update", {
+      resource_type: "chaos_risk_scan",
+      resource_id: "scan-1",
+      ...scope,
+      confirm: true,
+      body: { source, status: "ANALYSING" },
+    });
+    expect(analysing.isError).toBeUndefined();
+    expect(mockRequest.mock.calls[0][0].method).toBe("PUT");
+    expect(mockRequest.mock.calls[0][0].path).toBe("/chaos/manager/api/v3/risk-scans/scan-1");
+    expect(mockRequest.mock.calls[0][0].body).toMatchObject({ source, status: "ANALYSING" });
+
+    const errored = await server.call("harness_update", {
+      resource_type: "chaos_risk_scan",
+      resource_id: "scan-1",
+      ...scope,
+      confirm: true,
+      body: { status: "ERRORED", errorMessage: "clone failed" },
+    });
+    expect(errored.isError).toBeUndefined();
+    expect(mockRequest.mock.calls[1][0].body).toMatchObject({ status: "ERRORED", errorMessage: "clone failed" });
+  });
+
+  it("harness_execute submit_findings forwards commitSHA and rejects blank or non-string values", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ accepted: 0 });
+    const server = handlers(mockRequest);
+    const commitSHA = "abc123def456abc123def456abc123def456abc1";
+
+    const ok = await server.call("harness_execute", {
+      resource_type: "chaos_risk_scan",
+      action: "submit_findings",
+      resource_id: "ci-scan-1",
+      ...scope,
+      confirm: true,
+      body: { findings: [], commitSHA },
+    });
+    expect(ok.isError).toBeUndefined();
+    expect(mockRequest.mock.calls[0][0].method).toBe("POST");
+    expect(mockRequest.mock.calls[0][0].path).toBe("/chaos/manager/api/v3/risk-scans/ci-scan-1/findings");
+    expect(mockRequest.mock.calls[0][0].body).toMatchObject({ findings: [], commitSHA });
+
+    for (const bad of ["", "   ", 123]) {
+      mockRequest.mockClear();
+      const rejected = await server.call("harness_execute", {
+        resource_type: "chaos_risk_scan",
+        action: "submit_findings",
+        resource_id: "ci-scan-1",
+        ...scope,
+        confirm: true,
+        body: { findings: [], commitSHA: bad },
+      });
+      expect(rejected.isError).toBe(true);
+      expect(errorText(rejected)).toMatch(/commitSHA must be a non-empty string/);
+      expect(mockRequest).not.toHaveBeenCalled();
+    }
   });
 });
 
@@ -766,6 +965,25 @@ describe("chaos_risk_scan execute actions", () => {
     expect(call.body).toMatchObject({ findings });
   });
 
+  it("submit_findings: includes commitSHA in the body when provided", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ accepted: 0 });
+    const client = makeClient(mockRequest);
+    const findings: unknown[] = [];
+
+    await registry.dispatchExecute(client, "chaos_risk_scan", "submit_findings", {
+      identity: "ci-scan-1",
+      org_id: "default",
+      project_id: "chaos-proj",
+      body: { findings, commitSHA: "abc123def456abc123def456abc123def456abc1" },
+    });
+
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.body).toMatchObject({
+      findings,
+      commitSHA: "abc123def456abc123def456abc123def456abc1",
+    });
+  });
+
   it("submit_findings: rejects a missing findings array and more than 100 findings", async () => {
     const mockRequest = vi.fn();
     const client = makeClient(mockRequest);
@@ -805,6 +1023,30 @@ describe("chaos_risk_scan create (CodeRepository)", () => {
 
     const call = mockRequest.mock.calls[0][0];
     expect(call.body).toMatchObject({ scanType: "CodeRepository", detectionMethod: "External", source });
+  });
+
+  it("defaults detectionMethod to External for CIRiskScan and keeps the pull request source", async () => {
+    const mockRequest = vi.fn().mockResolvedValue({ identity: "ci-scan-1" });
+    const client = makeClient(mockRequest);
+    const source = {
+      codeRepository: {
+        repoURL: "github.com/acme/payments",
+        commitSHA: "abc123",
+        scope: "pullRequest",
+        pullRequestNumber: "42",
+        targetBranch: "main",
+        baseSHA: "def456",
+      },
+    };
+
+    await registry.dispatch(client, "chaos_risk_scan", "create", {
+      org_id: "o",
+      project_id: "p",
+      body: { identity: "ci-scan-1", name: "CI scan", scanType: "CIRiskScan", source },
+    });
+
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.body).toMatchObject({ scanType: "CIRiskScan", detectionMethod: "External", source });
   });
 
   it("passes an explicit detectionMethod through and omits it when absent for other types", async () => {

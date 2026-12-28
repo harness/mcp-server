@@ -5,11 +5,7 @@ const SENSITIVE_KEY_PATTERN = new RegExp(`^(${SENSITIVE_KEYS})$`, "i");
 
 const REDACTED = "[REDACTED]";
 
-/**
- * Recursively redact values whose keys match sensitive patterns.
- * Returns a new object — the original is never mutated.
- */
-export function redactSensitiveFields(obj: unknown, depth = 0): unknown {
+function redactFields(obj: unknown, depth: number, includeBareKey: boolean): unknown {
   if (depth > 10) return REDACTED;
 
   if (typeof obj === "string") return obj;
@@ -17,20 +13,28 @@ export function redactSensitiveFields(obj: unknown, depth = 0): unknown {
   if (typeof obj !== "object") return obj;
 
   if (Array.isArray(obj)) {
-    return obj.map((item) => redactSensitiveFields(item, depth + 1));
+    return obj.map((item) => redactFields(item, depth + 1, includeBareKey));
   }
 
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) {
+    if (SENSITIVE_KEY_PATTERN.test(key) || (includeBareKey && key.toLowerCase() === "key")) {
       result[key] = REDACTED;
     } else if (typeof value === "object" && value !== null) {
-      result[key] = redactSensitiveFields(value, depth + 1);
+      result[key] = redactFields(value, depth + 1, includeBareKey);
     } else {
       result[key] = value;
     }
   }
   return result;
+}
+
+/**
+ * Recursively redact values whose keys match sensitive patterns.
+ * Returns a new object — the original is never mutated.
+ */
+export function redactSensitiveFields(obj: unknown, depth = 0): unknown {
+  return redactFields(obj, depth, false);
 }
 
 /**
@@ -43,25 +47,41 @@ const INLINE_SECRET_PATTERN = new RegExp(
   "gi",
 );
 
+const INLINE_BARE_KEY_PATTERN = /(\bkey["']?)[ \t]*[:=][ \t]*("[^"]*"|'[^']*'|[^,\n}{\]]+)/gi;
+
 const YAML_BLOCK_SECRET_PATTERN = new RegExp(
   `(^[ \\t]*["']?(?:${SENSITIVE_KEYS})["']?[ \\t]*:[ \\t]*[|>][^\\n]*\\n)(?:[ \\t]+.*(?:\\n|$))+`,
   "gim",
 );
+
+function redactJsonStringInternal(jsonStr: string, maxLen: number, includeBareKey: boolean): string {
+  try {
+    const parsed = JSON.parse(jsonStr);
+    const redacted = redactFields(parsed, 0, includeBareKey);
+    const out = JSON.stringify(redacted);
+    return out.length > maxLen ? out.slice(0, maxLen) + "..." : out;
+  } catch {
+    let scrubbed = jsonStr
+      .replace(YAML_BLOCK_SECRET_PATTERN, `$1  ${REDACTED}\n`)
+      .replace(INLINE_SECRET_PATTERN, `$1: ${REDACTED}`);
+    if (includeBareKey) scrubbed = scrubbed.replace(INLINE_BARE_KEY_PATTERN, `$1: ${REDACTED}`);
+    return scrubbed.length > maxLen ? scrubbed.slice(0, maxLen) + "..." : scrubbed;
+  }
+}
 
 /**
  * Redact sensitive fields in a JSON string. Returns the redacted string.
  * If parsing fails, scrubs inline sensitive key/value pairs then truncates.
  */
 export function redactJsonString(jsonStr: string, maxLen = 1000): string {
-  try {
-    const parsed = JSON.parse(jsonStr);
-    const redacted = redactSensitiveFields(parsed);
-    const out = JSON.stringify(redacted);
-    return out.length > maxLen ? out.slice(0, maxLen) + "..." : out;
-  } catch {
-    const scrubbed = jsonStr
-      .replace(YAML_BLOCK_SECRET_PATTERN, `$1  ${REDACTED}\n`)
-      .replace(INLINE_SECRET_PATTERN, `$1: ${REDACTED}`);
-    return scrubbed.length > maxLen ? scrubbed.slice(0, maxLen) + "..." : scrubbed;
-  }
+  return redactJsonStringInternal(jsonStr, maxLen, false);
+}
+
+/** Redact an HTTP body for debug logs, optionally including bare `key` fields. */
+export function redactJsonStringForLog(
+  jsonStr: string,
+  options: { redactBareKey: boolean },
+  maxLen = 1000,
+): string {
+  return redactJsonStringInternal(jsonStr, maxLen, options.redactBareKey);
 }

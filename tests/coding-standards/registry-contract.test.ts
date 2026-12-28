@@ -7,6 +7,8 @@ import {
   Registry,
   ALL_TOOLSET_NAMES,
   DEPRECATED_RESOURCE_TYPE_ALIASES,
+  invertResourceTypeAliases,
+  mergeResourceTypeAliases,
   NAV_DOMAIN_RESOURCE_ALIASES,
   PREFERRED_RESOURCE_TYPE_NAMES,
   TOOLSET_ALIASES,
@@ -62,6 +64,7 @@ const ALLOWED_SINGLE_OP_COUNTS_BY_TOOLSET: Readonly<Record<string, number>> = {
   pipelines: 6,
   connectors: 2,
   logs: 1,
+  ti: 1,
   registries: 3,
   "registries-v3": 8,
   "registries-firewall": 2,
@@ -84,7 +87,8 @@ const ALLOWED_SINGLE_OP_COUNTS_BY_TOOLSET: Readonly<Record<string, number>> = {
   "semantic-layer": 1,
   "unified-search": 1,
   ansible: 1,
-  "release-management": 8,
+  // Includes the standalone account-only release_environment list for a parent release.
+  "release-management": 9,
   appsec: 4,
 };
 
@@ -96,6 +100,9 @@ const ALLOWED_DUPLICATE_STATIC_ENDPOINTS = new Set([
   "GET /pipeline/api/pipelines/{pipelineIdentifier}",
   "GET /ccm/api/budgets/{budgetId}",
   "GET /ssca-manager/v1/orgs/{org}/projects/{project}/artifacts/{artifact}/component/remediation",
+  // One delete-by-entry-id endpoint for registry, package, version and file metadata. Each *_metadata
+  // resource registers it so the preflight can check the entry belongs to the entity the call names.
+  "DELETE /har/api/v3/metadata/{id}",
 ]);
 
 const MAX_RESOURCE_DESCRIPTION_CHARS = 500;
@@ -368,6 +375,94 @@ describe("Coding standards — registry resource contract", () => {
     ).toEqual([]);
   });
 
+  it("rejects duplicate canonical resource types at Registry construction", () => {
+    const makeCollisionToolset = (name: string): ToolsetDefinition => ({
+      name,
+      displayName: name,
+      description: "Collision regression fixture",
+      resources: [{
+        resourceType: "shared_collision_resource",
+        displayName: "Shared Collision Resource",
+        description: "Collision regression fixture",
+        toolset: name,
+        scope: "account",
+        identifierFields: [],
+        operations: {},
+      }],
+    });
+
+    expect(() => new Registry(
+      {
+        ...MINIMAL_CONFIG,
+        HARNESS_TOOLSETS: `${MINIMAL_CONFIG.HARNESS_TOOLSETS},+collision-a,+collision-b`,
+      },
+      { additionalToolsets: [makeCollisionToolset("collision-a"), makeCollisionToolset("collision-b")] },
+    )).toThrow(
+      'Duplicate resource_type "shared_collision_resource" registered by toolsets "collision-a" and "collision-b"',
+    );
+  });
+
+  it("allows duplicate definitions in toolsets excluded from the active configuration", () => {
+    const makeCollisionToolset = (name: string): ToolsetDefinition => ({
+      name,
+      displayName: name,
+      description: "Disabled collision fixture",
+      resources: [{
+        resourceType: "disabled_collision_resource",
+        displayName: "Disabled Collision Resource",
+        description: "Disabled collision fixture",
+        toolset: name,
+        scope: "account",
+        identifierFields: [],
+        operations: {},
+      }],
+    });
+
+    const filtered = new Registry(
+      { ...MINIMAL_CONFIG, HARNESS_TOOLSETS: "pipelines" },
+      { additionalToolsets: [makeCollisionToolset("disabled-a"), makeCollisionToolset("disabled-b")] },
+    );
+    expect(filtered.getAllResourceTypes()).toContain("pipeline");
+    expect(filtered.getAllResourceTypes()).not.toContain("disabled_collision_resource");
+  });
+
+  it("rejects an enabled canonical resource that shadows a resource alias", () => {
+    const shadowingToolset: ToolsetDefinition = {
+      name: "alias-shadow-fixture",
+      displayName: "Alias Shadow Fixture",
+      description: "Alias collision regression fixture",
+      resources: [{
+        resourceType: "repo",
+        displayName: "Conflicting Repo",
+        description: "Alias collision regression fixture",
+        toolset: "alias-shadow-fixture",
+        scope: "account",
+        identifierFields: [],
+        operations: {},
+      }],
+    };
+
+    expect(() => new Registry(
+      {
+        ...MINIMAL_CONFIG,
+        HARNESS_TOOLSETS: `${MINIMAL_CONFIG.HARNESS_TOOLSETS},+alias-shadow-fixture`,
+      },
+      { additionalToolsets: [shadowingToolset] },
+    )).toThrow('Resource alias "repo" conflicts with an enabled canonical resource');
+  });
+
+  it("fails loudly when alias composition or inversion encounters conflicting names", () => {
+    expect(() => mergeResourceTypeAliases([
+      ["first", { repo: "repository" }],
+      ["second", { repo: "different_repository" }],
+    ])).toThrow('Resource alias "repo" from second targets "different_repository"');
+
+    expect(invertResourceTypeAliases({ legacy: "preferred" })).toEqual({ preferred: "legacy" });
+    expect(() => invertResourceTypeAliases({ legacy_a: "shared", legacy_b: "shared" })).toThrow(
+      'Resource alias "shared" maps to both "legacy_a" and "legacy_b"',
+    );
+  });
+
   it("ensures every PREFERRED_RESOURCE_TYPE_NAMES entry has a unique, collision-free NAV_DOMAIN_RESOURCE_ALIASES reverse mapping and valid TOOLSET_ALIASES target", () => {
     const preferredValues = Object.values(PREFERRED_RESOURCE_TYPE_NAMES);
     expect(new Set(preferredValues).size).toBe(preferredValues.length);
@@ -414,13 +509,13 @@ describe("Coding standards — registry resource contract", () => {
     expect(additiveNames).toContain("registries-lifecycle");
     expect(additiveNames).toContain("pipelines");
 
-    // Subtractive group selection: "-sre" removes incidents, alerts, deploys, runbooks, timelines
+    // Subtractive group selection: "-sre" removes incidents, investigations, alerts, deploys, runbooks, timelines
     const subtractiveReg = new Registry({
       ...MINIMAL_CONFIG,
       HARNESS_TOOLSETS: "-sre",
     });
     const subtractiveNames = subtractiveReg.getAllToolsets().map((t) => t.name);
-    for (const removed of ["incidents", "alerts", "deploys", "runbooks", "timelines"]) {
+    for (const removed of ["incidents", "investigations", "alerts", "deploys", "runbooks", "timelines"]) {
       expect(subtractiveNames).not.toContain(removed);
     }
     expect(subtractiveNames).toContain("pipelines");
@@ -436,7 +531,7 @@ describe("Coding standards — registry resource contract", () => {
     expect(res.resource_types?.every((r) => r.toolset === "feature-flags")).toBe(true);
   });
 
-  it("keeps worker-agents as an agents alias after autonomous_work removal", () => {
+  it("keeps worker-agents as an agents alias after autonomous_work removal", async () => {
     expect(TOOLSET_ALIASES["worker-agents"]).toBe("agents");
     expect(TOOLSET_GROUP_ALIASES["worker-agents"]).toBeUndefined();
     expect(ALL_TOOLSET_NAMES).not.toContain("autonomous_work");
@@ -444,6 +539,41 @@ describe("Coding standards — registry resource contract", () => {
     const described = registry.describeToolset("worker-agents") as { error?: string; toolset?: string };
     expect(described.error).toBeUndefined();
     expect(described.toolset).toBe("agents");
+
+    const byOp = registry.describeByOperation({ operation: "list", toolset: "worker-agents" }) as {
+      error?: string;
+      resource_types?: Array<{ toolset: string }>;
+    };
+    expect(byOp.error).toBeUndefined();
+    expect(byOp.resource_types?.length).toBeGreaterThan(0);
+    expect(byOp.resource_types?.every((r) => r.toolset === "agents")).toBe(true);
+
+    const explicit = new Registry({ ...MINIMAL_CONFIG, HARNESS_TOOLSETS: "worker-agents" });
+    expect(explicit.getAllToolsets().map((t) => t.name)).toEqual(["agents"]);
+
+    const additive = new Registry({ ...MINIMAL_CONFIG, HARNESS_TOOLSETS: "+worker-agents" });
+    expect(additive.getAllToolsets().some((t) => t.name === "agents")).toBe(true);
+
+    const subtractive = new Registry({ ...MINIMAL_CONFIG, HARNESS_TOOLSETS: "-worker-agents" });
+    expect(subtractive.getAllToolsets().some((t) => t.name === "agents")).toBe(false);
+
+    const { registerDescribeTool } = await import("../../src/tools/harness-describe.js");
+    for (const mode of ["compact", "full"] as const) {
+      const modeRegistry = new Registry({ ...MINIMAL_CONFIG, HARNESS_SCHEMA_MODE: mode });
+      let toolsetSchema: { safeParse: (value: unknown) => { success: boolean } } | undefined;
+      const server = {
+        registerTool: (_name: string, schema: { inputSchema?: { shape?: { toolset?: typeof toolsetSchema } } }) => {
+          toolsetSchema = schema.inputSchema?.shape?.toolset;
+        },
+      };
+      registerDescribeTool(server as never, modeRegistry);
+      expect(toolsetSchema, `${mode} registers toolset schema`).toBeDefined();
+      expect(toolsetSchema!.safeParse("worker-agents").success, `${mode} admits worker-agents`).toBe(true);
+      // Full mode uses z.enum of enabled toolsets + aliases; removed toolsets must not be listed.
+      if (mode === "full") {
+        expect(toolsetSchema!.safeParse("autonomous_work").success).toBe(false);
+      }
+    }
 
     expect(() => registry.getResource("work_item")).toThrow(/Unknown resource_type/);
     expect(LEGACY_EXECUTE_REDIRECTS.work_item_resume).toBeUndefined();

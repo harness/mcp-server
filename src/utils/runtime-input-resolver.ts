@@ -9,9 +9,12 @@
  * 4. Return the filled YAML string ready for the execute API
  */
 import YAML from "yaml";
+import { stringifyRuntimeYaml } from "./runtime-yaml.js";
 import type { HarnessClient } from "../client/harness-client.js";
 import { createLogger } from "./logger.js";
 import { isRecord, asRecord, asString } from "./type-guards.js";
+
+import { alignRuntimeInputSetStages, selectRuntimeStageInputs } from "./pipeline-stage-selection.js";
 
 const log = createLogger("runtime-inputs");
 
@@ -28,7 +31,7 @@ interface CachedTemplate {
 const templateCache = new Map<string, CachedTemplate>();
 
 function templateCacheKey(opts: ResolveOptions): string {
-  return `${opts.pipelineId}|${opts.orgId ?? ""}|${opts.projectId ?? ""}|${opts.branch ?? ""}`;
+  return `${opts.pipelineId}|${opts.orgId ?? ""}|${opts.projectId ?? ""}|${opts.branch ?? ""}|${opts.repoName ?? ""}|${opts.connectorRef ?? ""}|${opts.storeType ?? ""}`;
 }
 
 /** Evict expired entries. Called on cache writes to prevent unbounded growth. */
@@ -46,9 +49,13 @@ export function clearTemplateCache(): void {
 
 export interface ResolveOptions {
   pipelineId: string;
+  stageIdentifiers?: readonly string[];
   orgId?: string;
   projectId?: string;
   branch?: string;
+  repoName?: string;
+  connectorRef?: string;
+  storeType?: string;
 }
 
 export interface ResolutionResult {
@@ -88,6 +95,9 @@ export async function fetchRuntimeInputTemplate(
   if (options.orgId) params.orgIdentifier = options.orgId;
   if (options.projectId) params.projectIdentifier = options.projectId;
   if (options.branch) params.branch = options.branch;
+  if (options.repoName) params.repoName = options.repoName;
+  if (options.connectorRef) params.connectorRef = options.connectorRef;
+  if (options.storeType) params.storeType = options.storeType;
 
   const raw = await client.request<unknown>({
     method: "POST",
@@ -278,7 +288,7 @@ export function substituteInputs(
   walk(doc.contents, [], undefined, undefined);
 
   return {
-    yaml: doc.toString(),
+    yaml: stringifyRuntimeYaml(doc),
     matched,
     unmatchedRequired,
     unmatchedOptional,
@@ -420,11 +430,13 @@ function setOverrideValue(
       return;
     }
     const variableList = getAtPath(root, path.slice(0, -2));
-    if (Array.isArray(variableList) && typeof leaf === "string") {
-      variableList.push({
-        ...(templateVariable ?? { name: variableNameRaw }),
-        [leaf]: value,
-      });
+    if (typeof leaf === "string") {
+      const variable = { ...(templateVariable ?? { name: variableNameRaw }), [leaf]: value };
+      if (Array.isArray(variableList)) {
+        variableList.push(variable);
+      } else if (variableList === undefined) {
+        setAtPath(root, path.slice(0, -2), [variable]);
+      }
     }
     return;
   }
@@ -504,7 +516,7 @@ export function substituteInputsIntoBaseYaml(
   walk(templateRoot, [], undefined);
 
   return {
-    yaml: YAML.stringify(outputRoot),
+    yaml: stringifyRuntimeYaml(outputRoot),
     matched,
     unmatchedRequired,
     unmatchedOptional,
@@ -535,7 +547,10 @@ export async function resolveRuntimeInputs(
 
   log.debug("Template YAML fetched", { templateLength: templateYaml.length });
 
-  const result = substituteInputs(templateYaml, flatInputs);
+  const result = substituteInputs(
+    options.stageIdentifiers ? selectRuntimeStageInputs(templateYaml, options.stageIdentifiers) : templateYaml,
+    flatInputs,
+  );
 
   if (result.matched.length > 0) {
     log.info(`Resolved ${result.matched.length} runtime inputs: ${result.matched.join(", ")}`);
@@ -564,7 +579,13 @@ export async function resolveRuntimeInputsWithBaseYaml(
     return { yaml: baseYaml, matched: [], unmatchedRequired: [], unmatchedOptional: [], expectedKeys: [] };
   }
 
-  const result = substituteInputsIntoBaseYaml(templateYaml, flatInputs, baseYaml);
+  const stages = options.stageIdentifiers;
+  const selectedTemplate = stages ? selectRuntimeStageInputs(templateYaml, stages) : templateYaml;
+  const result = substituteInputsIntoBaseYaml(
+    selectedTemplate,
+    flatInputs,
+    stages ? alignRuntimeInputSetStages(selectedTemplate, baseYaml) : baseYaml,
+  );
 
   if (result.matched.length > 0) {
     log.info(`Applied ${result.matched.length} runtime input override(s): ${result.matched.join(", ")}`);

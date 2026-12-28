@@ -21,5 +21,6 @@ describe("run-evaluation prompt", () => {
     expect(text).not.toContain("eval_registry_item");
     expect(text).toContain("only when the target contract requires one");
     expect(text).not.toContain("request template, and response path");
+    expect(text).toContain("rather than constructing AI Evals URLs");
   });
 });

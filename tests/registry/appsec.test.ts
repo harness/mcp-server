@@ -419,7 +419,7 @@ describe("AppSec Toolset & Config", () => {
                     }),
                   },
                   spanRequestBody: {
-                    value: JSON.stringify({ amount: 100, password: "my-secret-password" }),
+                    value: JSON.stringify({ amount: 100, key: "customer_id", value: "user-123", password: "my-secret-password" }),
                   },
                   spanResponseHeaders: {
                     value: JSON.stringify({
@@ -464,6 +464,8 @@ describe("AppSec Toolset & Config", () => {
       });
       expect(span.request_body).toEqual({
         amount: 100,
+        key: "customer_id",
+        value: "user-123",
         password: "[REDACTED]",
       });
       expect(typeof span.response_body).toBe("string");

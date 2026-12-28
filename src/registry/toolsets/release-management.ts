@@ -3,18 +3,23 @@
  * Paths use the hosted `/gateway/rmg/api/...` prefix.
  * Account via Harness-Account header (headerBasedScoping).
  */
-import type { BodySchema, ParamsSchema, ToolsetDefinition } from "../types.js";
+import type { BodySchema, ParamsSchema, PreflightContext, ToolsetDefinition } from "../types.js";
 import {
   normalizeReleaseActivityExecutionInput,
+  normalizeReleasePhaseExecutionInput,
   normalizeReleaseTaskLimit,
+  passthrough,
   releaseActivityExecutionListExtract,
   releaseActivityInputGetExtract,
   releaseActivityOutputGetExtract,
   releaseExecutionActivityOutputPath,
   releaseExecutionPhaseInputPath,
   releaseExecutionPhaseOutputPath,
+  releaseEnvironmentListExtract,
   releaseFillScopeFromConfig,
+  releaseFreezeListExtract,
   releaseGetExtract,
+  releaseGroupDeleteExtract,
   releaseInputGetExtract,
   releaseListBody,
   releaseListExtract,
@@ -22,6 +27,7 @@ import {
   releasePhaseInputGetExtract,
   releasePhaseListExtract,
   releasePhaseOutputGetExtract,
+  releaseProcessListPreflight,
   releaseTaskListExtract,
   rmgYamlEntityDeleteExtract,
   rmgYamlEntityExtract,
@@ -36,7 +42,36 @@ import {
 
 const RMG = "/gateway/rmg/api";
 
-const RELEASE_STATUSES = ["Running", "Success", "Failed", "Scheduled", "Paused", "Aborted"] as const;
+const RELEASE_STATUSES = ["Running", "Success", "Failed", "Scheduled", "Paused", "Aborted", "InputWaiting"] as const;
+
+const RELEASE_TIME_RANGES = [
+  "LAST_7_DAYS",
+  "LAST_30_DAYS",
+  "NEXT_7_DAYS",
+  "NEXT_30_DAYS",
+  "CURRENT_MONTH",
+  "THIS_MONTH",
+  "THIS_YEAR",
+  "LAST_MONTH",
+  "LAST_YEAR",
+  "LAST_3_MONTHS",
+  "LAST_6_MONTHS",
+  "LAST_12_MONTHS",
+  "NEXT_MONTH",
+  "NEXT_3_MONTHS",
+  "NEXT_6_MONTHS",
+  "THIS_QUARTER",
+  "LAST_QUARTER",
+  "CUSTOM",
+] as const;
+
+const RELEASE_GROUP_STATUSES = [...RELEASE_STATUSES];
+const RELEASE_GROUP_TYPES = ["Orchestration", "Tracking"];
+const CONFLICT_STATUSES = ["Conflict", "Resolved", "None"];
+const CONFLICT_RELEASE_TYPES = ["System", "Beta", "Hotfix", "Patch"];
+const RMG_SCOPES = ["account", "org", "project"] as const;
+const RMG_DEFAULT_FREEZE_LIMIT = 20;
+const RMG_MAX_FREEZE_LIMIT = 500;
 
 const TASK_STATUSES = ["TODO", "IN_PROGRESS", "SUCCEEDED", "FAILED", "BLOCKED"] as const;
 
@@ -49,6 +84,8 @@ const ACTIVITY_EXECUTION_STATUSES = [
   "SCHEDULED",
   "ON_HOLD",
   "OUTPUT_WAITING",
+  "PIPELINE_WAITING_FOR_USER_ACTION",
+  "PAUSED",
   "RETRIED",
   "IGNORED",
   "SKIPPED",
@@ -107,13 +144,13 @@ const releaseExecutionActivityOutputParamsSchema: ParamsSchema = {
 const yamlBodySchema: BodySchema = {
   description:
     "YAML definition for create/update. Pass body.yaml (required). Optional body.git_details for remote/git-backed entities. " +
-    "Use harness_schema(resource_type='release_process'|'release_activity') for the full JSON Schema.",
+    "Use harness_schema(resource_type='release_process'|'release_activity') for process/activity JSON Schemas.",
   fields: [
     {
       name: "yaml",
       type: "yaml",
       required: true,
-      description: "Full orchestration YAML string for the process or activity",
+      description: "Full orchestration YAML string for the process, activity, or process input",
     },
     {
       name: "git_details",
@@ -131,10 +168,291 @@ const gitBranchGetParams: ParamsSchema = {
       name: "git_branch",
       required: false,
       description:
-        "Optional git branch for remote/git-backed YAML. Pass via params on harness_get.",
+        "Optional git branch for remote/git-backed YAML. Pass via params on harness_get or harness_execute.",
     },
   ],
 };
+
+const RELEASE_CREATE_FIELDS = [
+  "processIdentifier",
+  "processInputIdentifier",
+  "processGitBranch",
+  "name",
+  "version",
+  "identifier",
+  "description",
+  "expectedStartTs",
+  "expectedEndTs",
+  "autoExecuteOnSchedule",
+  "color",
+  "tags",
+] as const;
+
+const RELEASE_UPDATE_FIELDS = [
+  "yaml",
+  "startTs",
+  "duration",
+  "processIdentifier",
+  "processInputIdentifier",
+] as const;
+
+function releaseBody(
+  input: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  const body = input.body;
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("body is required and must be an object");
+  }
+  const source = body as Record<string, unknown>;
+  return Object.fromEntries(
+    fields.filter((field) => source[field] !== undefined).map((field) => [field, source[field]]),
+  );
+}
+
+const releaseCreateBodySchema: BodySchema = {
+  description:
+    "Ad hoc release definition. processGitBranch is create-only and immutable: required for a Git-stored process and omitted for an inline process.",
+  fields: [
+    { name: "processIdentifier", type: "string", required: true, description: "Orchestration process identifier" },
+    { name: "processInputIdentifier", type: "string", required: false, description: "Optional orchestration process input identifier" },
+    { name: "processGitBranch", type: "string", required: false, description: "Git branch for a Git-stored process; required for Git storage, omitted for inline, immutable after creation" },
+    { name: "name", type: "string", required: true, description: "Release name" },
+    { name: "version", type: "string", required: true, description: "Release version" },
+    { name: "identifier", type: "string", required: true, description: "Unique release identifier" },
+    { name: "description", type: "string", required: false, description: "Optional release description" },
+    { name: "expectedStartTs", type: "number", required: true, description: "Expected start timestamp in milliseconds" },
+    { name: "expectedEndTs", type: "number", required: true, description: "Expected end timestamp in milliseconds" },
+    { name: "autoExecuteOnSchedule", type: "boolean", required: false, description: "Automatically execute at expected start; defaults to true when omitted" },
+    { name: "color", type: "string", required: false, description: "Optional hex color code" },
+    { name: "tags", type: "object", required: false, description: "Optional key-value string tags" },
+  ],
+};
+
+const releaseUpdateBodySchema: BodySchema = {
+  description:
+    "Full release update. processGitBranch is immutable and is not accepted or emitted by this operation.",
+  fields: [
+    { name: "yaml", type: "yaml", required: true, description: "Complete release YAML" },
+    { name: "startTs", type: "number", required: true, description: "Release start timestamp in milliseconds" },
+    { name: "duration", type: "string", required: true, description: "Release duration" },
+    { name: "processIdentifier", type: "string", required: false, description: "Orchestration process identifier" },
+    { name: "processInputIdentifier", type: "string", required: false, description: "Orchestration process input identifier" },
+  ],
+};
+
+const releaseStartBodySchema: BodySchema = {
+  description: "Release execution input.",
+  fields: [
+    { name: "releaseInputYaml", type: "yaml", required: true, description: "YAML configuration for release input" },
+  ],
+};
+
+const releaseActionBodySchema: BodySchema = {
+  description: "Release lifecycle action.",
+  fields: [
+    { name: "action", type: "string", required: true, enum: ["Abort"], description: "Action to perform" },
+    { name: "message", type: "string", required: true, description: "Reason for the action" },
+  ],
+};
+
+const releaseSubprocessBodySchema: BodySchema = {
+  description: "Subprocess release configuration.",
+  fields: [
+    {
+      name: "subprocessInfo",
+      type: "object",
+      required: true,
+      description: "Subprocess process, input, release YAML, and output mapping",
+      fields: [
+        { name: "processIdentifier", type: "string", required: true, description: "Subprocess process identifier" },
+        { name: "processInputIdentifier", type: "string", required: true, description: "Subprocess process input identifier" },
+        { name: "releaseInput", type: "yaml", required: true, description: "Subprocess release input YAML" },
+        { name: "output", type: "object", required: true, description: "String output key-value mapping" },
+      ],
+    },
+  ],
+};
+
+const releaseActivitiesParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "start_ts", required: true, description: "Activity window start timestamp in milliseconds" },
+    { name: "end_ts", required: true, description: "Activity window end timestamp in milliseconds" },
+    { name: "limit", required: false, description: "Maximum activities to return (API maximum 500)" },
+    { name: "cursor", required: false, description: "Cursor from a previous response nextRequest.cursor" },
+    { name: "status", required: false, description: "Optional activity status or status array" },
+  ],
+};
+
+const releaseSubprocessParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "task_id", required: true, description: "user_reference_id of the task that triggers the subprocess" },
+  ],
+};
+
+const environmentDashboardParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "search_term", required: false, description: "Optional environment search string" },
+    { name: "environment_identifiers", required: false, description: "Optional environment identifier array" },
+    { name: "infrastructure_identifiers", required: false, description: "Optional infrastructure identifier array" },
+  ],
+};
+
+const releaseGroupBodyFields = (update: boolean): BodySchema["fields"] => [
+  { name: "yaml", type: "yaml", required: true, description: "Complete release group YAML definition" },
+  {
+    name: "processIdentifier",
+    type: "string",
+    required: false,
+    description: "Orchestration process identifier used by releases in this group",
+  },
+  {
+    name: "processInputIdentifier",
+    type: "string",
+    required: false,
+    description: "Optional orchestration process input identifier",
+  },
+  {
+    name: "processGitBranch",
+    type: "string",
+    required: false,
+    description: update
+      ? "Git branch for the orchestration process; omit to preserve the current branch"
+      : "Git branch for the orchestration process; required when that process is stored in Git",
+  },
+];
+
+const releaseGroupCreateSchema: BodySchema = {
+  description: "Create a release group. processGitBranch is required when the selected process is remote/Git-backed.",
+  fields: releaseGroupBodyFields(false),
+};
+
+const releaseGroupUpdateSchema: BodySchema = {
+  description: "Fully replace a release group with PUT. Omit processGitBranch to preserve its current branch.",
+  fields: releaseGroupBodyFields(true),
+};
+
+const releaseAutoExecuteSchema: BodySchema = {
+  description: "Partially configure scheduled execution without replacing the release group.",
+  fields: [
+    {
+      name: "autoExecuteOnSchedule",
+      type: "boolean",
+      required: true,
+      description: "Whether releases execute automatically at their scheduled time; false explicitly disables it",
+    },
+  ],
+};
+
+const releaseConflictUpdateSchema: BodySchema = {
+  description: "Associate a release and release type with a conflicting pipeline execution.",
+  fields: [
+    { name: "releaseId", type: "string", required: true, description: "Release ID to associate with the execution" },
+    {
+      name: "type",
+      type: "string",
+      required: true,
+      description: "Release type",
+      enum: [...CONFLICT_RELEASE_TYPES],
+    },
+    { name: "comments", type: "string", required: false, description: "Optional conflict-resolution comments" },
+  ],
+};
+
+function releaseGroupWriteBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body as Record<string, unknown> | undefined;
+  const out = yamlWriteBody(input);
+  for (const field of ["processIdentifier", "processInputIdentifier", "processGitBranch"] as const) {
+    const value = body?.[field];
+    if (value !== undefined && typeof value !== "string") {
+      throw new Error(`body.${field} must be a string`);
+    }
+    if (value !== undefined) out[field] = value;
+  }
+  return out;
+}
+
+function releaseAutoExecuteBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body as Record<string, unknown> | undefined;
+  if (typeof body?.autoExecuteOnSchedule !== "boolean") {
+    throw new Error("body.autoExecuteOnSchedule is required and must be a boolean");
+  }
+  return { autoExecuteOnSchedule: body.autoExecuteOnSchedule };
+}
+
+function releaseConflictUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body as Record<string, unknown> | undefined;
+  if (typeof body?.releaseId !== "string" || body.releaseId.length === 0) {
+    throw new Error("body.releaseId is required and must be a non-empty string");
+  }
+  if (typeof body.type !== "string" || !CONFLICT_RELEASE_TYPES.includes(body.type)) {
+    throw new Error(`body.type is required and must be one of: ${CONFLICT_RELEASE_TYPES.join(", ")}`);
+  }
+  const out: Record<string, unknown> = { releaseId: body.releaseId, type: body.type };
+  if (body.comments !== undefined && typeof body.comments !== "string") {
+    throw new Error("body.comments must be a string");
+  }
+  if (body.comments !== undefined) out.comments = body.comments;
+  return out;
+}
+
+function validateAccountOnlyScope(input: Readonly<Record<string, unknown>>): void {
+  if (input.resource_scope !== undefined && input.resource_scope !== "account") {
+    throw new Error("This operation supports only resource_scope=account");
+  }
+}
+
+function validateReleaseFreezeRange(input: Readonly<Record<string, unknown>>): void {
+  for (const field of ["start_time", "end_time"] as const) {
+    if (typeof input[field] !== "number" || !Number.isSafeInteger(input[field])) {
+      throw new Error(`${field} is required and must be an epoch timestamp in milliseconds`);
+    }
+  }
+  if (Number(input.start_time) > Number(input.end_time)) {
+    throw new Error("start_time must be less than or equal to end_time");
+  }
+}
+
+const attachedReleaseGroupsParams: ParamsSchema = {
+  fields: [
+    { name: "search_term", required: false, description: "Filter attached release groups by search text" },
+    { name: "sort", required: false, description: "Sort expression (API sort query param)" },
+    { name: "page", required: false, description: "Zero-based page number" },
+    { name: "size", required: false, description: "Page size" },
+  ],
+};
+
+async function releaseDefinitionScopeFromConfig({ input, registry }: PreflightContext): Promise<void> {
+  if (input.resource_scope !== "org" && input.resource_scope !== "project") return;
+  if (!input.org_id && registry.orgId) input.org_id = registry.orgId;
+  if (input.resource_scope === "project" && !input.project_id && registry.projectId) {
+    input.project_id = registry.projectId;
+  }
+}
+
+function releaseProcessInputConfirmNote(operation: "create" | "update" | "delete") {
+  return (input: Record<string, unknown>): string | undefined => {
+    if (typeof input.process_id !== "string" || !input.process_id) return undefined;
+    if (operation !== "create" && (typeof input.input_id !== "string" || !input.input_id)) return undefined;
+    const org = input.resource_scope === "account" ? undefined : input.org_id;
+    const project = input.resource_scope === "account" || input.resource_scope === "org" ? undefined : input.project_id;
+    const location = [
+      typeof org === "string" && org ? `org ${JSON.stringify(org)}` : undefined,
+      typeof project === "string" && project ? `project ${JSON.stringify(project)}` : undefined,
+    ].filter(Boolean).join(", ");
+    const scope = location
+      ? ` in ${location}`
+      : ` at ${typeof input.resource_scope === "string" ? input.resource_scope : "account"} scope`;
+    if (operation === "create") return `Create input configuration in process ${JSON.stringify(input.process_id)}${scope}.`;
+    const target = `input configuration ${JSON.stringify(input.input_id)}`;
+    if (operation === "update") return `Replace ${target} in process ${JSON.stringify(input.process_id)}${scope}.`;
+    return `Delete ${target} from process ${JSON.stringify(input.process_id)}${scope}. This is destructive and cannot be undone.`;
+  };
+}
+
+function releaseProcessInputValidateTarget(input: Record<string, unknown>): void {
+  if (input.input_id === undefined && typeof input.resource_id === "string") input.input_id = input.resource_id;
+}
 
 export const releaseManagementToolset: ToolsetDefinition = {
   name: "release-management",
@@ -146,7 +464,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
     "Execution: harness_list resource_type=release (org/project scoped), harness_get release by id/slug, " +
     "harness_list release_execution_phase/release_execution_task/release_execution_activity (release_id required), " +
     "harness_get release_input|release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
-    "YAML JSON Schema: harness_schema(resource_type='release_process'|'release_activity') or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY.",
+    "YAML JSON Schema: harness_schema(resource_type='release_process'|'release_activity'|'release_process_input'|'release_catalog') " +
+    "or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY|PROCESS_INPUT|CATALOG.",
   optIn: false,
   resources: [
     {
@@ -165,6 +484,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
       searchAliases: ["orchestration process", "rmg process", "release plan", "process yaml"],
       listFilterFields: [
         { name: "search_term", description: "Filter processes by name or identifier substring" },
+        { name: "process_identifiers", description: "Comma-separated process identifiers, with optional account./org. scope prefixes" },
         { name: "sort", description: "Sort expression (API sort query param)" },
       ],
       relatedResources: [
@@ -179,9 +499,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
           method: "GET",
           path: `${RMG}/orchestration/process/summary`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          preflight: releaseFillScopeFromConfig,
+          preflight: releaseProcessListPreflight,
           queryParams: {
             search_term: "searchTerm",
+            process_identifiers: "processIdentifiers",
             sort: "sort",
             page: "page",
             size: "size",
@@ -229,6 +550,154 @@ export const releaseManagementToolset: ToolsetDefinition = {
           pathParams: { process_id: "identifier" },
           responseExtractor: rmgYamlEntityDeleteExtract,
           description: "Delete an orchestration process by process_id",
+        },
+      },
+      executeActions: {
+        get_expanded: {
+          method: "GET",
+          path: `${RMG}/orchestration/process/{identifier}/expanded`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { process_id: "identifier" },
+          queryParams: { git_branch: "git_branch" },
+          paramsSchema: gitBranchGetParams,
+          responseExtractor: rmgYamlEntityExtract,
+          actionDescription: "Get executable YAML for a blueprint-backed process with phases and activities expanded; per-activity Git pins are preserved. Non-blueprint processes return HTTP 400; use harness_get release_process instead.",
+        },
+        list_attached_release_groups: {
+          method: "POST",
+          path: `${RMG}/orchestration/process/{identifier}/attachedReleaseGroups`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { process_id: "identifier" },
+          queryParams: {
+            search_term: "searchTerm",
+            sort: "sort",
+            page: "page",
+            size: "size",
+          },
+          paramsSchema: attachedReleaseGroupsParams,
+          bodyBuilder: (input) => input.body ?? {},
+          bodySchema: {
+            description: "Optional release-group scope filters; resource scope remains in query parameters.",
+            fields: [
+              { name: "filterOrgIdentifier", type: "string", required: false, description: "Filter attached groups by organization identifier" },
+              { name: "filterProjectIdentifier", type: "string", required: false, description: "Filter attached groups by project identifier" },
+            ],
+          },
+          responseExtractor: springPageExtract,
+          actionDescription: "List release groups attached to a process, with optional body filters and paginated query parameters.",
+        },
+      },
+    },
+    {
+      resourceType: "release_process_input",
+      displayName: "Release Process Input",
+      description:
+        "Named YAML input configuration for an orchestration process. Requires process_id plus input_id for get/update/delete/validate; " +
+        "create/update accept body.yaml and optional body.git_details.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: ["account", "org", "project"],
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["process_id", "input_id"],
+      searchAliases: ["orchestration process input", "process input", "release input configuration"],
+      listFilterFields: [
+        { name: "process_id", required: true, description: "Parent orchestration process identifier" },
+        { name: "search_term", description: "Filter process inputs by name or identifier substring" },
+        { name: "sort", description: "Sort expression (API sort query param)" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release_process",
+          relationship: "belongs_to",
+          description: "Each input configuration belongs to an orchestration process",
+        },
+      ],
+      compactItem: ({ identifier, name, description, status, createdAt, lastUpdatedAt, lastUpdatedBy, createdBy, git_details }) =>
+        ({ identifier, name, description, status, createdAt, lastUpdatedAt, lastUpdatedBy, createdBy, git_details }),
+      codeSpec: {
+        format: "yaml",
+        sourcePaths: ["yaml"],
+        writeShape: { field: "yaml", carryFields: ["git_details"] },
+        dynamicExpressions: ["harness_jexl", "v1_expr", "idp_param"],
+      },
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/orchestration/process/{processIdentifier}/input/summary`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { process_id: "processIdentifier" },
+          queryParams: {
+            search_term: "searchTerm",
+            sort: "sort",
+            page: "page",
+            size: "size",
+          },
+          responseExtractor: springPageExtract,
+          description: "List input configurations for a process (requires process_id)",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { process_id: "processIdentifier", input_id: "identifier" },
+          queryParams: { git_branch: "git_branch" },
+          paramsSchema: gitBranchGetParams,
+          responseExtractor: rmgYamlEntityExtract,
+          description: "Get process input YAML by process_id and input_id",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/orchestration/process/{identifier}/input`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          confirmNote: releaseProcessInputConfirmNote("create"),
+          pathParams: { process_id: "identifier" },
+          bodyBuilder: yamlWriteBody,
+          bodySchema: yamlBodySchema,
+          responseExtractor: rmgYamlEntityExtract,
+          description: "Create a process input from YAML",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          confirmNote: releaseProcessInputConfirmNote("update"),
+          pathParams: { process_id: "processIdentifier", input_id: "identifier" },
+          bodyBuilder: yamlWriteBody,
+          bodySchema: yamlBodySchema,
+          responseExtractor: rmgYamlEntityExtract,
+          description: "Update a process input YAML (full replacement)",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          confirmNote: releaseProcessInputConfirmNote("delete"),
+          pathParams: { process_id: "processIdentifier", input_id: "identifier" },
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          description: "Delete a process input by process_id and input_id",
+        },
+      },
+      executeActions: {
+        validate: {
+          method: "POST",
+          path: `${RMG}/orchestration/process/{processIdentifier}/input/{identifier}/validate`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          inputNormalizer: releaseProcessInputValidateTarget,
+          pathParams: { process_id: "processIdentifier", input_id: "identifier" },
+          responseExtractor: passthrough,
+          actionDescription: "Validate activity input keys and required coverage without modifying state; HTTP 200 reports can contain warnings or errors.",
         },
       },
     },
@@ -315,14 +784,362 @@ export const releaseManagementToolset: ToolsetDefinition = {
           description: "Delete an orchestration activity by activity_id",
         },
       },
+      executeActions: {
+        get_inputs: {
+          method: "GET",
+          path: `${RMG}/orchestration/activity/{activityRef}/inputs`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { activity_id: "activityRef" },
+          responseExtractor: passthrough,
+          actionDescription: "Get an activity's input definitions and values as activityInput YAML.",
+        },
+        list_for_process: {
+          method: "GET",
+          path: `${RMG}/orchestration/activity/processIdentifier/{identifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { process_id: "identifier" },
+          queryParams: {
+            phase_identifier: "phaseIdentifier",
+            cursor: "cursor",
+            limit: "limit",
+          },
+          paramsSchema: {
+            fields: [
+              { name: "process_id", required: true, description: "Parent orchestration process identifier" },
+              { name: "phase_identifier", required: false, description: "Optional phase identifier filter" },
+              { name: "cursor", required: false, description: "Cursor returned by a previous nextRequest" },
+              { name: "limit", required: false, description: "Maximum activities to return (API maximum 500)" },
+            ],
+          },
+          responseExtractor: passthrough,
+          actionDescription: "List activity definitions referenced by a process, optionally filtered by phase and paginated by cursor.",
+        },
+      },
+    },
+    {
+      resourceType: "release_group",
+      displayName: "Release Group",
+      description:
+        "A scheduled group of releases with a cadence, components, and orchestration process. " +
+        "Use update for full PUT replacement; set_auto_execute_on_schedule is the partial PATCH for scheduled execution.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["release_group_id"],
+      searchAliases: ["release schedule", "release cadence", "release governance"],
+      listFilterFields: [
+        { name: "search_term", description: "Filter release groups by name or identifier substring" },
+        { name: "status", description: "Release status values to filter by", enum: RELEASE_GROUP_STATUSES },
+        { name: "type", description: "Release type filter", enum: RELEASE_GROUP_TYPES },
+        { name: "sort", description: "Sort array: [field, direction], where direction is asc or desc" },
+      ],
+      compactItem: ({
+        id,
+        identifier,
+        name,
+        description,
+        color,
+        tags,
+        releaseVersion,
+        releaseType,
+        cadence,
+        processIdentifier,
+        processInputIdentifier,
+        autoExecuteOnSchedule,
+        lastUpdatedAt,
+        lastUpdatedBy,
+      }) => ({
+        id,
+        identifier,
+        name,
+        description,
+        color,
+        tags,
+        releaseVersion,
+        releaseType,
+        cadence,
+        processIdentifier,
+        processInputIdentifier,
+        autoExecuteOnSchedule,
+        lastUpdatedAt,
+        lastUpdatedBy,
+      }),
+      codeSpec: {
+        format: "yaml",
+        sourcePaths: ["yaml"],
+        writeShape: {
+          field: "yaml",
+          carryFields: ["processIdentifier", "processInputIdentifier"],
+        },
+        dynamicExpressions: ["harness_jexl"],
+      },
+      relatedResources: [
+        {
+          resourceType: "release_conflict",
+          relationship: "has_conflicts",
+          description: "List pipeline execution conflicts for a release group",
+        },
+      ],
+      executeHint:
+        "Use set_auto_execute_on_schedule with resource_id and body.autoExecuteOnSchedule; list_components is account-scoped.",
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/releaseGroup/summary`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            search_term: "searchTerm",
+            status: "status",
+            type: "type",
+            page: "page",
+            size: "size",
+            sort: "sort",
+          },
+          responseExtractor: springPageExtract,
+          description: "List release groups with filtering and Spring pagination",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/releaseGroup/{releaseGroupId}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_group_id: "releaseGroupId" },
+          responseExtractor: passthrough,
+          description: "Get release group YAML, process references, Git branch, and scheduled execution setting",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/releaseGroup`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          bodyBuilder: releaseGroupWriteBody,
+          bodySchema: releaseGroupCreateSchema,
+          responseExtractor: passthrough,
+          description: "Create a release group; processGitBranch is required for a remote/Git-backed process",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/releaseGroup/{releaseGroupId}`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_group_id: "releaseGroupId" },
+          bodyBuilder: releaseGroupWriteBody,
+          bodySchema: releaseGroupUpdateSchema,
+          responseExtractor: passthrough,
+          description: "Fully replace a release group; omit processGitBranch to preserve the current branch",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/releaseGroup/{releaseGroupId}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          pathParams: { release_group_id: "releaseGroupId" },
+          responseExtractor: releaseGroupDeleteExtract,
+          description: "Delete a release group by ID",
+        },
+      },
+      executeActions: {
+        set_auto_execute_on_schedule: {
+          method: "PATCH",
+          path: `${RMG}/releaseGroup/{releaseGroupId}`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_group_id: "releaseGroupId" },
+          confirmNote: (input) => {
+            const value = (input.body as Record<string, unknown> | undefined)?.autoExecuteOnSchedule;
+            return typeof value === "boolean"
+              ? `Sets autoExecuteOnSchedule=${value} for releases in this group.`
+              : undefined;
+          },
+          bodyBuilder: releaseAutoExecuteBody,
+          bodySchema: releaseAutoExecuteSchema,
+          responseExtractor: passthrough,
+          actionDescription: "Partially enable or disable automatic execution at scheduled release times",
+          description: "PATCH only autoExecuteOnSchedule; false explicitly disables automatic execution",
+        },
+        list_components: {
+          method: "GET",
+          path: `${RMG}/releaseGroup/{releaseGroupId}/components`,
+          scope: "account",
+          validateInput: validateAccountOnlyScope,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_group_id: "releaseGroupId" },
+          responseExtractor: passthrough,
+          actionDescription: "List service, pipeline, and environment components attached to a release group",
+          description: "List release group components using account-only scope",
+        },
+      },
+    },
+    {
+      resourceType: "release_conflict",
+      displayName: "Release Conflict",
+      description:
+        "A pipeline execution conflict associated with a release group. List requires release_group_id; " +
+        "update associates a release ID and type with the execution. Both endpoints are account-scoped.",
+      toolset: "release-management",
+      scope: "account",
+      supportedScopes: ["account"],
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["execution_id"],
+      searchAliases: ["release group conflict", "pipeline conflict", "deployment conflict"],
+      listFilterFields: [
+        {
+          name: "release_group_id",
+          required: true,
+          description: "Release group ID whose conflicts should be listed",
+        },
+        { name: "conflict_status", description: "Conflict status values to filter by", enum: CONFLICT_STATUSES },
+        { name: "sort", description: "Sort array: [field, direction], where direction is asc or desc" },
+      ],
+      compactItem: ({
+        planExecutionId,
+        status,
+        type,
+        releaseInfoList,
+        createdAt,
+        lastUpdatedAt,
+        conflictResolvedAt,
+        pipelineName,
+        pipelineIdentifier,
+        runSequenceId,
+        orgIdentifier,
+        projectIdentifier,
+        executionStatus,
+        startTs,
+        endTs,
+        comment,
+      }) => ({
+        planExecutionId,
+        status,
+        type,
+        releaseInfoList,
+        createdAt,
+        lastUpdatedAt,
+        conflictResolvedAt,
+        pipelineName,
+        pipelineIdentifier,
+        runSequenceId,
+        orgIdentifier,
+        projectIdentifier,
+        executionStatus,
+        startTs,
+        endTs,
+        comment,
+      }),
+      relatedResources: [
+        {
+          resourceType: "release_group",
+          relationship: "belongs_to",
+          description: "Release group whose pipeline execution conflicts are listed",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/releaseGroup/{releaseGroupId}/conflicts`,
+          scope: "account",
+          validateInput: validateAccountOnlyScope,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_group_id: "releaseGroupId" },
+          queryParams: {
+            conflict_status: "conflictStatus",
+            page: "page",
+            size: "size",
+            sort: "sort",
+          },
+          responseExtractor: springPageExtract,
+          description: "List release group conflicts with status filtering and Spring pagination; account-only scope",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/conflicts/{executionId}`,
+          scope: "account",
+          validateInput: validateAccountOnlyScope,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          pathParams: { execution_id: "executionId" },
+          bodyBuilder: releaseConflictUpdateBody,
+          bodySchema: releaseConflictUpdateSchema,
+          responseExtractor: passthrough,
+          description: "Update the release ID and type for a conflicting execution; account-only scope",
+        },
+      },
+    },
+    {
+      resourceType: "release_freeze",
+      displayName: "Release Freeze",
+      description:
+        "A release freeze window and its affected entities. List requires start_time and end_time epoch milliseconds " +
+        "and supports cursor pagination; get returns the freeze's extracted entity identifiers.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["freeze_identifier"],
+      searchAliases: ["release freeze window", "deployment freeze", "release governance freeze"],
+      listFilterFields: [
+        { name: "start_time", type: "number", required: true, description: "Range start, epoch milliseconds" },
+        { name: "end_time", type: "number", required: true, description: "Range end, epoch milliseconds" },
+        {
+          name: "limit",
+          type: "number",
+          description: `Maximum items to return (default ${RMG_DEFAULT_FREEZE_LIMIT}, maximum ${RMG_MAX_FREEZE_LIMIT})`,
+        },
+        { name: "cursor", description: "Cursor from a previous response pagination.next_cursor" },
+      ],
+      compactItem: ({ identifier, name, expectedStartTs, expectedEndTs, orgIdentifier, projectIdentifier }) => ({
+        identifier,
+        name,
+        expectedStartTs,
+        expectedEndTs,
+        orgIdentifier,
+        projectIdentifier,
+      }),
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/freeze/list`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          validateInput: validateReleaseFreezeRange,
+          preflight: async (ctx) => {
+            const { input } = ctx;
+            const value = input.limit ?? input.size;
+            if (value === undefined || value === "") {
+              input.limit = RMG_DEFAULT_FREEZE_LIMIT;
+              return;
+            }
+            const limit = Number(value);
+            if (!Number.isSafeInteger(limit) || limit < 1 || limit > RMG_MAX_FREEZE_LIMIT) {
+              throw new Error(`limit must be an integer between 1 and ${RMG_MAX_FREEZE_LIMIT}`);
+            }
+            input.limit = limit;
+          },
+          queryParams: {
+            start_time: "startTime",
+            end_time: "endTime",
+            cursor: "cursor",
+            limit: "limit",
+          },
+          responseExtractor: releaseFreezeListExtract,
+          description: "List active freezes overlapping the required epoch-millisecond range with cursor pagination",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/freeze/details/{freeze_identifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { freeze_identifier: "freeze_identifier" },
+          responseExtractor: passthrough,
+          description: "Get freeze details and extracted service, environment, project, organization, and pipeline identifiers",
+        },
+      },
     },
     {
       resourceType: "release",
       displayName: "Release Execution",
       description:
         "A running or completed release instance (orchestration execution). harness_list returns releases in the " +
-        `current org/project whose expected start falls in the last ${RMG_DEFAULT_DAYS_BACK} days (override with days_back, ` +
-        "or start_ts/end_ts); narrow further with search_term and status. " +
+        `current org/project whose release start falls in the last ${RMG_DEFAULT_DAYS_BACK} days (override with days_back, ` +
+        "start_ts/end_ts, or a predefined time_range); narrow further with search and server-side filters. " +
         "The list item `id` field or UI URL slug (e.g. identifier-1.0.0-abc) can be used as release_id. " +
         "Search aliases: active release, release execution, RMG release.",
       toolset: "release-management",
@@ -331,6 +1148,15 @@ export const releaseManagementToolset: ToolsetDefinition = {
       scopeOptional: true,
       headerBasedScoping: true,
       identifierFields: ["release_id"],
+      codeSpec: {
+        format: "yaml",
+        sourcePaths: ["yaml"],
+        writeShape: {
+          field: "yaml",
+          carryFields: ["startTs", "duration", "processIdentifier", "processInputIdentifier"],
+        },
+        dynamicExpressions: ["harness_jexl", "v1_expr", "idp_param"],
+      },
       searchAliases: ["active release", "release execution", "rmg release", "running release"],
       listFilterFields: [
         {
@@ -339,10 +1165,27 @@ export const releaseManagementToolset: ToolsetDefinition = {
         },
         {
           name: "status",
-          description:
-            "Filter by release status (applied client-side on the current page only; the endpoint has no status param). " +
-            "Empty results can still exist on other pages — keep paging with the same size.",
+          description: "Comma-separated release statuses, applied server-side",
           enum: [...RELEASE_STATUSES],
+        },
+        {
+          name: "source",
+          description: "Release source",
+          enum: ["ADHOC", "RECURRING"],
+        },
+        {
+          name: "release_group_ids",
+          description: "Comma-separated release group IDs, applied server-side",
+        },
+        {
+          name: "type",
+          description: "Release type",
+          enum: ["Orchestration", "Tracking"],
+        },
+        {
+          name: "time_range",
+          description: "Predefined UTC time range; CUSTOM requires start_ts and end_ts",
+          enum: [...RELEASE_TIME_RANGES],
         },
         {
           name: "days_back",
@@ -352,12 +1195,12 @@ export const releaseManagementToolset: ToolsetDefinition = {
         {
           name: "start_ts",
           type: "number",
-          description: "Window start as expected start timestamp (epoch ms) — overrides days_back",
+          description: "Release-start window start (epoch ms); required with CUSTOM and ignored for predefined ranges",
         },
         {
           name: "end_ts",
           type: "number",
-          description: "Window end as expected start timestamp (epoch ms) — overrides days_back",
+          description: "Release-start window end (epoch ms); required with CUSTOM and ignored for predefined ranges",
         },
       ],
       relatedResources: [
@@ -403,6 +1246,11 @@ export const releaseManagementToolset: ToolsetDefinition = {
           relationship: "defined_by",
           description: "Release processes define the orchestration plan executed as releases",
         },
+        {
+          resourceType: "release_environment",
+          relationship: "uses_environments",
+          description: "List environments via harness_list(resource_type=release_environment, filters={ release_id })",
+        },
       ],
       operations: {
         list: {
@@ -413,8 +1261,13 @@ export const releaseManagementToolset: ToolsetDefinition = {
             page: "page",
             size: "size",
             search_term: "searchTerm",
-            start_ts: "expectedStartTs",
-            end_ts: "expectedEndTs",
+            time_range: "timeRange",
+            start_ts: "startTs",
+            end_ts: "endTs",
+            status: "status",
+            source: "source",
+            release_group_ids: "releaseGroupIds",
+            type: "type",
           },
           staticQueryParams: { type: "Orchestration" },
           skipScopeBodyInjection: true,
@@ -422,18 +1275,171 @@ export const releaseManagementToolset: ToolsetDefinition = {
           bodyBuilder: releaseListBody,
           responseExtractor: releaseListExtract,
           description:
-            "List releases for the current scope within an expected-start time window, " +
-            "optionally filtered by search_term and status. Status matching is client-side on the current page; " +
-            "when status is set the response includes _hint and a page-local total.",
+            "List releases in a release-start time window with server-side status, source, group, and type filters. " +
+            "Predefined time_range values omit timestamps; CUSTOM requires start_ts and end_ts.",
         },
         get: {
           method: "GET",
           path: `${RMG}/release/{releaseId}`,
+          scope: "account",
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_id: "releaseId" },
           responseExtractor: releaseGetExtract,
           description:
-            "Get release details by release_id (UUID from harness_list, or UI URL slug like identifier-1.0.0-abc)",
+            "Get release details by release_id (UUID from harness_list, or UI URL slug like identifier-1.0.0-abc); account-only, no org/project query params",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/release/adhoc`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          preflight: releaseFillScopeFromConfig,
+          bodyBuilder: (input) => releaseBody(input, RELEASE_CREATE_FIELDS),
+          bodySchema: releaseCreateBodySchema,
+          responseExtractor: passthrough,
+          description:
+            "Create an ad hoc release. body.processGitBranch is required for a Git-stored process, omitted for inline, and immutable after creation.",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/release/{releaseId}`,
+          scope: "account",
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "releaseId" },
+          bodyBuilder: (input) => releaseBody(input, RELEASE_UPDATE_FIELDS),
+          bodySchema: releaseUpdateBodySchema,
+          responseExtractor: passthrough,
+          description:
+            "Update a release by UUID or slug; account-only. processGitBranch is create-only and is never emitted.",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/release/{releaseId}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "releaseId" },
+          confirmNote: (input) =>
+            `Deletes release "${String(input.release_id)}"; ADHOC also deletes its stub release group. This is destructive and cannot be undone.`,
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          description:
+            "Delete a Scheduled or InputWaiting release by UUID or slug. ADHOC also deletes its stub release group; RECURRING deletes only the release. Running or Paused releases cannot be deleted.",
+        },
+      },
+      executeActions: {
+        start: {
+          method: "POST",
+          path: `${RMG}/orchestration/execution/startRelease/{id}`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "id" },
+          bodyBuilder: (input) => releaseBody(input, ["releaseInputYaml"]),
+          bodySchema: releaseStartBodySchema,
+          confirmNote: (input) => `Starts execution for release "${String(input.release_id)}".`,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Start release execution with body.releaseInputYaml.",
+        },
+        action: {
+          method: "POST",
+          path: `${RMG}/release/{releaseId}/action`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "releaseId" },
+          bodyBuilder: (input) => releaseBody(input, ["action", "message"]),
+          bodySchema: releaseActionBodySchema,
+          confirmNote: (input) => `Aborts release "${String(input.release_id)}".`,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Execute a release action. Currently action must be Abort; body.message is required.",
+        },
+        trigger_subprocess: {
+          method: "POST",
+          path: `${RMG}/release/{releaseId}/subprocess/trigger`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: { task_id: "task_id" },
+          paramsSchema: releaseSubprocessParamsSchema,
+          bodyBuilder: (input) => releaseBody(input, ["subprocessInfo"]),
+          bodySchema: releaseSubprocessBodySchema,
+          confirmNote: (input) =>
+            `Triggers a subprocess for release "${String(input.release_id)}" from task "${String(input.task_id)}".`,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Trigger a subprocess release from a task. params.task_id and body.subprocessInfo are required.",
+        },
+        list_activities: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/activities`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            start_ts: "startTs",
+            end_ts: "endTs",
+            limit: "limit",
+            cursor: "cursor",
+            status: "status",
+          },
+          paramsSchema: releaseActivitiesParamsSchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "List release activities between required start_ts and end_ts epoch-millisecond bounds, with optional status/limit/cursor.",
+        },
+        environment_dashboard: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/environmentDashboard`,
+          scope: "account",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            search_term: "searchTerm",
+            environment_identifiers: "environmentIdentifiers",
+            infrastructure_identifiers: "infrastructureIdentifiers",
+          },
+          paramsSchema: environmentDashboardParamsSchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Get the release environment dashboard; account-only, with optional search/environment/infrastructure filters.",
+        },
+      },
+    },
+    {
+      resourceType: "release_environment",
+      displayName: "Release Environment",
+      description:
+        "Environments used by a release. Requires filters.release_id and supports cursor pagination and prefix search; the endpoint is account-only.",
+      toolset: "release-management",
+      scope: "account",
+      headerBasedScoping: true,
+      identifierFields: ["release_id"],
+      searchAliases: ["release environment", "environment per release"],
+      compactItem: (item) => ({
+        identifier: item.identifier,
+        ...(item.orgIdentifier !== undefined ? { orgIdentifier: item.orgIdentifier } : {}),
+        ...(item.projectIdentifier !== undefined ? { projectIdentifier: item.projectIdentifier } : {}),
+      }),
+      listFilterFields: [
+        { name: "release_id", required: true, description: "Release UUID or UI slug" },
+        { name: "cursor", description: "Cursor from a previous response pagination.next_cursor" },
+        { name: "limit", type: "number", description: "Maximum environments to return (API maximum 500)" },
+        { name: "search_term", description: "Optional environment identifier prefix filter" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release",
+          relationship: "belongs_to",
+          description: "Parent release instance",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/environments`,
+          scope: "account",
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            cursor: "cursor",
+            limit: "limit",
+            search_term: "searchTerm",
+          },
+          responseExtractor: releaseEnvironmentListExtract,
+          description: "List environments for a release with cursor pagination and optional prefix search; account-only.",
         },
       },
     },
@@ -458,7 +1464,11 @@ export const releaseManagementToolset: ToolsetDefinition = {
         },
         {
           name: "status",
-          description: "Optional filter by phase status",
+          description: "Comma-separated phase statuses",
+        },
+        {
+          name: "parent_execution_id",
+          description: "Parent loop-container phase execution ID; returns its child iterations",
         },
       ],
       relatedResources: [
@@ -484,7 +1494,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/orchestration/execution/{releaseId}/phases`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_id: "releaseId" },
-          queryParams: { status: "status" },
+          queryParams: { status: "status", parent_execution_id: "parentExecutionId" },
+          preflight: async ({ input }) => {
+            normalizeReleasePhaseExecutionInput(input);
+          },
           responseExtractor: releasePhaseListExtract,
           description: "List execution phases for a release (requires release_id)",
         },
@@ -555,7 +1568,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
       displayName: "Release Activity Execution",
       description:
         "Runtime activity executions within a release (pipeline, subprocess, or manual steps). Requires release_id. " +
-        "Supports pagination and filters: status (comma-separated OR), activity_type, phase_identifier, time range. " +
+        "Supports pagination and filters: status (comma-separated OR), activity_type, phase_identifier, task user reference, time range. " +
         "Default sort: start_ts desc. Search aliases: release activity run, execution activity.",
       toolset: "release-management",
       scope: "project",
@@ -583,6 +1596,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
         {
           name: "phase_identifier",
           description: "Filter to activities in a specific phase",
+        },
+        {
+          name: "task_user_reference_id",
+          description: "Filter to activities triggered by the task with this user_reference_id",
         },
         {
           name: "sort_field",
@@ -642,6 +1659,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
             status: "status",
             activity_type: "type",
             phase_identifier: "phaseIdentifier",
+            task_user_reference_id: "taskUserReferenceId",
             start_ts: "startTs",
             end_ts: "endTs",
           },

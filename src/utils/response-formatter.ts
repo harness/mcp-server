@@ -72,7 +72,7 @@ export function normalizeHarnessListPayload(
           };
         }
       }
-    } else if (Array.isArray(r.items) && r.total === undefined) {
+    } else if (Array.isArray(r.items) && !("total" in r)) {
       return { ...r, total: r.items.length };
     }
   }
@@ -92,6 +92,13 @@ export function jsonResult(data: unknown): ToolResult {
 export function errorResult(message: string): ToolResult {
   return {
     content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+    isError: true,
+  };
+}
+
+export function structuredErrorResult(payload: Record<string, unknown>): ToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload) }],
     isError: true,
   };
 }

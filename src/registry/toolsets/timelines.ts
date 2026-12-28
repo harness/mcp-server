@@ -97,6 +97,11 @@ export const timelinesToolset: ToolsetDefinition = {
         "alert timeline",
         "activity events",
         "event log",
+        "add to incident",
+        "incident message",
+        "incident note",
+        "incident comment",
+        "comment on incident",
       ],
       diagnosticHint:
         "Read timelines with harness_list(resource_type='activity_timeline', filters={activity_id:'INC-123'}) — "
@@ -104,7 +109,8 @@ export const timelinesToolset: ToolsetDefinition = {
         + "Page with pagination.has_more and pagination.next_cursor: never stop on a short page, because unrenderable "
         + "events are dropped after the backend has already paged. `total` is this page's size, not the timeline length.",
       executeHint:
-        "Append a note with harness_execute(resource_type='activity_timeline', action='post_message', "
+        "When someone asks to add, post, or leave a message, note, comment, or update on an incident, alert, or deploy, "
+        + "append it with harness_execute(resource_type='activity_timeline', action='post_message', "
         + "resource_id='INC-123', body={message:'...'}). There is no delete endpoint — a posted note cannot be removed via API.",
       relatedResources: [
         { resourceType: "incident", relationship: "parent", description: "The incident this timeline belongs to; its prettyId is the activity_id" },

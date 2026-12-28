@@ -65,6 +65,19 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
     expect(findings).toEqual([]);
   });
 
+  it("L1: counts UTF-8 bytes per module and across materialized references", async () => {
+    const files = { "harness-demo/SKILL.md": validSkillMd() };
+    const module = "harness-demo/modules/workflow.md";
+    expect(await lintSkillFiles({ ...files, [module]: "é".repeat(1499) + "x\n" })).toEqual([]);
+    await expectRule({ ...files, [module]: "é".repeat(1500) + "\n" }, "L1_BUDGET");
+    const findings = await lintSkillFiles({
+      ...files,
+      "harness-demo/references/a.md": "a".repeat(15_000) + "\n",
+      "harness-demo/references/b.md": "b".repeat(15_000) + "\n",
+    });
+    expect(findings).toContainEqual(expect.objectContaining({ code: "L1_BUDGET", path: "skills/catalog" }));
+  });
+
   it("L1: rejects module YAML frontmatter, broken/escaping links, and missing Use-when/Do-NOT-use", async () => {
     await expectRule(
       {
@@ -156,6 +169,18 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
     );
   });
 
+  it.each([
+    'harness_list(resource_type="fme_segment")',
+    'harness_list(resource_type="fme_feature_flag_definition", filters={"environment_id": "dev"})',
+    'harness_list(resource_type="approval_instance", filters={"approval_status":"WAITING"})',
+    'harness_get(resource_type="fme_feature_flag", compact=false)',
+    'harness_execute(resource_type="fme_experiment_result", action="summary")',
+    'harness_execute(resource_type="fme_segment_definition", action="add_keys", params={"segment_name":"s","environment_id":"dev","replace":"maybe"}, body={"keys":[]})',
+    'harness_execute(resource_type="fme_segment_definition", action="add_keys", params={"segment_name":"s","environment_id":"dev"})',
+  ])("L2: rejects incomplete or invalid calls: %s", async (call) => {
+    await expectRule({ "harness-demo/SKILL.md": validSkillMd({ body: call + "\n" }) }, "L2_ARGUMENTS");
+  });
+
   it("L3: rejects malformed YAML and schema-invalid annotated YAML examples", async () => {
     await expectRule(
       {
@@ -244,7 +269,7 @@ describe("Skill linter negative-control selftests (G-neg)", () => {
       },
       "L3_SCHEMA_VALIDATION",
     );
-  });
+  }, 20_000); // Ajv compiles the large pipeline schema; allow for CI CPU contention.
 
   it("L4: rejects duplicate owns_resources, pipeline v0/v1 dialect leaks, and _shared drift", async () => {
     await expectRule(

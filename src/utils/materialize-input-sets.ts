@@ -8,6 +8,7 @@ import YAML from "yaml";
 import type { HarnessClient } from "../client/harness-client.js";
 import { HarnessApiError } from "./errors.js";
 import { asRecord, asString } from "./type-guards.js";
+import { stringifyRuntimeYaml } from "./runtime-yaml.js";
 
 export interface MaterializeParams {
   pipelineId: string;
@@ -181,5 +182,5 @@ export async function materializeInputSetsToRuntimeYaml(
     merged = merged ? mergeRuntimePipelineFragments(merged, fragment) : fragment;
   }
 
-  return YAML.stringify({ pipeline: merged });
+  return stringifyRuntimeYaml({ pipeline: merged });
 }
