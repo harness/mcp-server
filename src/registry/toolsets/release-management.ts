@@ -4,6 +4,7 @@
  * Account via Harness-Account header (headerBasedScoping).
  */
 import type { BodySchema, ParamsSchema, PreflightContext, ToolsetDefinition } from "../types.js";
+import { encodePathSegment } from "../../utils/path.js";
 import {
   normalizeReleaseActivityExecutionInput,
   normalizeReleasePhaseExecutionInput,
@@ -29,8 +30,10 @@ import {
   releasePhaseInputGetExtract,
   releasePhaseListExtract,
   releasePhaseOutputGetExtract,
+  releaseProcessExecutionPageExtract,
   releaseProcessListPreflight,
   releaseTaskListExtract,
+  rmgNextRequestListExtract,
   rmgYamlEntityDeleteExtract,
   rmgYamlEntityExtract,
   RMG_DEFAULT_DAYS_BACK,
@@ -76,6 +79,31 @@ const RMG_DEFAULT_FREEZE_LIMIT = 20;
 const RMG_MAX_FREEZE_LIMIT = 500;
 
 const TASK_STATUSES = ["TODO", "IN_PROGRESS", "SUCCEEDED", "FAILED", "BLOCKED"] as const;
+const RMG_DEFAULT_CURSOR_LIMIT = 20;
+const RMG_MAX_CURSOR_LIMIT = 500;
+const RMG_MAX_COMMENT_LENGTH = 1024;
+
+const releaseTaskCommentBodySchema: BodySchema = {
+  description: "Task comment text (required, maximum 1024 characters).",
+  fields: [
+    { name: "comment", type: "string", required: true, description: "Non-empty comment text, up to 1024 characters" },
+  ],
+};
+
+const releaseTaskStatusBodySchema: BodySchema = {
+  description: "Execution task status transition.",
+  fields: [
+    { name: "status", type: "string", required: true, enum: [...TASK_STATUSES], description: "New execution task status" },
+  ],
+};
+
+const releaseTaskMetadataBodySchema: BodySchema = {
+  description: "Execution task metadata update. At least one of name or description must be non-empty.",
+  fields: [
+    { name: "name", type: "string", required: false, description: "Updated task name" },
+    { name: "description", type: "string", required: false, description: "Updated task description; clear it with an empty string only when also passing a non-empty name" },
+  ],
+};
 
 const ACTIVITY_EXECUTION_STATUSES = [
   "RUNNING",
@@ -94,6 +122,7 @@ const ACTIVITY_EXECUTION_STATUSES = [
 ] as const;
 
 const ACTIVITY_EXECUTION_TYPES = ["PIPELINE", "SUBPROCESS", "MANUAL"] as const;
+const PROCESS_EXECUTION_TYPES = ["PROCESS", "RELEASE"] as const;
 
 const ACTIVITY_SORT_FIELDS = [
   "start_ts",
@@ -248,7 +277,7 @@ const RELEASE_UPDATE_FIELDS = [
 ] as const;
 
 function releaseBody(
-  input: Record<string, unknown>,
+  input: Readonly<Record<string, unknown>>,
   fields: readonly string[],
 ): Record<string, unknown> {
   const body = input.body;
@@ -259,6 +288,78 @@ function releaseBody(
   return Object.fromEntries(
     fields.filter((field) => source[field] !== undefined).map((field) => [field, source[field]]),
   );
+}
+
+function releaseTaskCommentBody(input: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const body = releaseBody(input, ["comment"]);
+  const comment = body.comment;
+  if (typeof comment !== "string" || comment.trim().length === 0) {
+    throw new Error("body.comment is required and must be a non-empty string");
+  }
+  if (Array.from(comment).length > RMG_MAX_COMMENT_LENGTH) {
+    throw new Error(`body.comment must be at most ${RMG_MAX_COMMENT_LENGTH} characters`);
+  }
+  return { comment };
+}
+
+function releaseTaskStatusBody(input: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const body = releaseBody(input, ["status"]);
+  const status = body.status;
+  if (typeof status !== "string" || !(TASK_STATUSES as readonly string[]).includes(status)) {
+    throw new Error(`body.status must be one of: ${TASK_STATUSES.join(", ")}`);
+  }
+  return { status };
+}
+
+function releaseTaskMetadataBody(input: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const body = releaseBody(input, ["name", "description"]);
+  for (const field of ["name", "description"] as const) {
+    if (body[field] !== undefined && typeof body[field] !== "string") {
+      throw new Error(`body.${field} must be a string`);
+    }
+  }
+  if ((body.name === undefined || body.name === "") && (body.description === undefined || body.description === "")) {
+    throw new Error("At least one of body.name or body.description must be a non-empty string");
+  }
+  return body;
+}
+
+async function releaseCursorListPreflight({ input }: PreflightContext): Promise<void> {
+  if (input.limit === undefined && input.size !== undefined) input.limit = input.size;
+  if (input.limit === undefined) input.limit = RMG_DEFAULT_CURSOR_LIMIT;
+  if (typeof input.limit !== "number" || !Number.isInteger(input.limit) || input.limit < 1 || input.limit > RMG_MAX_CURSOR_LIMIT) {
+    throw new Error(`limit must be an integer between 1 and ${RMG_MAX_CURSOR_LIMIT}`);
+  }
+}
+
+function releaseExecutionTaskCompactItem({
+  identifier,
+  name,
+  description,
+  status,
+  required,
+  userGroups,
+  expectedDuration,
+  actualDuration,
+  createdAt,
+  lastUpdatedAt,
+  taskExecutionId,
+  failureInfo,
+}: Record<string, unknown>): Record<string, unknown> {
+  return {
+    identifier,
+    name,
+    description,
+    status,
+    required,
+    userGroups,
+    expectedDuration,
+    actualDuration,
+    createdAt,
+    lastUpdatedAt,
+    taskExecutionId,
+    failureInfo,
+  };
 }
 
 const releaseCreateBodySchema: BodySchema = {
@@ -340,6 +441,99 @@ const releaseSubprocessParamsSchema: ParamsSchema = {
     { name: "task_id", required: true, description: "user_reference_id of the task that triggers the subprocess" },
   ],
 };
+
+const releaseProcessExecutionCreateParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "process_id", required: true, description: "Orchestration process identifier to execute" },
+  ],
+};
+
+const releaseProcessExecutionCreateBodySchema: BodySchema = {
+  description: "Direct process execution input. gitBranch is optional; the service uses the default branch when it is omitted.",
+  fields: [
+    { name: "inputIdentifier", type: "string", required: true, description: "Process input identifier to use for this execution" },
+    { name: "inputYaml", type: "yaml", required: true, description: "Input YAML for global and phase inputs" },
+    { name: "gitBranch", type: "string", required: false, description: "Remote process/activity branch; omit to use the default branch" },
+  ],
+};
+
+const releaseProcessPhaseActivitiesParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "phase_identifier", required: true, description: "Phase identifier from release_execution_phase" },
+    { name: "phase_execution_id", required: false, description: "Optional phase execution ID" },
+    { name: "parent_execution_id", required: false, description: "Parent loop-container activity execution ID" },
+    { name: "status", required: false, description: "Optional comma-separated activity statuses" },
+  ],
+};
+
+type ReleaseExecutionParent =
+  | { kind: "release"; id: string }
+  | { kind: "process"; id: string };
+
+function requireReleaseExecutionParent(input: Readonly<Record<string, unknown>>): ReleaseExecutionParent {
+  const normalize = (value: unknown, field: string): string | undefined => {
+    if (value === undefined || value === null || value === "") return undefined;
+    if (typeof value !== "string" || !value.trim()) throw new Error(`${field} must be a non-empty string`);
+    return value.trim();
+  };
+  const releaseId = normalize(input.release_id, "release_id");
+  const processExecutionId = normalize(input.process_execution_id, "process_execution_id");
+  if ((releaseId !== undefined) === (processExecutionId !== undefined)) {
+    throw new Error("Exactly one of release_id or process_execution_id is required");
+  }
+  return releaseId !== undefined
+    ? { kind: "release", id: releaseId }
+    : { kind: "process", id: processExecutionId! };
+}
+
+function releaseExecutionPhaseListPath(input: Record<string, unknown>): string {
+  const parent = requireReleaseExecutionParent(input);
+  return parent.kind === "release"
+    ? `${RMG}/orchestration/execution/${encodePathSegment(parent.id)}/phases`
+    : `${RMG}/orchestration/process/execution/${encodePathSegment(parent.id)}/phases`;
+}
+
+function releaseExecutionActivityListPath(input: Record<string, unknown>): string {
+  const parent = requireReleaseExecutionParent(input);
+  return parent.kind === "release"
+    ? `${RMG}/release/${encodePathSegment(parent.id)}/execution/activities`
+    : `${RMG}/orchestration/process/execution/${encodePathSegment(parent.id)}/activity/list`;
+}
+
+function releaseInputPath(input: Record<string, unknown>): string {
+  const parent = requireReleaseExecutionParent(input);
+  return parent.kind === "release"
+    ? `${RMG}/orchestration/execution/releaseInput/${encodePathSegment(parent.id)}`
+    : `${RMG}/orchestration/process/execution/${encodePathSegment(parent.id)}/Input`;
+}
+
+function validateReleaseExecutionActivityListInput(input: Readonly<Record<string, unknown>>): void {
+  const parent = requireReleaseExecutionParent(input);
+  const unsupported = (parent.kind === "process"
+    ? ["activity_type", "phase_identifier", "task_user_reference_id", "start_ts", "end_ts"]
+    : ["phase_execution_id", "search_term"]
+  ).filter((field) => input[field] !== undefined && input[field] !== null && input[field] !== "");
+  if (unsupported.length > 0) {
+    throw new Error(`${unsupported.join(", ")} not supported with ${parent.kind === "process" ? "process_execution_id" : "release_id"}`);
+  }
+}
+
+function normalizeReleaseProcessExecutionHistoryInput(input: Record<string, unknown>): void {
+  normalizeReleasePhaseExecutionInput(input);
+  const timeRange = typeof input.time_range === "string" ? input.time_range.trim() : "";
+  if (timeRange) input.time_range = timeRange;
+  if (timeRange && timeRange !== "CUSTOM") {
+    delete input.start_ts;
+    delete input.end_ts;
+    return;
+  }
+  if (timeRange === "CUSTOM" && (
+    input.start_ts == null || input.start_ts === "" ||
+    input.end_ts == null || input.end_ts === ""
+  )) {
+    throw new Error("start_ts and end_ts are required when time_range is CUSTOM");
+  }
+}
 
 const environmentDashboardParamsSchema: ParamsSchema = {
   fields: [
@@ -619,6 +813,17 @@ function releaseProcessInputValidateTarget(input: Record<string, unknown>): void
   if (input.input_id === undefined && typeof input.resource_id === "string") input.input_id = input.resource_id;
 }
 
+function releaseExecutionActivityDetailTarget(input: Record<string, unknown>): void {
+  if (
+    input.release_id === undefined &&
+    typeof input.resource_id === "string" &&
+    input.process_execution_id === input.resource_id
+  ) {
+    input.release_id = input.resource_id;
+    delete input.process_execution_id;
+  }
+}
+
 export const releaseManagementToolset: ToolsetDefinition = {
   name: "release-management",
   displayName: "Release Management",
@@ -627,9 +832,12 @@ export const releaseManagementToolset: ToolsetDefinition = {
     "monitoring and actions (search releases, get release/activity details, retry history, grouped outputs, " +
     "output submission, on-hold retry/ignore, phase resume/restart, and artifact updates). " +
     "Definitions: list/get/create/update/delete. " +
-    "Execution: harness_list resource_type=release (org/project scoped), harness_get release by id/slug, " +
-    "harness_list release_execution_phase/release_execution_task/release_execution_activity (release_id required), " +
-    "harness_get release|release_execution_activity|release_input|release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
+    "Execution: harness_list resource_type=release (org/project scoped), harness_create release_process_execution for direct runs, " +
+    "harness_list release_execution_phase/release_execution_activity with exactly one release_id or process_execution_id " +
+    "(release_execution_task requires release_id), " +
+    "harness_get release|release_execution_activity by release ID; release_input accepts either parent ID; " +
+    "harness_get release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
+    "Task comments/status/metadata and Task events use release_execution_task_comment|release_execution_task|release_execution_event. " +
     "YAML JSON Schema: harness_schema(resource_type='release_process'|'release_activity'|'release_process_input'|'release_catalog') " +
     "or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY|PROCESS_INPUT|CATALOG.",
   optIn: false,
@@ -753,6 +961,140 @@ export const releaseManagementToolset: ToolsetDefinition = {
           },
           responseExtractor: springPageExtract,
           actionDescription: "List release groups attached to a process, with optional body filters and paginated query parameters.",
+        },
+      },
+    },
+    {
+      resourceType: "release_process_execution",
+      displayName: "Release Process Execution",
+      description:
+        "Direct or release-based execution of an orchestration process. List history by process_id, get by process_execution_id, " +
+        "or create a direct run with body.inputIdentifier and body.inputYaml; optional body.gitBranch selects remote YAML.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: ["account", "org", "project"],
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["process_execution_id"],
+      searchAliases: ["process execution", "direct process execution", "on-the-go process run"],
+      listFilterFields: [
+        { name: "process_id", required: true, description: "Orchestration process identifier" },
+        { name: "execution_type", description: "Execution type", enum: [...PROCESS_EXECUTION_TYPES] },
+        { name: "status", description: "Comma-separated execution statuses", enum: [...ACTIVITY_EXECUTION_STATUSES] },
+        { name: "time_range", description: "Predefined UTC time range; CUSTOM requires start_ts and end_ts", enum: [...RELEASE_TIME_RANGES] },
+        { name: "start_ts", type: "number", description: "Execution creation window start (epoch ms)" },
+        { name: "end_ts", type: "number", description: "Execution creation window end (epoch ms)" },
+        { name: "git_branch", description: "Git branch on which executions were triggered" },
+        { name: "sort", description: "Sort expression (API sort query param)" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release_process",
+          relationship: "executes",
+          description: "Process definition used by this execution",
+        },
+        {
+          resourceType: "release_execution_phase",
+          relationship: "has_phases",
+          description: "List phases with filters.process_execution_id",
+        },
+        {
+          resourceType: "release_execution_activity",
+          relationship: "has_activity_executions",
+          description: "List activities with filters.process_execution_id",
+        },
+        {
+          resourceType: "release_input",
+          relationship: "has_execution_input",
+          description: "Get input YAML with params.process_execution_id",
+        },
+      ],
+      compactItem: (item) => Object.fromEntries(
+        [
+          "executionId",
+          "processName",
+          "processIdentifier",
+          "processInputIdentifier",
+          "status",
+          "executionType",
+          "createdAt",
+          "updatedAt",
+          "startedAt",
+          "endedAt",
+          "releaseInfo",
+        ].filter((field) => item[field] !== undefined).map((field) => [field, item[field]]),
+      ),
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/orchestration/process/{identifier}/executions`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_id: "identifier" },
+          queryParams: {
+            execution_type: "executionType",
+            status: "statuses",
+            time_range: "timeRange",
+            start_ts: "startTs",
+            end_ts: "endTs",
+            git_branch: "git_branch",
+            sort: "sort",
+            page: "page",
+            size: "size",
+          },
+          preflight: async ({ input }) => {
+            normalizeReleaseProcessExecutionHistoryInput(input);
+          },
+          responseExtractor: releaseProcessExecutionPageExtract,
+          description: "List process execution history with type, status, creation-time, and Git-branch filters",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/orchestration/process/execution/{executionId}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_execution_id: "executionId" },
+          responseExtractor: passthrough,
+          description: "Get persisted execution metadata and the process YAML snapshot by process_execution_id",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/orchestration/process/{identifier}/execute`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { process_id: "identifier" },
+          paramsSchema: releaseProcessExecutionCreateParamsSchema,
+          bodyBuilder: (input) => releaseBody(input, ["inputIdentifier", "inputYaml", "gitBranch"]),
+          bodySchema: releaseProcessExecutionCreateBodySchema,
+          confirmNote: (input) => `Starts a direct execution of process "${String(input.process_id)}".`,
+          responseExtractor: passthrough,
+          description: "Start a direct process execution; omitted gitBranch uses the service default branch",
+        },
+      },
+      executeActions: {
+        abort: {
+          method: "POST",
+          path: `${RMG}/orchestration/process/execution/{executionId}/action`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { process_execution_id: "executionId" },
+          bodyBuilder: (input) => releaseBody(input, ["action", "message"]),
+          bodySchema: releaseActionBodySchema,
+          confirmNote: (input) => `Aborts process execution "${String(input.process_execution_id)}".`,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Abort a process execution; body.action must be Abort and body.message is required.",
+        },
+        trigger_subprocess: {
+          method: "POST",
+          path: `${RMG}/orchestration/process/execution/{executionId}/subprocess/trigger`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { process_execution_id: "executionId" },
+          queryParams: { task_id: "task_id" },
+          paramsSchema: releaseSubprocessParamsSchema,
+          bodyBuilder: (input) => releaseBody(input, ["subprocessInfo"]),
+          bodySchema: releaseSubprocessBodySchema,
+          confirmNote: (input) =>
+            `Triggers a subprocess for process execution "${String(input.process_execution_id)}" from task "${String(input.task_id)}".`,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Trigger a subprocess from a manual task in a direct process execution; params.task_id and body.subprocessInfo are required.",
         },
       },
     },
@@ -1613,8 +1955,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
       resourceType: "release_execution_phase",
       displayName: "Release Execution Phase",
       description:
-        "An execution phase within a release (status, activity progress, timestamps). Requires release_id " +
-        "(from harness_list release `id`, UI URL slug, or filters.release_id). Paste an RMG phases URL to auto-fill.",
+        "An execution phase within a release or direct process execution (status, activity progress, timestamps). " +
+        "Requires exactly one of release_id or process_execution_id. Paste an RMG phases URL to auto-fill release_id.",
       toolset: "release-management",
       scope: "project",
       supportedScopes: ["account", "org", "project"],
@@ -1658,8 +2000,11 @@ export const releaseManagementToolset: ToolsetDefinition = {
       listFilterFields: [
         {
           name: "release_id",
-          required: true,
-          description: "Release id or UI slug (from harness_list `id` or RMG URL path segment)",
+          description: "Release id or UI slug; exactly one of release_id or process_execution_id is required",
+        },
+        {
+          name: "process_execution_id",
+          description: "Direct process execution ID; exactly one of release_id or process_execution_id is required",
         },
         {
           name: "status",
@@ -1691,14 +2036,16 @@ export const releaseManagementToolset: ToolsetDefinition = {
         list: {
           method: "GET",
           path: `${RMG}/orchestration/execution/{releaseId}/phases`,
+          pathBuilder: releaseExecutionPhaseListPath,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_id: "releaseId" },
           queryParams: { status: "status", parent_execution_id: "parentExecutionId" },
+          validateInput: requireReleaseExecutionParent,
           preflight: async ({ input }) => {
             normalizeReleasePhaseExecutionInput(input);
           },
           responseExtractor: releasePhaseListExtract,
-          description: "List execution phases for a release (requires release_id)",
+          description: "List execution phases for exactly one release_id or process_execution_id",
         },
       },
       executeActions: {
@@ -1740,15 +2087,16 @@ export const releaseManagementToolset: ToolsetDefinition = {
       resourceType: "release_execution_task",
       displayName: "Release Execution Task",
       description:
-        "Manual execution tasks for a release (TODO, IN_PROGRESS, SUCCEEDED, FAILED, BLOCKED). Requires release_id " +
-        "(UUID from harness_list release). Use harness_list with filters.release_id; optional status and limit filters.",
+        "Manual execution tasks for a release (TODO, IN_PROGRESS, SUCCEEDED, FAILED, BLOCKED). List by release_id or activity; " +
+        "use execute actions update_status and update_metadata with taskExecutionId from the selected task.",
       toolset: "release-management",
       scope: "project",
       supportedScopes: ["account", "org", "project"],
       scopeOptional: true,
       headerBasedScoping: true,
-      identifierFields: ["release_id"],
+      identifierFields: ["release_id", "task_execution_id"],
       searchAliases: ["release task", "manual task", "execution task"],
+      compactItem: releaseExecutionTaskCompactItem,
       listFilterFields: [
         {
           name: "release_id",
@@ -1776,6 +2124,16 @@ export const releaseManagementToolset: ToolsetDefinition = {
           relationship: "belongs_to",
           description: "Parent release instance",
         },
+        {
+          resourceType: "release_execution_task_comment",
+          relationship: "has_comments",
+          description: "List or manage collaboration comments using taskExecutionId",
+        },
+        {
+          resourceType: "release_execution_event",
+          relationship: "has_events",
+          description: "List task audit events with entity_type=Task and entity_id=taskExecutionId",
+        },
       ],
       operations: {
         list: {
@@ -1795,21 +2153,221 @@ export const releaseManagementToolset: ToolsetDefinition = {
           description: "List manual tasks for a release (requires release_id)",
         },
       },
+      executeActions: {
+        list_for_activity: {
+          method: "GET",
+          path: `${RMG}/orchestration/execution/{releaseId}/phase/{phaseIdentifier}/activity/{activityIdentifier}/tasks`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: {
+            release_id: "releaseId",
+            phase_identifier: "phaseIdentifier",
+            activity_identifier: "activityIdentifier",
+          },
+          queryParams: { activity_execution_id: "activityExecutionId" },
+          paramsSchema: {
+            fields: [
+              { name: "release_id", required: true, description: "Release ID containing the activity" },
+              { name: "phase_identifier", required: true, description: "Phase identifier containing the activity" },
+              { name: "activity_identifier", required: true, description: "Activity identifier whose tasks should be listed" },
+              { name: "activity_execution_id", required: false, description: "Optional activity execution ID to pin a runtime activity row" },
+            ],
+          },
+          responseExtractor: rmgNextRequestListExtract("tasks", releaseExecutionTaskCompactItem),
+          skipDeepLink: true,
+          actionDescription: "List execution tasks for a specific release phase activity.",
+        },
+        update_status: {
+          method: "PUT",
+          path: `${RMG}/orchestration/execution/task/{taskExecutionId}/status`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { task_execution_id: "taskExecutionId" },
+          paramsSchema: {
+            fields: [
+              { name: "task_execution_id", required: true, description: "taskExecutionId of the execution task to transition" },
+            ],
+          },
+          bodyBuilder: releaseTaskStatusBody,
+          bodySchema: releaseTaskStatusBodySchema,
+          validateInput: releaseTaskStatusBody,
+          confirmNote: (input) =>
+            `Transition execution task "${String(input.task_execution_id)}" to ${String((input.body as Record<string, unknown> | undefined)?.status)}. This changes release execution state.`,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Transition an execution task to TODO, IN_PROGRESS, SUCCEEDED, FAILED, or BLOCKED.",
+        },
+        update_metadata: {
+          method: "PUT",
+          path: `${RMG}/orchestration/execution/task/{taskExecutionId}/metadata`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          pathParams: { task_execution_id: "taskExecutionId" },
+          paramsSchema: {
+            fields: [
+              { name: "task_execution_id", required: true, description: "taskExecutionId of the execution task to update" },
+            ],
+          },
+          bodyBuilder: releaseTaskMetadataBody,
+          bodySchema: releaseTaskMetadataBodySchema,
+          validateInput: releaseTaskMetadataBody,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Update an execution task name, description, or both; at least one field must be non-empty.",
+        },
+      },
+    },
+    {
+      resourceType: "release_execution_task_comment",
+      displayName: "Release Execution Task Comment",
+      description:
+        "Collaboration comments on an execution task. List and create with task_execution_id; update or delete with comment_id " +
+        "(or resource_id). Comment text is required and limited to 1024 characters.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["task_execution_id", "comment_id"],
+      searchAliases: ["release task comment", "execution task comment", "task collaboration"],
+      compactItem: ({ commentId, comment, commentedBy, createdAt, lastUpdatedAt, isEdited }) => ({
+        commentId,
+        comment,
+        commentedBy,
+        createdAt,
+        lastUpdatedAt,
+        isEdited,
+      }),
+      listFilterFields: [
+        { name: "task_execution_id", required: true, description: "taskExecutionId of the execution task" },
+        { name: "cursor", description: "Cursor from a previous response pagination.next_cursor" },
+        { name: "limit", type: "number", description: `Maximum comments to return (default ${RMG_DEFAULT_CURSOR_LIMIT}, API maximum ${RMG_MAX_CURSOR_LIMIT}; harness_list size also accepted)` },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release_execution_task",
+          relationship: "belongs_to",
+          description: "Execution task identified by task_execution_id",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/orchestration/execution/task/{taskExecutionId}/comment/summary`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { task_execution_id: "taskExecutionId" },
+          queryParams: { cursor: "cursor", limit: "limit" },
+          preflight: releaseCursorListPreflight,
+          responseExtractor: rmgNextRequestListExtract("comments"),
+          description: "List task comments with cursor pagination (requires task_execution_id)",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/orchestration/execution/task/{taskExecutionId}/comment`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { task_execution_id: "taskExecutionId" },
+          paramsSchema: {
+            fields: [
+              { name: "task_execution_id", required: true, description: "taskExecutionId of the execution task to comment on" },
+            ],
+          },
+          bodyBuilder: releaseTaskCommentBody,
+          bodySchema: releaseTaskCommentBodySchema,
+          validateInput: releaseTaskCommentBody,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          description: "Create a comment on an execution task",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/orchestration/execution/task/comment/{commentId}`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { comment_id: "commentId" },
+          paramsSchema: {
+            fields: [{ name: "comment_id", required: true, description: "ID of the comment to update" }],
+          },
+          bodyBuilder: releaseTaskCommentBody,
+          bodySchema: releaseTaskCommentBodySchema,
+          validateInput: releaseTaskCommentBody,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          description: "Replace the text of an existing task comment",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/orchestration/execution/task/comment/{commentId}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          pathParams: { comment_id: "commentId" },
+          paramsSchema: {
+            fields: [{ name: "comment_id", required: true, description: "ID of the comment to delete" }],
+          },
+          confirmNote: (input) =>
+            `Delete task comment "${String(input.comment_id)}". This is destructive and cannot be undone.`,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          description: "Permanently delete a task comment",
+        },
+      },
+    },
+    {
+      resourceType: "release_execution_event",
+      displayName: "Release Execution Event",
+      description:
+        "Cursor-paginated audit events for a release execution entity. Currently entity_type must be Task and entity_id is the " +
+        "taskExecutionId; optional event_type filters values such as Status.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["entity_id"],
+      searchAliases: ["release execution event", "task audit event", "task history"],
+      compactItem: ({ entityId, entityType, type, eventMetadata, createdBy, createdAt }) => ({
+        entityId,
+        entityType,
+        type,
+        eventMetadata,
+        createdBy,
+        createdAt,
+      }),
+      listFilterFields: [
+        { name: "entity_type", required: true, enum: ["Task"], description: "Event entity type; currently only Task" },
+        { name: "entity_id", required: true, description: "Entity ID; for Task events use taskExecutionId" },
+        { name: "event_type", description: "Optional backend event type filter, for example Status" },
+        { name: "cursor", description: "Cursor from a previous response pagination.next_cursor" },
+        { name: "limit", type: "number", description: `Maximum events to return (default ${RMG_DEFAULT_CURSOR_LIMIT}, API maximum ${RMG_MAX_CURSOR_LIMIT}; harness_list size also accepted)` },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release_execution_task",
+          relationship: "audits",
+          description: "Task execution whose status events are returned",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/orchestration/{entityType}/events/{entityId}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { entity_type: "entityType", entity_id: "entityId" },
+          queryParams: { event_type: "eventType", cursor: "cursor", limit: "limit" },
+          preflight: releaseCursorListPreflight,
+          responseExtractor: rmgNextRequestListExtract("events"),
+          description: "List execution events for an entity, newest first, with optional event_type and cursor filters",
+        },
+      },
     },
     {
       resourceType: "release_execution_activity",
       displayName: "Release Activity Execution",
       description:
-        "Runtime activity executions within a release (pipeline, subprocess, or manual steps). Requires release_id. " +
-        "Supports pagination and filters: status (comma-separated OR), activity_type, phase_identifier, task user reference, time range. " +
-        "Default sort: start_ts desc. Search aliases: release activity run, execution activity.",
+        "Runtime activities within a release or direct process execution. Requires exactly one release_id or process_execution_id. " +
+        "Release lists support type, phase, task, and time filters; process lists support search_term and phase_execution_id. " +
+        "Both support pagination, status, and sort (default start_ts desc).",
       toolset: "release-management",
       scope: "project",
       supportedScopes: ["account", "org", "project"],
       scopeOptional: true,
       headerBasedScoping: true,
-      identifierFields: ["release_id"],
-      searchAliases: ["release activity execution", "execution activity", "activity run"],
+      identifierFields: ["release_id", "process_execution_id"],
+      searchAliases: ["release activity execution", "execution activity", "activity run", "process execution activity"],
       compactItem: ({
         identifier,
         name,
@@ -1868,8 +2426,19 @@ export const releaseManagementToolset: ToolsetDefinition = {
       listFilterFields: [
         {
           name: "release_id",
-          required: true,
-          description: "Release id or UI slug (from harness_list `id` or RMG URL path segment)",
+          description: "Release id or UI slug; exactly one of release_id or process_execution_id is required",
+        },
+        {
+          name: "process_execution_id",
+          description: "Direct process execution ID; exactly one of release_id or process_execution_id is required",
+        },
+        {
+          name: "search_term",
+          description: "Process executions only: search activity name or identifier",
+        },
+        {
+          name: "phase_execution_id",
+          description: "Process executions only: filter by phase execution ID",
         },
         {
           name: "status",
@@ -1938,6 +2507,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
         list: {
           method: "GET",
           path: `${RMG}/release/{releaseId}/execution/activities`,
+          pathBuilder: releaseExecutionActivityListPath,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_id: "releaseId" },
           queryParams: {
@@ -1945,18 +2515,21 @@ export const releaseManagementToolset: ToolsetDefinition = {
             size: "size",
             sort: "sort",
             status: "status",
+            search_term: "searchTerm",
+            phase_execution_id: "phaseExecutionId",
             activity_type: "type",
             phase_identifier: "phaseIdentifier",
             task_user_reference_id: "taskUserReferenceId",
             start_ts: "startTs",
             end_ts: "endTs",
           },
+          validateInput: validateReleaseExecutionActivityListInput,
           preflight: async ({ input }) => {
             normalizeReleaseActivityExecutionInput(input);
           },
           responseExtractor: releaseActivityExecutionListExtract,
           description:
-            "List paginated activity executions for a release. Default page=0, size=20, sort=start_ts desc.",
+            "List paginated activities for exactly one release_id or process_execution_id. Default sort=start_ts desc.",
         },
         get: {
           method: "GET",
@@ -1968,6 +2541,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
             activity_identifier: "activityIdentifier",
           },
           queryParams: { activity_execution_id: "activityExecutionId", retry_index: "retryIndex" },
+          inputNormalizer: releaseExecutionActivityDetailTarget,
           paramsSchema: releaseExecutionActivityGetParamsSchema,
           responseExtractor: passthrough,
           description:
@@ -1976,6 +2550,24 @@ export const releaseManagementToolset: ToolsetDefinition = {
         },
       },
       executeActions: {
+        list_for_process_phase: {
+          method: "GET",
+          path: `${RMG}/orchestration/process/execution/{executionId}/phase/{phaseIdentifier}/activities`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_execution_id: "executionId", phase_identifier: "phaseIdentifier" },
+          queryParams: {
+            phase_execution_id: "phaseExecutionId",
+            parent_execution_id: "parentExecutionId",
+            status: "status",
+          },
+          paramsSchema: releaseProcessPhaseActivitiesParamsSchema,
+          preflight: async ({ input }) => {
+            normalizeReleasePhaseExecutionInput(input);
+          },
+          responseExtractor: releaseActivityExecutionListExtract,
+          skipDeepLink: true,
+          actionDescription: "List graph activities for a direct process execution phase, with optional loop-parent, phase-execution, and status filters.",
+        },
         list_for_phase: {
           method: "GET",
           path: `${RMG}/orchestration/execution/{releaseId}/phase/{phaseIdentifier}/activities`,
@@ -2197,8 +2789,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
       resourceType: "release_input",
       displayName: "Release Execution Input",
       description:
-        "Latest release input YAML for a release (global inputs). For per-phase runtime inputs use " +
-        "harness_get resource_type=release_execution_phase_input with release id/slug and params.phase_identifier.",
+        "Latest input YAML for a release or direct process execution. Provide exactly one release_id or params.process_execution_id. " +
+        "For per-phase runtime inputs use release_execution_phase_input with a release ID and phase_identifier.",
       toolset: "release-management",
       scope: "project",
       supportedScopes: ["account", "org", "project"],
@@ -2217,11 +2809,13 @@ export const releaseManagementToolset: ToolsetDefinition = {
         get: {
           method: "GET",
           path: `${RMG}/orchestration/execution/releaseInput/{releaseId}`,
+          pathBuilder: releaseInputPath,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { release_id: "releaseId" },
+          validateInput: requireReleaseExecutionParent,
           responseExtractor: releaseInputGetExtract,
           description:
-            "Get latest release input YAML. resource_id=release id/slug. Returns release_id, process_execution_id, yaml.",
+            "Get latest input YAML for exactly one release_id (or resource_id) or params.process_execution_id.",
         },
       },
     },

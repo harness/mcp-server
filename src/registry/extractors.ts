@@ -2548,6 +2548,31 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+/** RMG cursor lists whose backend payload uses a named collection plus nextRequest/last. */
+export function rmgNextRequestListExtract(
+  field: string,
+  compactItem?: (item: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return (raw: unknown, input?: Record<string, unknown>): unknown => {
+    const r = rmgAsRecord(raw);
+    const nextRequest = rmgAsRecord(r.nextRequest);
+    const rawItems = Array.isArray(r[field]) ? r[field] : [];
+    const items = compactItem
+      ? rawItems.map((item) => item !== null && typeof item === "object" && !Array.isArray(item) ? compactItem(rmgAsRecord(item)) : item)
+      : rawItems;
+    const hasCursor = typeof input?.cursor === "string" && input.cursor.length > 0;
+    const last = typeof r.last === "boolean" ? r.last : undefined;
+    const cursor = typeof input?.cursor === "string" ? input.cursor : undefined;
+    const nextCursor = last === true || typeof nextRequest.cursor !== "string" ? undefined : nextRequest.cursor;
+    const unpaginated = last === undefined && cursor === undefined && nextCursor === undefined;
+    return {
+      items,
+      total: unpaginated || (last === true && !hasCursor) ? items.length : undefined,
+      ...(unpaginated ? {} : { pagination: { cursor, next_cursor: nextCursor, last } }),
+    };
+  };
+}
+
 /** GET /api/release/{id}/environments → standard list envelope with cursor pagination. */
 export function releaseEnvironmentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   const r = rmgAsRecord(raw) as {
@@ -2589,10 +2614,14 @@ export function releaseFreezeListExtract(raw: unknown, input?: Record<string, un
   };
 }
 
-/** GET /api/release/{id}/execution/activities — Spring page at root. */
+/** Release/process activity pages and process-phase activity graph responses. */
 export function releaseActivityExecutionListExtract(raw: unknown): unknown {
   const r = raw as {
     content?: unknown[];
+    activities?: unknown[];
+    process_execution_id?: string;
+    phase_execution_id?: string;
+    total_running_activities?: number;
     totalElements?: number;
     totalPages?: number;
     size?: number;
@@ -2601,18 +2630,45 @@ export function releaseActivityExecutionListExtract(raw: unknown): unknown {
     first?: boolean;
     last?: boolean;
   };
-  const items = Array.isArray(r.content) ? r.content : [];
+  const paginated = Array.isArray(r.content);
+  const items = paginated ? r.content! : Array.isArray(r.activities) ? r.activities : [];
   return {
     items,
     total: typeof r.totalElements === "number" ? r.totalElements : items.length,
+    ...(r.process_execution_id !== undefined ? { process_execution_id: r.process_execution_id } : {}),
+    ...(r.phase_execution_id !== undefined ? { phase_execution_id: r.phase_execution_id } : {}),
+    ...(typeof r.total_running_activities === "number"
+      ? { total_running_activities: r.total_running_activities }
+      : {}),
+    ...(paginated
+      ? {
+          pagination: {
+            page: r.number,
+            size: r.size,
+            total_pages: r.totalPages,
+            total_elements: r.totalElements,
+            number_of_elements: r.numberOfElements,
+            first: r.first,
+            last: r.last,
+          },
+        }
+      : {}),
+  };
+}
+
+/** Process execution history nests its Spring page under the outer content field. */
+export function releaseProcessExecutionPageExtract(raw: unknown): unknown {
+  const page = rmgAsRecord(rmgAsRecord(raw).content);
+  const items = Array.isArray(page.content) ? page.content : [];
+  return {
+    items,
+    total: typeof page.totalElements === "number" ? page.totalElements : items.length,
     pagination: {
-      page: r.number,
-      size: r.size,
-      total_pages: r.totalPages,
-      total_elements: r.totalElements,
-      number_of_elements: r.numberOfElements,
-      first: r.first,
-      last: r.last,
+      page: page.number,
+      size: page.size,
+      total_pages: page.totalPages,
+      total_elements: page.totalElements,
+      last: page.last,
     },
   };
 }
@@ -2746,11 +2802,13 @@ export function releasePhaseListExtract(raw: unknown): {
   items: unknown[];
   total: number;
   release_id?: string;
+  process_execution_id?: string;
   total_running_phases?: number;
 } {
   const r = raw as {
     phases?: unknown[];
     release_id?: string;
+    process_execution_id?: string;
     total_running_phases?: number;
   };
   const items = Array.isArray(r.phases) ? r.phases : [];
@@ -2758,6 +2816,7 @@ export function releasePhaseListExtract(raw: unknown): {
     items,
     total: items.length,
     ...(r.release_id ? { release_id: r.release_id } : {}),
+    ...(r.process_execution_id ? { process_execution_id: r.process_execution_id } : {}),
     ...(typeof r.total_running_phases === "number" ? { total_running_phases: r.total_running_phases } : {}),
   };
 }

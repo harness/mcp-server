@@ -2,7 +2,7 @@
 
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fharness%2Fmcp-server.svg)](https://mcptoplist.com/server/glama%2Fharness%2Fmcp-server)
 
-An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 300 resource types.
+An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 303 resource types.
 
 ## Why Use This MCP Server
 
@@ -10,7 +10,7 @@ Most MCP servers map one tool per API endpoint. For a platform as broad as Harne
 
 This server is built differently:
 
-- **11 tools, 300 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
+- **11 tools, 303 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
 - **Full platform coverage.** 45 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
 - **36 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
@@ -1336,7 +1336,7 @@ Harness pipelines can be stored in three ways:
 
 ## Resource Types
 
-300 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
+303 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
 
 ### Platform
 
@@ -1646,13 +1646,14 @@ Every write asks for approval first, and the prompt says what will change and wh
 
 ### Release Management
 
-Release Management (RMG) resources are default-enabled. Definition resources (`release_process`, `release_activity`, `release_process_input`) support list/get/create/update/delete with `body.yaml`; call `harness_schema(resource_type="release_process"|"release_activity")` before process/activity create/update. Live schemas are also available for `release_process_input` and `release_catalog`. Execution resources monitor running releases — most list operations require `release_id` (UUID from `harness_list resource_type=release`, or the UI URL slug such as `identifier-1.0.0-abc`). Paste an RMG release URL into `harness_list` to auto-fill `release_id`.
+Release Management (RMG) resources are default-enabled. Definition resources (`release_process`, `release_activity`, `release_process_input`) support list/get/create/update/delete with `body.yaml`; call `harness_schema(resource_type="release_process"|"release_activity")` before process/activity create/update. Live schemas are also available for `release_process_input` and `release_catalog`. Execution resources monitor releases and direct process runs. Release lists use `release_id` (UUID or UI URL slug); phase/activity lists and `release_input` accept exactly one `release_id` or `process_execution_id`. Paste an RMG release URL into `harness_list` to auto-fill `release_id`.
 
 RMG calls use `${HARNESS_BASE_URL}/gateway/rmg` with account scoping via the `Harness-Account` header. Org/project scope uses header-based scoping when `org_id`/`project_id` are provided. Use each phase item's `identifier` field as `params.phase_identifier` and each activity item's `identifier` as `params.activity_identifier`; runtime `phase_execution_id` / `activityExecutionId` values pin a specific attempt for retry history, grouped outputs, and transition actions. Release list `status`, `source`, `release_group_ids`, and `type` filters are applied server-side. Use `time_range` for a predefined UTC window; `CUSTOM` requires both `start_ts` and `end_ts` (epoch ms).
 
 | Resource Type                         | List | Get | Create | Update | Delete | Execute Actions |
 | ------------------------------------- | ---- | --- | ------ | ------ | ------ | --------------- |
 | `release_process`                     | x    | x   | x      | x      | x      | `get_expanded`, `list_attached_release_groups` |
+| `release_process_execution`           | x    | x   | x      |        |        | `abort`, `trigger_subprocess` |
 | `release_process_input`               | x    | x   | x      | x      | x      | `validate`      |
 | `release_activity`                    | x    | x   | x      | x      | x      | `get_inputs`, `list_for_process` |
 | `release_group`                       | x    | x   | x      | x      | x      | `set_auto_execute_on_schedule`, `list_components` |
@@ -1661,8 +1662,10 @@ RMG calls use `${HARNESS_BASE_URL}/gateway/rmg` with account scoping via the `Ha
 | `release`                             | x    | x   | x      | x      | x      | `start`, `action`, `trigger_subprocess`, `list_activities`, `environment_dashboard` |
 | `release_environment`                 | x    |     |        |        |        |                 |
 | `release_execution_phase`             | x    |     |        |        |        | `retry_history`, `action`, `list_artifact_updates` |
-| `release_execution_task`              | x    |     |        |        |        |                 |
-| `release_execution_activity`          | x    | x   |        |        |        | `list_for_phase`, `retry_history`, `submit_output`, `resolve_on_hold` |
+| `release_execution_task`              | x    |     |        |        |        | `list_for_activity`, `update_status`, `update_metadata` |
+| `release_execution_task_comment`      | x    |     | x      | x      | x      |                 |
+| `release_execution_event`             | x    |     |        |        |        |                 |
+| `release_execution_activity`          | x    | x   |        |        |        | `list_for_process_phase`, `list_for_phase`, `retry_history`, `submit_output`, `resolve_on_hold` |
 | `release_input`                       |      | x   |        |        |        |                 |
 | `release_execution_phase_input`       |      | x   |        |        |        |                 |
 | `release_execution_phase_output`      |      | x   |        |        |        | `grouped`         |
@@ -1678,6 +1681,8 @@ Typical workflow:
 5. `harness_list(resource_type="release_execution_phase", filters={ release_id: "..." })` for phase status; same `release_id` for `release_execution_task` and `release_execution_activity`.
 6. `harness_get` on `release_input`, `release_execution_phase_input`, `release_execution_phase_output`, `release_execution_activity_output`, `release_execution_activity_input`, or `release_execution_activity` using `release_id` plus `params.phase_identifier` / `params.activity_identifier` / `activity_execution_id` as documented on each resource.
 7. Use `harness_execute` for phase/activity retry history, grouped output reads, artifact-update checks, output submission, on-hold retry/ignore, and paused-phase resume/restart. Call `harness_describe` for each action's required runtime execution ID and body; all transitions require confirmation and are never automatically retried.
+8. For direct process runs, use `release_process_execution` and pass `process_execution_id` to phase/activity lists, `release_input`, or `list_for_process_phase` instead of `release_id`.
+9. For manual-task collaboration, use `release_execution_task` actions and `release_execution_task_comment`; use `release_execution_event` for Task audit events.
 
 
 ### Unified Search
@@ -2232,7 +2237,7 @@ Available toolset names:
 | `alerts`                | alert                                                                                                                                                                                                                                                                                           |
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
-| `release-management`  | release_process, release_process_input, release_activity, release_group, release_conflict, release_freeze, release, release_environment, release_execution_phase, release_execution_task, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
+| `release-management`  | release_process, release_process_execution, release_process_input, release_activity, release_group, release_conflict, release_freeze, release, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
 | `vibe`                | vibe_project, vibe_app_lifecycle |
 | `timelines`           | activity_timeline |
 | `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype |
@@ -2254,7 +2259,7 @@ Available toolset names:
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
                 | 54 Toolsets (45 default) |
-                |  300 Resource Types|
+                |  303 Resource Types|
                  +--------+---------+
                           |
                  +--------v---------+
