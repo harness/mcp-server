@@ -98,7 +98,7 @@ export const descChaosProbe = `Chaos resilience probe — declarative health che
 Types: HTTP, CMD, Prometheus, K8s, SLO, Datadog, Dynatrace, Container, APM. Infra: Kubernetes, Linux, Windows.
 Must be disabled before deleting; default (system) probes cannot be deleted or disabled.
 Supports list, get, create, delete, and execute actions: enable, verify, get_manifest, list_metadata, recommend_apm, list_apm_queries, create_apm, recommend_apm_comparator. Use list_metadata when you only need identity, name, description, and tags. Probe list_metadata search matches name, not probe_id; filter by id with identifiers.
-For APM/connector probes, do not invent PromQL: ask the user to pick a connector, then recommend_apm (or list_apm_queries / a user-supplied query) and create_apm. Use recommend_apm_comparator to calculate a threshold for an existing APM probe without changing it.
+The harness-chaos skill covers connector-backed APM probes. recommend_apm_comparator calculates a threshold for an existing probe without changing it.
 Note: the v2 list caps page size at 50; values above 50 are silently clipped. list_metadata uses the v3 cap of 100.`;
 
 export const descChaosExperimentTemplate = `Reusable, versioned chaos experiment template stored in a ChaosHub (Git-backed repository).
@@ -433,14 +433,7 @@ Step 4 — Collect probeProperties (type-specific — ask each field one turn at
   - datadogProbe (Kubernetes + Linux): datadogSite (required, host only — e.g. "us5.datadoghq.com", "datadoghq.com", "datadoghq.eu", "ap1.datadoghq.com"; see https://docs.datadoghq.com/getting_started/site/), datadogCredentialsSecretName (REQUIRED on Kubernetes — name of k8s secret containing "dd-api-key" and "dd-app-key"; ignored on Linux). Source — EXACTLY ONE of metrics XOR syntheticsTest; ASK which one and never set both. metrics: query (Datadog metrics query string), timeFrame (relative range matching /^now-\\d+[smh]$/ — e.g. "now-1m", "now-5m", "now-1h"; plain "now" is INVALID), comparator (type MUST be "float", criteria from {== | != | >= | <= | > | <}, value as numeric string). syntheticsTest: testType ("api" | "browser") + publicId (Datadog Public ID of the test).
   - dynatraceProbe (Kubernetes + Linux infra; NOT Windows): endpoint (required, Dynatrace tenant URL — e.g. "https://abc.live.dynatrace.com" SaaS or "https://abc.dynatrace-managed.com/e/<env-id>" Managed), timeFrame (required, e.g. "now-1m" / "now-5m" / "now-1h" — Dynatrace expression syntax setting the aggregation window), metrics (required object with metricsSelector e.g. "builtin:host.cpu.usage" + entitySelector e.g. "type(HOST)"; both required), comparator (required: type MUST be "float" since Dynatrace metrics are numeric, criteria from {== | != | >= | <= | > | <}, value as a numeric string). Optional: apiTokenSecretName (Kubernetes secret holding the Dynatrace API token).
   - apmProbe (NOT promProbe): wraps an APM backend via a Harness CONNECTOR. If the user has only a Prometheus URL and no connector, redirect them to promProbe and stop.
-    PREFERRED APM FLOW — do not assemble probe_properties.apmProbe yourself. Pause after each step:
-      1. Connector: harness_list resource_type=connector with include_all_connectors_available_at_scope=true and type in {Prometheus, Dynatrace, AppDynamics, SignalFX, NewRelic, Datadog, Splunk} (or category=MONITORING). Show name, identifier, type, and scope. ASK the user to pick ONE. Scoped connectorRef is account.{id} (account), org.{id} (org), or the bare identifier (project). GCP Cloud Monitoring has no connector — collect gcp.serviceAccountKeyRef (+ optional projectId) instead.
-      2. Query source — ASK which path: (a) recommend from a natural-language check, (b) browse the connector's query catalogue, or (c) the user supplies the query.
-         (a) harness_execute chaos_probe action=recommend_apm with connector_ref (or gcp) and prompt (the check). Show rank, expression, reason, direction. ASK the user to pick ONE recommendation (or switch to b/c). Do not auto-pick.
-         (b) harness_execute chaos_probe action=list_apm_queries with connector_ref. Show id/name/expression (responses are capped; if truncated, continue with offset=nextOffset). ASK the user to pick ONE.
-         (c) Use the user's query string as-is. For AppDynamics also collect applicationName; for New Relic / Splunk Enterprise collect resultField; for Dynatrace optional aggregation (mean|max|min|last).
-      3. Identity: ASK probe name (slug [a-z0-9-]+). Optional: description, tags, infrastructure_type (default Kubernetes), comparator (omit to let the server compute it), direction (send the recommendation's direction).
-      4. Create: harness_execute chaos_probe action=create_apm with connector_ref (or gcp), query (the chosen expression), name, and vendor fields from the pick. Preview the payload and wait for explicit confirmation. Do NOT call harness_create for this path.
+    For connector-backed authoring, use the harness-chaos APM probes skill and the chaos_probe execute actions instead of assembling probe_properties.apmProbe manually.
     FALLBACK (TLS, comparator lock-in, or the user insists on harness_create): Prometheus sub-type uses prometheusProbeInputs.connectorID (bare identifier) + query + optional tlsConfig { caCrt/clientCrt/key: { identifier: "secrets.getValue(\\"<secretId>\\")" }, insecureSkipVerify }. comparator.type is float. Other apm_type values remain passthrough (<camel(type)>ProbeInputs; SignalFX connector for SplunkObservability, Splunk connector for SplunkEnterprise).
   - Other types (sloProbe, containerProbe): supply the matching camelCase key under probe_properties per the Harness API. Walk the user through the relevant fields — do NOT pre-pick anything.
   Do NOT pre-pick ANY field, even ones with sensible defaults.
@@ -1162,30 +1155,16 @@ Default (system) probes cannot be enabled or disabled.`;
 export const descVerifyProbe = `Mark a chaos probe as verified or unverified. Verified probes are trusted and validated for use in experiments.
 Pass verify=true to verify, false to unverify. Default (system) probes cannot be verified or unverified.`;
 
-export const descRecommendApmProbe = `Recommend APM queries for a chaos apmProbe from a natural-language check (POST /v3/probes/apm/recommendations). This is a read: it does not create a probe.
+export const descRecommendApmProbe = `Rank candidate APM queries against a natural-language check without creating a probe. The result includes vendor expressions, direction, and ranking evidence.`;
 
-Required workflow — pause after each step; never auto-pick:
-1. ASK the user to pick an APM connector. harness_list resource_type=connector include_all_connectors_available_at_scope=true with type in {Prometheus, Dynatrace, AppDynamics, SignalFX, NewRelic, Datadog, Splunk} (or category=MONITORING). Show name, identifier, type, scope. Scoped connector_ref: account.{id} | org.{id} | project bare id. GCP Cloud Monitoring: send gcp.service_account_key_ref (+ optional gcp.project_id) instead of a connector.
-2. ASK for the check as prompt (e.g. "checkout error rate stays under 1% for five minutes"). Optional: service_id (chaos_service identity) so ranking can filter to that workload; top_k 1-10 (default 3); connector_refs[].queries to rank a named subset.
-3. Call this action. Show each result's rank, expression, reason, direction (and aggregation / resultField / query.applicationName when present). ASK the user to pick ONE (or to list_apm_queries / supply their own query).
-4. Create with action=create_apm using connector_ref (or gcp), query=the pick's expression, name, direction, and vendor fields from the pick.
+export const descListApmProbeQueries = `Browse an APM connector's bounded query catalogue. No ranking or query execution. nextOffset pages only the returned set; absence does not establish that a metric is unavailable.`;
 
-Do not invent queries. 405 means APM recommendations are disabled for the account.`;
+export const descRecommendApmComparator = `Sample an existing connector-backed APM probe and recommend a comparator without changing it. Requires APM recommendations and SRM sampling. Returns the threshold, source, and reasoning or fallback.`;
 
-export const descListApmProbeQueries = `List the metrics/queries an APM connector exposes (POST /v3/probes/apm/queries). No prompt and no ranking.
-
-ASK the user to pick a connector first (same picker as recommend_apm). Then call with connector_ref or connector_refs (1-5). Show id, name, expression, kind. Responses cap queries per connector (default 50, max 200 via limit); truncated=true means continue with offset=nextOffset until all pages are read. ASK the user to pick a query, or accept a user-supplied query, then create_apm.`;
-
-export const descRecommendApmComparator = `Sample an existing connector-backed APM probe and recommend a comparator without changing the probe. Requires the account's APM recommendations feature and SRM sampling. Show the operator, threshold, source (llm, baseline, or input), and reasoning or fallback. If the result is <+input>, explain that no fixed threshold was calculated. A 405 means APM recommendations are disabled for the account.`;
-
-export const descCreateApmProbe = `Create apmProbe(s) from a chosen APM query (POST /v3/probes/apm/create). Prefer this over harness_create when the user picked a connector.
-
-Required: connector_ref (or gcp) + query + name (slug [a-z0-9-]+). query is the recommendation expression, a catalogue expression, or a user-supplied query in the vendor language (PromQL, DQL, NRQL, Datadog metrics, SPL, AppDynamics path).
-Send back from a recommendation when present: direction, aggregation (Dynatrace mean|max|min|last), resultField (New Relic / Splunk Enterprise), applicationName (AppDynamics). Optional: probe_id (defaults to name), description, tags, lookback, duration_in_min, infrastructure_type (default Kubernetes), comparator (omit to let the server compute it from recent values), run_properties.
-Preview the payload and wait for explicit confirmation. Body may be one probe object or probes: []. Max 25 per call.`;
+export const descCreateApmProbe = `Create APM probes from a chosen connector (or GCP target), vendor query, and name. Pass vendor fields from the selected query. The server can calculate a comparator when omitted and may return runtime inputs. Writes up to 25 probes; obtain explicit confirmation first.`;
 
 export const descBodyRecommendApm = `APM query recommendation body. Scope is the query string only (do not send accountId/orgId/projectId).`;
-export const descBodyListApmQueries = `APM query catalogue body. Scope is the query string only.`;
+export const descBodyListApmQueries = `Bounded APM query catalogue browse. Scope is the query string only.`;
 export const descBodyRecommendApmComparator = `Existing APM probe and optional sampling lookback. Scope is the query string only.`;
 export const descApmComparatorProbeId = `Existing APM probe identifier (probe_id is also accepted). Discover via harness_list resource_type=chaos_probe with entity_type=apmProbe.`;
 export const descBodyCreateApm = `APM probe create body. One probe object or { probes: [...] }. Scope is the query string only.`;
@@ -1196,8 +1175,8 @@ export const descApmPrompt = `Natural-language check the probe should enforce, e
 export const descApmTopK = `How many recommendations to return per connector (1-10, default 3).`;
 export const descApmServiceId = `Optional chaos_service identity. The server loads discovery spec so ranking can filter to that workload.`;
 export const descApmGcp = `GCP Cloud Monitoring target when there is no Harness connector. { service_account_key_ref (required), project_id? }.`;
-export const descApmQueryLimit = `Max queries to return per connector after listing (default 50, max 200). totalQueries is the full catalogue size.`;
-export const descApmQueryOffset = `Zero-based query offset per connector (default 0). When truncated=true, pass the result's nextOffset to retrieve the next page.`;
+export const descApmQueryLimit = `Page size (1-200, default 50). totalQueries counts only the set returned by the backend.`;
+export const descApmQueryOffset = `Zero-based offset (default 0). nextOffset pages within the bounded result, not the full provider catalogue.`;
 export const descApmQuery = `Vendor query to put on the probe: recommendation expression, catalogue expression, or a user-supplied PromQL/DQL/NRQL/Datadog/SPL/AppDynamics path.`;
 export const descApmProbeName = `Probe name/slug: lowercase letters, digits, hyphens ([a-z0-9-]+).`;
 export const descApmProbeId = `Probe identity. Defaults to name.`;

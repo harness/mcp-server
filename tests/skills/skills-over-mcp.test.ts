@@ -230,6 +230,55 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     }
   });
 
+  it.each(["auto", "off"] as const)("browses APM queries and calibrates a probe with skills=%s", async (mode) => {
+    const query = { id: "up", expression: "avg(up)" };
+    const evidence = { probeId: "checkout", comparator: { type: "float", criteria: "<=", value: "0" }, source: "baseline" };
+    const backend = vi.fn(async (url: string, init: RequestInit) => {
+      const { pathname, searchParams } = new URL(url);
+      expect(init.method).toBe("POST");
+      expect(searchParams.get("organizationIdentifier")).toBe("org");
+      expect(searchParams.get("projectIdentifier")).toBe("project");
+      const body = JSON.parse(String(init.body));
+      if (pathname.endsWith("/apm/queries")) {
+        expect(body).toEqual({ connectorRef: "account.prom" });
+        return Response.json({ succeeded: 1, failed: 0, results: [{
+          status: 200, totalQueries: 2, queries: [query, { id: "requests_total" }],
+        }] });
+      }
+      expect(pathname).toBe("/chaos/manager/api/v3/probes/apm/comparator");
+      expect(body).toEqual({ probeId: "checkout", lookback: "6h" });
+      return Response.json(evidence);
+    });
+    vi.stubGlobal("fetch", backend);
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "chaos", HARNESS_READ_ONLY: true, HARNESS_MCP_SKILLS: mode });
+    const uri = "skill://harness-chaos/modules/apm-probes.md";
+    if (mode === "auto") {
+      const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
+      expect(listed.body.result).toMatchObject({ skills: expect.arrayContaining([expect.objectContaining({
+        uri: "skill://harness-chaos/SKILL.md",
+        resources: expect.arrayContaining([expect.objectContaining({ uri })]),
+      })]) });
+      const read = await post(mcp, rpc(2, "resources/read", { uri }), protocolHeaders("resources/read", uri));
+      expect(read.body.result).toMatchObject({ contents: [{ uri, text: expect.stringContaining("recommend_apm_comparator") }] });
+    } else {
+      const read = await post(mcp, rpc(2, "resources/read", { uri }), protocolHeaders("resources/read", uri));
+      expect(read.body.error).toBeDefined();
+    }
+    async function execute(id: number, action: string, body: Record<string, unknown>) {
+      const res = await post(mcp, rpc(id, "tools/call", {
+        name: "harness_execute",
+        arguments: { resource_type: "chaos_probe", org_id: "org", project_id: "project", action, body },
+      }), protocolHeaders("tools/call", "harness_execute"));
+      expect(res.body.result).toMatchObject({ resultType: "complete" });
+      return (res.body.result as { structuredContent: unknown }).structuredContent;
+    }
+    expect(await execute(3, "list_apm_queries", { connector_ref: "account.prom", limit: 1 }))
+      .toMatchObject({ results: [{ totalQueries: 2, queries: [query], nextOffset: 1 }] });
+    expect(await execute(4, "recommend_apm_comparator", { probeId: "checkout", lookback: "6h" }))
+      .toMatchObject(evidence);
+    expect(backend).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["auto", "off"] as const)("retrieves complete FME experiment evidence with skills=%s", async (mode) => {
     const calculatedAt = "2026-01-01T12:00:00Z";
     const metric = { metricId: { id: "m1" }, category: "KEY", comparison: "on", metricResultState: "SUCCESS", pvalue: 0.01 };

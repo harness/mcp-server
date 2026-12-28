@@ -1180,8 +1180,18 @@ describe("chaos_probe APM actions through harness_execute", () => {
     expect(t.mockRequest).toHaveBeenCalledOnce();
   });
 
-  it("create_apm normalizes public input and proceeds as low_write without a confirmation response", async () => {
-    const t = setup(vi.fn().mockResolvedValue({ created: 1, failed: 0, results: [{ index: 0, status: 201 }] }));
+  it("create_apm normalizes input and returns the created identity and runtime comparator", async () => {
+    const comparator = { type: "float", criteria: "<+input>", value: "<+input>" };
+    const comparatorSuggestion = { source: "input", stats: { count: 0 }, fallback: "No samples" };
+    const t = setup(vi.fn().mockResolvedValue({
+      created: 1, failed: 0,
+      results: [{ index: 0, status: 201, probe: {
+        probeType: "Prometheus",
+        probe: { probeId: "checkout-error-rate", name: "checkout-error-rate", revisionId: "rev1" },
+        probeRequest: { probeProperties: { apmProbe: { comparator, prometheusProbeInputs: { query: "up" } } } },
+        comparatorSuggestion,
+      } }],
+    }));
 
     const result = await t.call({
       resource_type: "chaos_probe",
@@ -1216,6 +1226,32 @@ describe("chaos_probe APM actions through harness_execute", () => {
         durationInMin: 5,
       }],
     });
+    expect(JSON.parse(resultText(result))).toMatchObject({
+      created: 1, failed: 0,
+      results: [{ index: 0, status: 201, probeId: "checkout-error-rate", name: "checkout-error-rate", revisionId: "rev1",
+        comparator, comparatorSuggestion }],
+    });
+  });
+
+  it.each([
+    ["recommend_apm", { top_k: true }, /top_k/],
+    ["recommend_apm", { top_k: [5] }, /top_k/],
+    ["recommend_apm", { connector_ref: undefined, connector_refs: [{ connector_ref: "prom", queries: [{}] }] }, /queries\[0\] must be a string/],
+    ["create_apm", { duration_in_min: [5] }, /duration_in_min/],
+    ["create_apm", { duration_in_min: " " }, /duration_in_min/],
+    ["create_apm", { tags: ["valid", {}] }, /tags\[1\] must be a string/],
+    ["create_apm", { probes: {} }, /probes must be an array/],
+    ...[true, [], [5], {}, 0, -1, 1.5, 201, "oops", " "].map((limit) =>
+      ["list_apm_queries", { limit }, /limit must be an integer from 1 to 200/] as const),
+  ] as const)("%s rejects %j without HTTP I/O", async (action, extra, error) => {
+    const t = setup(vi.fn());
+    const result = await t.call({
+      resource_type: "chaos_probe", action,
+      body: { connector_ref: "prom", name: "up", query: "up", prompt: "availability", ...extra },
+    });
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toMatch(error);
+    expect(t.mockRequest).not.toHaveBeenCalled();
   });
 
   it("create_apm is blocked by read-only mode before confirmation or API I/O", async () => {

@@ -4,7 +4,8 @@ import { encodePathSegment } from "../utils/path.js";
  * Used across all toolset definitions — eliminates per-file duplication.
  */
 import YAML from "yaml";
-import { asRecord, isRecord } from "../utils/type-guards.js";
+import { asRecord, coerceRecord, isRecord } from "../utils/type-guards.js";
+import { apmQueryPage } from "./apm-query-page.js";
 import { decodeBase64ToUtf8 } from "../utils/base64.js";
 import { parseZipCsv } from "../utils/zip-csv.js";
 import {
@@ -1667,8 +1668,6 @@ export const chaosProbeListExtract = (raw: unknown): { items: unknown[]; total: 
 };
 
 const APM_QUERY_KEEP = ["id", "name", "kind", "unit", "applicationName", "resultField", "expression"] as const;
-const DEFAULT_APM_QUERY_LIST_LIMIT = 50;
-const MAX_APM_QUERY_LIST_LIMIT = 200;
 
 function compactApmQuery(query: unknown): Record<string, unknown> {
   if (!isRecord(query)) return {};
@@ -1687,26 +1686,6 @@ function compactApmConnector(connector: unknown): unknown {
     if (connector[key] != null && connector[key] !== "") out[key] = connector[key];
   }
   return out;
-}
-
-function apmQueryListLimit(input?: Record<string, unknown>): number {
-  const raw = input?.limit ?? (isRecord(input?.body) ? input.body.limit : undefined);
-  const n = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_APM_QUERY_LIST_LIMIT;
-  return Math.min(Math.floor(n), MAX_APM_QUERY_LIST_LIMIT);
-}
-
-function apmQueryListOffset(input?: Record<string, unknown>): number {
-  const raw = input?.offset ?? (isRecord(input?.body) ? input.body.offset : undefined);
-  if (raw == null || raw === "") return 0;
-  if (typeof raw !== "number" && typeof raw !== "string") {
-    throw new Error("offset must be a non-negative integer.");
-  }
-  const n = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isInteger(n) || n < 0) {
-    throw new Error("offset must be a non-negative integer.");
-  }
-  return n;
 }
 
 /**
@@ -1758,19 +1737,17 @@ export function chaosApmRecommendationsExtract(raw: unknown): unknown {
 }
 
 /**
- * Slim APM catalogue listing. Caps queries per connector (default 50, max 200);
- * offset and nextOffset keep the full catalogue reachable in deterministic pages.
+ * Pages the bounded catalogue returned by the provider.
  */
 export function chaosApmQueriesExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   if (!isRecord(raw)) return raw;
-  const limit = apmQueryListLimit(input);
-  const offset = apmQueryListOffset(input);
+  const body = coerceRecord(input?.body) ?? input ?? {};
+  const { limit, offset } = apmQueryPage(body);
   const results = Array.isArray(raw.results)
     ? raw.results.map((item) => {
         if (!isRecord(item)) return item;
-        const all = Array.isArray(item.queries) ? item.queries.map(compactApmQuery) : [];
-        const totalQueries = typeof item.totalQueries === "number" ? item.totalQueries : all.length;
-        const queries = all.slice(offset, offset + limit);
+        const all = Array.isArray(item.queries) ? item.queries : [];
+        const queries = all.slice(offset, offset + limit).map(compactApmQuery);
         const truncated = offset + queries.length < all.length;
         return {
           index: item.index,
@@ -1779,7 +1756,7 @@ export function chaosApmQueriesExtract(raw: unknown, input?: Record<string, unkn
           ...(item.error ? { error: item.error } : {}),
           ...(item.connector != null ? { connector: compactApmConnector(item.connector) } : {}),
           ...(item.probeType ? { probeType: item.probeType } : {}),
-          totalQueries,
+          totalQueries: all.length,
           offset,
           shown: queries.length,
           truncated,
@@ -1814,11 +1791,18 @@ export function chaosApmCreateExtract(raw: unknown): unknown {
   const results = Array.isArray(raw.results)
     ? raw.results.map((item) => {
         if (!isRecord(item)) return item;
-        const out: Record<string, unknown> = {};
-        for (const key of ["index", "status", "id", "identifier", "identity", "name", "probeId", "connectorRef", "error"] as const) {
-          if (item[key] != null && item[key] !== "") out[key] = item[key];
-        }
-        return out;
+        const outcome = asRecord(item.probe);
+        const saved = asRecord(outcome?.probe);
+        const requested = asRecord(asRecord(outcome?.probeRequest)?.probeProperties);
+        const comparator = asRecord(asRecord(saved?.apmProperties)?.comparator)
+          ?? asRecord(asRecord(requested?.apmProbe)?.comparator);
+        const suggestion = asRecord(outcome?.comparatorSuggestion);
+        return {
+          ...pickPresent(item, ["index", "status", "error"]),
+          ...(saved && pickPresent(saved, ["probeId", "name", "revisionId"])),
+          ...(comparator && { comparator: pickPresent(comparator, ["type", "criteria", "value"]) }),
+          ...(suggestion && { comparatorSuggestion: chaosApmComparatorExtract(suggestion) }),
+        };
       })
     : [];
   return {

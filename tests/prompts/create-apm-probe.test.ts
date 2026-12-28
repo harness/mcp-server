@@ -49,23 +49,17 @@ describe("create-apm-probe prompt", () => {
     expect(prompts.some((p) => p.name === "create-apm-probe")).toBe(true);
   });
 
-  it("documents connector pick, recommend/list/custom query, and create_apm", async () => {
+  it("routes to the Chaos skill and passes the supplied check and project", async () => {
     const client = await createTestClient();
     const result = await client.getPrompt({
       name: "create-apm-probe",
       arguments: { check: "checkout error rate stays under 1%", projectId: "chaos-proj" },
     });
     const text = (result.messages[0].content as { type: string; text: string }).text;
-    expect(text).toContain('project_id="chaos-proj"');
-    expect(text).toContain("checkout error rate stays under 1%");
-    expect(text).toContain("include_all_connectors_available_at_scope=true");
-    expect(text).toContain('action="recommend_apm"');
-    expect(text).toContain('action="list_apm_queries"');
-    expect(text).toContain("offset=nextOffset");
-    expect(text).toContain('action="create_apm"');
-    expect(text).toContain('action="recommend_apm_comparator"');
-    expect(text).toContain("with body.probeId and optional body.lookback");
-    expect(text).toContain("This is read-only; do not recreate or change the probe.");
-    expect(text).toContain("Do not invent queries");
+    expect(text).toContain("Project identifier: chaos-proj");
+    expect(text).toContain("Check: checkout error rate stays under 1%");
+    expect(text).toContain("harness-chaos skill and its APM probes module");
+    expect(text).toContain("If skills are unavailable, use harness_describe");
+    expect(text).toContain("confirm the chosen connector, query, and payload");
   });
 });

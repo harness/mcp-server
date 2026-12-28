@@ -1,4 +1,6 @@
 import { encodePathSegment } from "../../utils/path.js";
+import { isRecord } from "../../utils/type-guards.js";
+import { apmQueryPage, optionalApmInteger } from "../apm-query-page.js";
 import { randomUUID } from "node:crypto";
 import YAML from "yaml";
 import type { ToolsetDefinition, ParamsSchema, EndpointSpec, BodySchema, BodyFieldSpec, PreflightContext } from "../types.js";
@@ -526,10 +528,14 @@ function trimString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function asStringList(value: unknown): string[] {
-  if (value == null || value === "") return [];
-  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
-  return String(value).split(",").map((item) => item.trim()).filter(Boolean);
+function apmStringList(value: unknown, field: string): string[] {
+  if (value == null) return [];
+  const items = typeof value === "string" ? value.split(",") : value;
+  if (!Array.isArray(items)) throw new Error(`${field} must be an array of strings or a comma-separated string.`);
+  return items.map((item, i) => {
+    if (typeof item !== "string") throw new Error(`${field}[${i}] must be a string.`);
+    return item.trim();
+  }).filter(Boolean);
 }
 
 function apmGcpTarget(value: unknown): Record<string, unknown> | undefined {
@@ -558,13 +564,12 @@ function apmConnectorSources(body: Record<string, unknown>): Array<Record<string
       if (!connectorRef) throw new Error(`connector_refs[${i}] is empty`);
       return { connectorRef };
     }
-    if (!item || typeof item !== "object") {
+    if (!isRecord(item)) {
       throw new Error(`connector_refs[${i}] must be a string or { connector_ref, queries? }`);
     }
-    const rec = item as Record<string, unknown>;
-    const connectorRef = trimString(rec.connector_ref ?? rec.connectorRef);
+    const connectorRef = trimString(item.connector_ref ?? item.connectorRef);
     if (!connectorRef) throw new Error(`connector_refs[${i}].connector_ref is required`);
-    const queries = asStringList(rec.queries);
+    const queries = apmStringList(item.queries, `connector_refs[${i}].queries`);
     return queries.length > 0 ? { connectorRef, queries } : { connectorRef };
   });
 }
@@ -582,11 +587,7 @@ function buildApmRecommendBody(input: Record<string, unknown>): Record<string, u
   if (total > MAX_APM_CONNECTORS) {
     throw new Error(`at most ${MAX_APM_CONNECTORS} connectors per request (gcp counts as one).`);
   }
-  const topKRaw = b.top_k ?? b.topK;
-  const topK = typeof topKRaw === "number" ? topKRaw : topKRaw != null && topKRaw !== "" ? Number(topKRaw) : undefined;
-  if (topK != null && (!Number.isInteger(topK) || topK < 1 || topK > 10)) {
-    throw new Error("top_k must be an integer from 1 to 10.");
-  }
+  const topK = optionalApmInteger(b.top_k ?? b.topK, 1, 10, "top_k must be an integer from 1 to 10.");
   const serviceId = trimString(b.service_id ?? b.serviceId);
   const body: Record<string, unknown> = { prompt };
   if (sources.length === 1 && !("queries" in sources[0]!) && !gcp) {
@@ -626,16 +627,7 @@ function buildApmListQueriesBody(input: Record<string, unknown>): Record<string,
   if (connectorRefs.length > MAX_APM_CONNECTORS) {
     throw new Error(`at most ${MAX_APM_CONNECTORS} connectors per request.`);
   }
-  const rawOffset = b.offset;
-  if (rawOffset != null && rawOffset !== "") {
-    if (typeof rawOffset !== "number" && typeof rawOffset !== "string") {
-      throw new Error("offset must be a non-negative integer.");
-    }
-    const offset = typeof rawOffset === "number" ? rawOffset : Number(rawOffset);
-    if (!Number.isInteger(offset) || offset < 0) {
-      throw new Error("offset must be a non-negative integer.");
-    }
-  }
+  apmQueryPage(b);
   return connectorRefs.length === 1
     ? { connectorRef: connectorRefs[0] }
     : { connectorRefs };
@@ -662,14 +654,14 @@ function apmCreateProbeItem(raw: Record<string, unknown>, index: number): Record
   if (!connectorRef && !gcp) throw new Error(`probes[${index}].connector_ref (or gcp) is required`);
   const probeId = trimString(raw.probe_id ?? raw.probeId);
   const description = trimString(raw.description);
-  const tags = asStringList(raw.tags);
+  const tags = apmStringList(raw.tags, `probes[${index}].tags`);
   const direction = trimString(raw.direction);
   const lookback = trimString(raw.lookback);
   const applicationName = trimString(raw.application_name ?? raw.applicationName);
   const resultField = trimString(raw.result_field ?? raw.resultField);
   const aggregation = trimString(raw.aggregation);
-  const durationRaw = raw.duration_in_min ?? raw.durationInMin;
-  const durationInMin = typeof durationRaw === "number" ? durationRaw : durationRaw != null && durationRaw !== "" ? Number(durationRaw) : undefined;
+  const durationInMin = optionalApmInteger(raw.duration_in_min ?? raw.durationInMin, 1, Number.MAX_SAFE_INTEGER,
+    `probes[${index}].duration_in_min must be an integer >= 1`);
   const infrastructureType = trimString(raw.infrastructure_type ?? raw.infrastructureType);
   const item: Record<string, unknown> = { name, query };
   if (connectorRef) item.connectorRef = connectorRef;
@@ -683,12 +675,7 @@ function apmCreateProbeItem(raw: Record<string, unknown>, index: number): Record
   if (applicationName) item.applicationName = applicationName;
   if (resultField) item.resultField = resultField;
   if (aggregation) item.aggregation = aggregation;
-  if (durationInMin != null) {
-    if (!Number.isInteger(durationInMin) || durationInMin < 1) {
-      throw new Error(`probes[${index}].duration_in_min must be an integer >= 1`);
-    }
-    item.durationInMin = durationInMin;
-  }
+  if (durationInMin != null) item.durationInMin = durationInMin;
   if (infrastructureType) item.infrastructureType = infrastructureType;
   if (raw.run_properties != null || raw.runProperties != null) {
     item.runProperties = raw.run_properties ?? raw.runProperties;
@@ -710,10 +697,13 @@ function parseJsonBody(raw: unknown): unknown {
 
 function buildApmCreateBody(input: Record<string, unknown>): Record<string, unknown>[] {
   const parsed = parseJsonBody(input.body ?? input);
+  if (isRecord(parsed) && parsed.probes != null && !Array.isArray(parsed.probes)) {
+    throw new Error("probes must be an array of probe objects.");
+  }
   const items: unknown[] = Array.isArray(parsed)
     ? parsed
-    : Array.isArray((parsed as Record<string, unknown>).probes)
-      ? (parsed as Record<string, unknown>).probes as unknown[]
+    : isRecord(parsed) && Array.isArray(parsed.probes)
+      ? parsed.probes
       : [parsed];
   if (items.length === 0) throw new Error("at least one probe is required (name + query + connector_ref).");
   if (items.length > MAX_APM_PROBES_PER_CREATE) {
@@ -2414,7 +2404,7 @@ export const chaosToolset: ToolsetDefinition = {
         { name: "entity_type", description: descEntityTypeProbe },
       ],
       relatedResources: [
-        { resourceType: "connector", relationship: "uses", description: "APM probes use a Harness observability connector. List with include_all_connectors_available_at_scope=true and type Prometheus|Dynatrace|AppDynamics|SignalFX|NewRelic|Datadog|Splunk, then recommend_apm / list_apm_queries / create_apm." },
+        { resourceType: "connector", relationship: "uses", description: "APM probes use a Harness observability connector. List with include_all_connectors_available_at_scope=true and type Prometheus|Dynatrace|AppDynamics|SignalFX|NewRelic|Datadog|Splunk." },
         { resourceType: "chaos_service", relationship: "associates", description: "Optional service_id on recommend_apm so ranking can filter queries to a discovered workload." },
       ],
       operations: {

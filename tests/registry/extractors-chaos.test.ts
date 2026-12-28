@@ -297,7 +297,7 @@ describe("chaosApmQueriesExtract", () => {
     expect(out.results[0]!.queries[0]).toEqual({ id: "m0", name: "m0", expression: "m0" });
   });
 
-  it("enumerates catalogues larger than the maximum page size with nextOffset", () => {
+  it("pages the bounded provider result without claiming catalogue completeness", () => {
     const raw = {
       succeeded: 1,
       failed: 0,
@@ -318,7 +318,7 @@ describe("chaosApmQueriesExtract", () => {
     const second = page({ body: { limit: 200, offset: first.nextOffset } });
     expect(second).toMatchObject({ offset: 200, shown: 200, truncated: true, nextOffset: 400 });
     const last = page({ body: { limit: 200, offset: second.nextOffset } });
-    expect(last).toMatchObject({ offset: 400, shown: 50, truncated: false });
+    expect(last).toMatchObject({ totalQueries: 450, offset: 400, shown: 50, truncated: false });
     expect(last).not.toHaveProperty("nextOffset");
     expect([...first.queries, ...second.queries, ...last.queries].map((query) => query.id))
       .toEqual(Array.from({ length: 450 }, (_, i) => `m${i}`));
@@ -362,29 +362,31 @@ describe("chaosApmComparatorExtract", () => {
 
 describe("chaosApmCreateExtract", () => {
   it("keeps actionable outcomes and drops bulky backend details", () => {
+    const comparator = { type: "float", criteria: "<=", value: "0" };
     expect(chaosApmCreateExtract({
-      created: 0,
+      created: 1,
       failed: 1,
-      requestId: "internal-request",
       results: [{
         index: 0,
-        status: 422,
-        name: "checkout-errors",
-        probeId: "checkout-errors",
-        error: { message: "invalid query" },
-        apmProbe: { type: "Prometheus", prometheusProbeInputs: { query: "up" } },
-        rawResponse: { headers: { internal: "value" } },
-      }],
+        status: 201,
+        probe: {
+          probeType: "Prometheus",
+          probe: {
+            probeId: "checkout-errors", name: "checkout-errors", revisionId: "rev1",
+            apmProperties: { comparator, prometheusProbeInputs: { query: "up" } },
+          },
+          probeRequest: { probeProperties: { apmProbe: { comparator, type: "Prometheus" } } },
+          comparatorSuggestion: { source: "baseline", stats: { count: 3, max: 0 }, fallback: "Advisor unavailable" },
+        },
+      }, { index: 1, status: 400, error: "invalid query" }],
     })).toEqual({
-      created: 0,
+      created: 1,
       failed: 1,
       results: [{
-        index: 0,
-        status: 422,
-        name: "checkout-errors",
-        probeId: "checkout-errors",
-        error: { message: "invalid query" },
-      }],
+        index: 0, status: 201, probeId: "checkout-errors", name: "checkout-errors", revisionId: "rev1",
+        comparator,
+        comparatorSuggestion: { source: "baseline", stats: { count: 3, max: 0 }, fallback: "Advisor unavailable" },
+      }, { index: 1, status: 400, error: "invalid query" }],
     });
 
     expect(chaosApmCreateExtract({ created: 0, failed: 0, results: [] }))
