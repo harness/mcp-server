@@ -192,7 +192,7 @@ export function addRootCauseTheoryExtract(raw: unknown): unknown {
   return out;
 }
 
-// ── Feature Flags, Infrastructure, IDP, STO, CCM, Autonomous Work ───────────
+// ── Feature Flags, Infrastructure, IDP, STO, CCM ───────────
 
 export const fmeActionExtract = (raw: unknown): unknown => {
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) return raw;
@@ -288,28 +288,6 @@ export function extractCostCategoryFilterPanel(raw: unknown): { values: string[]
   }
 
   return { values: [] };
-}
-
-export function workArtifactListExtract(raw: unknown, input?: Record<string, unknown>): Record<string, unknown> {
-  const r =
-    raw !== null && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : {};
-  const items = Array.isArray(r.items) ? r.items : [];
-  const total = typeof r.total === "number" ? r.total : items.length;
-  const size = typeof input?.size === "number" && input.size > 0 ? input.size : 20;
-  const page = typeof input?.page === "number" && input.page >= 0 ? input.page : 0;
-  const filters: Record<string, unknown> = { type: input?.type, page: page + 1, size };
-  if (input?.phase_id) filters.phase_id = input.phase_id;
-  const hasMore = (page + 1) * size < total;
-  return {
-    ...r,
-    items,
-    total,
-    _nextPageHint: hasMore
-      ? `For the next page, call harness_list with resource_type='work_artifact', params={"work_item_id":${JSON.stringify(input?.work_item_id ?? "")}} and filters=${JSON.stringify(filters)}. Keep type and size identical — this list uses offset = page × size, unlike work_item list which maps page to offset directly.`
-      : "No more pages — all matching artifacts have been returned.",
-  };
 }
 
 export function observabilityEvalExtract(raw: unknown): unknown {

@@ -75,7 +75,6 @@ const ALLOWED_SINGLE_OP_COUNTS_BY_TOOLSET: Readonly<Record<string, number>> = {
   scs: 15,
   sto: 6,
   dbops: 4,
-  autonomous_work: 5,
   access_control: 1,
   settings: 1,
   "ai-evals": 5,
@@ -434,34 +433,6 @@ describe("Coding standards — registry resource contract", () => {
     expect(res.error).toBeUndefined();
     expect(res.resource_types?.length).toBeGreaterThan(0);
     expect(res.resource_types?.every((r) => r.toolset === "feature-flags")).toBe(true);
-  });
-
-  it("redirects consolidated legacy single-action execute resource types (work_item_resume, work_item_approve, budget_grant) to their parent resource actions", async () => {
-    const client = {
-      request: vi.fn().mockResolvedValue({ status: "OK" }),
-    } as unknown as HarnessClient;
-
-    await registry.dispatchExecute(client, "work_item_resume", "run", {
-      work_item_id: "wi-1",
-      org_id: "org1",
-      project_id: "proj1",
-    });
-    expect((client.request as ReturnType<typeof vi.fn>).mock.calls[0]![0].path).toBe("/adlc/api/workitems/wi-1/resume");
-
-    await registry.dispatchExecute(client, "work_item_approve", "run", {
-      work_item_id: "wi-1",
-      org_id: "org1",
-      project_id: "proj1",
-      body: { decision: "APPROVE" },
-    });
-    expect((client.request as ReturnType<typeof vi.fn>).mock.calls[1]![0].path).toBe("/adlc/api/workitems/wi-1/approve");
-
-    await registry.dispatchExecute(client, "budget_grant", "run", {
-      budget_id: "b-1",
-      org_id: "org1",
-      project_id: "proj1",
-    });
-    expect((client.request as ReturnType<typeof vi.fn>).mock.calls[2]![0].path).toBe("/adlc/api/budgets/b-1/grant");
   });
 
   it("every resource declares identifierFields (may be empty for metadata-only types)", () => {

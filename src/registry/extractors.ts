@@ -3244,5 +3244,4 @@ export {
   unifiedSearchExecuteExtract,
   unifiedSearchListExtract,
   unifiedSearchSourcesExtract,
-  workArtifactListExtract,
 } from "./extractors/domain.js";
