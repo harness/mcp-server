@@ -725,11 +725,20 @@ function compactFmeAttribute(item: Record<string, unknown>): Record<string, unkn
 }
 
 function applyFmeAttributeListPaging(input: Record<string, unknown>): void {
-  if (input.offset !== undefined || input.page === undefined) return;
-  const page = Number(input.page);
-  const limit = Number(input.limit ?? input.size ?? 20);
-  if (!Number.isInteger(page) || page < 0 || !Number.isInteger(limit) || limit < 1) {
-    throw new Error("fme_attribute.list: page must be a non-negative integer and size/limit must be a positive integer.");
+  const offset = input.offset;
+  if (offset !== undefined && (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0)) {
+    throw new Error("fme_attribute.list: offset must be a non-negative integer.");
+  }
+
+  const limit = input.limit ?? input.size ?? 20;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error("fme_attribute.list: size/limit must be an integer from 1 through 100.");
+  }
+
+  if (offset !== undefined || input.page === undefined) return;
+  const page = input.page;
+  if (typeof page !== "number" || !Number.isInteger(page) || page < 0) {
+    throw new Error("fme_attribute.list: page must be a non-negative integer.");
   }
   input.offset = page * limit;
 }

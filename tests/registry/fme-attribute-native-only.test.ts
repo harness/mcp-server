@@ -324,6 +324,11 @@ describe("fme_attribute registration and metadata", () => {
 // ── B. Scope and all five routes ─────────────────────────────────────────
 
 describe("fme_attribute routes and scope", () => {
+  const pagingErrors = {
+    offset: "fme_attribute.list: offset must be a non-negative integer.",
+    limit: "fme_attribute.list: size/limit must be an integer from 1 through 100.",
+    page: "fme_attribute.list: page must be a non-negative integer.",
+  } as const;
   let registry: Registry;
 
   beforeEach(() => {
@@ -395,17 +400,65 @@ describe("fme_attribute routes and scope", () => {
   });
 
   it.each([
-    { page: -1, size: 10 },
-    { page: 1.5, size: 10 },
-    { page: 0, size: 0 },
-    { page: 0, limit: -1 },
-    { page: 0, limit: 1.5 },
-  ])("list rejects invalid paging %j before HTTP", async (paging) => {
+    [{ page: -1, size: 10 }, pagingErrors.page],
+    [{ page: 1.5, size: 10 }, pagingErrors.page],
+    [{ page: 0, size: 0 }, pagingErrors.limit],
+    [{ page: 0, limit: -1 }, pagingErrors.limit],
+    [{ page: 0, limit: 1.5 }, pagingErrors.limit],
+  ])("list rejects invalid paging %j before HTTP", async (paging, message) => {
     const mockRequest = vi.fn().mockResolvedValue(LIST_RESPONSE);
     await expect(
       registry.dispatch(makeClient(mockRequest), "fme_attribute", "list", { ...nativeScope, traffic_type: "user", ...paging }),
-    ).rejects.toThrow("fme_attribute.list: page must be a non-negative integer and size/limit must be a positive integer.");
+    ).rejects.toThrow(message);
     expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ offset: -1 }, pagingErrors.offset],
+    [{ offset: 1.5 }, pagingErrors.offset],
+    [{ offset: "0" }, pagingErrors.offset],
+    [{ limit: 0 }, pagingErrors.limit],
+    [{ limit: 101 }, pagingErrors.limit],
+    [{ limit: 1.5 }, pagingErrors.limit],
+    [{ limit: "20" }, pagingErrors.limit],
+    [{ offset: 7, limit: 0 }, pagingErrors.limit],
+    [{ offset: 7, limit: 101 }, pagingErrors.limit],
+    [{ offset: 7, limit: 1.5 }, pagingErrors.limit],
+  ])("public list rejects invalid paging %j before HTTP", async (paging, message) => {
+    const request = vi.fn().mockResolvedValue(LIST_RESPONSE);
+    const { server } = setupTools({ request });
+
+    const result = await server.call("harness_list", {
+      resource_type: "attribute",
+      ...nativeScope,
+      filters: { traffic_type: "user", ...paging },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(errorText(result)).toBe(message);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["explicit offset=0 and limit=100 win without validating page", { page: -1, size: 10 }, { offset: 0, limit: 100 }, 0],
+    ["page uses explicit limit=100 over size", { page: 2, size: 10 }, { limit: 100 }, 200],
+  ])("public list paging boundary: %s", async (_label, topLevel, filters, expectedOffset) => {
+    const request = vi.fn().mockResolvedValue(LIST_RESPONSE);
+    const { server } = setupTools({ request });
+
+    const result = await server.call("harness_list", {
+      resource_type: "attribute",
+      ...nativeScope,
+      ...topLevel,
+      filters: { traffic_type: "user", ...filters },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    const params = firstRequest(request).params as Record<string, unknown>;
+    expect(params).toMatchObject({ offset: expectedOffset, limit: 100 });
+    expect(params).not.toHaveProperty("page");
+    expect(params).not.toHaveProperty("size");
   });
 
   it.each(ITEM_OPERATIONS)("%s without traffic_type fails the registry required-param check before HTTP", async (operation) => {
