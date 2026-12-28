@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Config } from "../../src/config.js";
+import { registerListTool } from "../../src/tools/harness-list.js";
+import { mergeConfigWithSessionHeaders } from "../../src/utils/session-headers.js";
 import { HarnessClient } from "../../src/client/harness-client.js";
 import { HQL_EXECUTE_PATH } from "../../src/registry/query-service.js";
 import { Registry } from "../../src/registry/index.js";
@@ -239,6 +241,80 @@ describe("AppSec tools over HQL", () => {
         dispatch("appsec_api", "list", { attributes: "id | limit 1" }),
         /Invalid AppSec attribute key/,
       );
+    });
+
+    it("flags an incomplete result through the public list tool", async () => {
+      for (const truncated of [true, false]) {
+        const server = { registerTool: vi.fn() };
+        vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+          Response.json({
+            result: {
+            truncated,
+            // Same column layout as a real appsec_api row: the total is last.
+            rows: [{ values: ["api-1", "api-1", ...Array(18).fill(null), 81] }],
+          },
+          }),
+        );
+        registerListTool(server as never, new Registry(config), new HarnessClient(config));
+        const handler = server.registerTool.mock.calls[0]![2] as (
+          args: unknown,
+        ) => Promise<{ content: Array<{ text: string }> }>;
+        const { content } = await handler({ resource_type: "appsec_api" });
+        const result = JSON.parse(content[0]!.text) as {
+          total: number;
+          warning?: string;
+        };
+        expect(result.total).toBe(81);
+        if (truncated) expect(result.warning).toMatch(/only part of the results/);
+        else expect(result.warning).toBeUndefined();
+      }
+    });
+
+    it("fails a trend rather than compute it from incomplete changes", async () => {
+      await assert.rejects(
+        dispatch(
+          "appsec_inventory_trend",
+          "list",
+          { trend_type: "apis" },
+          ({ body }) =>
+            body.query_string!.includes("activity_change_event")
+              ? { result: { truncated: true, rows: [] } }
+              : rows([...Array(20).fill("x"), 100]),
+        ),
+        /only part of the results/,
+      );
+    });
+
+    it("uses the session account and credentials", async () => {
+      const base = {
+        ...config,
+        HARNESS_MCP_MODE: "multi-user",
+        HARNESS_API_KEY: "",
+        HARNESS_ACCOUNT_ID: "",
+      } as Config;
+      const calls: Headers[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+        calls.push(new Headers(init?.headers));
+        return Response.json({ result: { rows: [] } });
+      });
+      const session = mergeConfigWithSessionHeaders(base, {
+        "x-harness-api-key": "session-test-api-key",
+        "x-harness-appsec-api-key": "traceable-session-key",
+        "x-harness-account-id": "session",
+      });
+      const client = new HarnessClient(session);
+      const registry = new Registry(session);
+      const server = { registerTool: vi.fn() };
+      registerListTool(server as never, registry, client);
+      const list = server.registerTool.mock.calls[0]![2] as (
+        args: unknown,
+      ) => Promise<unknown>;
+      await list({ resource_type: "appsec_api" });
+      await registry.dispatch(client, "appsec_vulnerability", "list", {});
+      expect(calls[0]!.get("x-api-key")).toBe("session-test-api-key");
+      expect(calls[0]!.get("x-tenant-id")).toBe("session");
+      expect(calls[1]!.get("authorization")).toBe("traceable-session-key");
+      expect(calls[1]!.get("x-api-key")).toBeNull();
     });
 
     it("keeps values inside their string literal", async () => {

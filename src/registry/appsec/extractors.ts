@@ -8,6 +8,7 @@ import {
   TIME_FILTER_MS,
 } from "./queries.js";
 import { readHqlRows, type AppSecFilter, type HqlRows } from "./hql.js";
+import { queryWarning } from "./queries.js";
 
 /**
  * Per-dispatch side-table keyed by the request `input` object identity.
@@ -208,7 +209,12 @@ export function unwrapAppSecGraphql(raw: unknown): Record<string, unknown> {
 
 function readHql(raw: unknown, input?: Record<string, unknown>): HqlRows {
   const { columns, offset } = getAppSecDispatchContext(input).hqlResult ?? { columns: [] };
-  return readHqlRows(raw, columns, offset);
+  const result = readHqlRows(raw, columns, offset);
+  if (result.truncated) {
+    // Never let counts or trends built from a prefix look complete.
+    (result as { warning?: string }).warning = queryWarning;
+  }
+  return result;
 }
 
 export function flattenAppSecResultRow(row: unknown): Record<string, unknown> {
@@ -249,7 +255,9 @@ export function compactAppSecItem(item: Record<string, unknown>): Record<string,
 }
 
 export function appsecEntitiesListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const { rows, total } = readHql(raw, input);
+  // No total means an empty page after the first: keep it unknown, not 0.
+  const { rows, total = NaN, ...rest } = readHql(raw, input);
+  const warning = (rest as { warning?: string }).warning;
   const ctx = getAppSecDispatchContext(input);
   const scope = ctx.entityScope
     ?? (typeof input?.scope === "string" && input.scope.trim() ? input.scope.trim().toUpperCase() : "API");
@@ -270,8 +278,9 @@ export function appsecEntitiesListExtract(raw: unknown, input?: Record<string, u
   const filterUrl = buildAppSecFilterUrl(scope, input);
   return {
     items,
-    total,
+    ...(!Number.isNaN(total) ? { total } : {}),
     scope,
+    ...(warning ? { warning } : {}),
     ...(filterUrl ? { filter_url: filterUrl } : {}),
   };
 }
@@ -460,7 +469,8 @@ export function appsecVulnEnumValuesExtract(raw: unknown, input?: Record<string,
 }
 
 export function appsecThreatActivityListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const { rows, total } = readHql(raw, input);
+  const { rows, total = NaN, ...rest } = readHql(raw, input);
+  const warning = (rest as { warning?: string }).warning;
   const items = rows.map((flat) => {
     const id = typeof flat.ID === "string"
       ? flat.ID
@@ -477,7 +487,8 @@ export function appsecThreatActivityListExtract(raw: unknown, input?: Record<str
   const filterUrl = buildAppSecFilterUrl("THREAT_ACTIVITIES", input);
   return {
     items,
-    total,
+    ...(!Number.isNaN(total) ? { total } : {}),
+    ...(warning ? { warning } : {}),
     ...(filterUrl ? { filter_url: filterUrl } : {}),
   };
 }
@@ -491,15 +502,17 @@ export function appsecThreatActivityGetExtract(raw: unknown, input?: Record<stri
 }
 
 export function appsecExploreListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const { rows, total } = readHql(raw, input);
+  const { rows, total = NaN, ...rest } = readHql(raw, input);
+  const warning = (rest as { warning?: string }).warning;
   const ctx = getAppSecDispatchContext(input);
   const exploreScope = ctx.exploreScope ?? "DOMAIN_EVENT";
   const urlScope = input?.mode === "apis_under_threat" ? "API_UNDER_THREAT" : exploreScope;
   const filterUrl = buildAppSecFilterUrl(urlScope, input);
   return {
     items: rows,
-    total,
+    ...(!Number.isNaN(total) ? { total } : {}),
     scope: exploreScope,
+    ...(warning ? { warning } : {}),
     ...(filterUrl ? { filter_url: filterUrl } : {}),
   };
 }
@@ -563,7 +576,11 @@ function countEventsByDate(
 }
 
 export function appsecTrendListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const { rows } = readHql(raw, input);
+  const result = readHql(raw, input);
+  if (result.truncated) {
+    throw new HarnessApiError(queryWarning, 502);
+  }
+  const { rows } = result;
   const ctx = getAppSecDispatchContext(input);
   const currentCount = typeof ctx.currentCount === "number" ? ctx.currentCount : 0;
   const periodDays = typeof ctx.periodDays === "number"

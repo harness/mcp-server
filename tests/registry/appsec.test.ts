@@ -74,7 +74,7 @@ describe("AppSec Toolset & Config", () => {
       }
     });
 
-    it("defines compactItem on every AppSec list resource and never sets skipCompact", () => {
+    it("keeps the whole result of HQL aggregate lists, and compact projections on the rest", () => {
       const reg = new Registry(makeConfig());
       const appsecToolset = reg.getAllToolsets().find((t) => t.name === "appsec")!;
       expect(appsecToolset).toBeDefined();
@@ -82,7 +82,18 @@ describe("AppSec Toolset & Config", () => {
       for (const res of appsecToolset.resources) {
         if (res.operations.list) {
           expect(res.compactItem, `${res.resourceType} missing compactItem`).toBeTypeOf("function");
-          expect(res.operations.list.skipCompact, `${res.resourceType}.list should not set skipCompact`).toBeUndefined();
+          const aggregates = [
+            "appsec_api",
+            "appsec_api_span",
+            "appsec_entity",
+            "appsec_threat_activity",
+            "appsec_security_event",
+            "appsec_inventory_trend",
+          ].includes(res.resourceType);
+          // HQL lists project every requested field; compaction would drop them.
+          expect(res.operations.list.skipCompact, res.resourceType).toBe(
+            aggregates ? true : undefined,
+          );
         }
       }
     });

@@ -616,20 +616,25 @@ function cell(key: string, value: unknown): unknown {
 
 export interface HqlRows {
   rows: Record<string, unknown>[];
+  truncated?: boolean;
   /** Matches across all pages. Unknown for an empty page after the first, because rows carry the count. */
   total?: number;
 }
 
 /** Read an executeQuery response into keyed rows. */
 export function readHqlRows(raw: unknown, columns: string[], offset = 0): HqlRows {
+  // hqlRunExtract shares the rows, but truncated lives on the outer result envelope.
+  const outer = isRecord(raw) ? raw : {};
+  const envelope = isRecord(outer.result) ? outer.result : isRecord(outer.data) ? outer.data : outer;
+  const query = { truncated: envelope.truncated === true };
   const { rows: rawRows } = hqlRunExtract(raw) as { rows: unknown[] };
   const rows = rawRows.map((row) => {
     const values = isRecord(row) ? row.values : row;
     const cells = Array.isArray(values) ? values : [];
     return Object.fromEntries(columns.map((key, index) => [key, cell(key, cells[index] ?? null)]));
   });
-  if (rows.length === 0 && offset > 0) return { rows };
+  if (rows.length === 0 && offset > 0) return { rows, ...query };
   const total = Number(rows[0]?.[TOTAL] ?? 0);
   for (const row of rows) delete row[TOTAL];
-  return { rows, total };
+  return { rows, total, ...query };
 }

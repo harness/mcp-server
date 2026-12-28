@@ -282,3 +282,8 @@ export const DATATYPES_QUERY = `query GetDataTypes {
     }
   }
 }`;
+
+/** A prefix result must never be presented as a complete count or trend. */
+export const queryWarning =
+  "query-service returned only part of the results. Counts and the trend may be incomplete; " +
+  "use a shorter time window and repeat. Narrow filters or paging do not cover the whole result.";

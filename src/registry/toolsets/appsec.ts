@@ -131,6 +131,8 @@ export const appsecToolset: ToolsetDefinition = {
       ],
       operations: {
         list: {
+          // Compacting would drop the domain fields of this result.
+          skipCompact: true,
           method: "POST",
           path: HQL_EXECUTE_PATH,
           bodyBuilder: buildApiListBody,
@@ -187,6 +189,8 @@ export const appsecToolset: ToolsetDefinition = {
       ],
       operations: {
         list: {
+          // Compacting would drop the domain fields of this result.
+          skipCompact: true,
           method: "POST",
           path: HQL_EXECUTE_PATH,
           bodyBuilder: buildApiSpansListBody,
@@ -233,6 +237,8 @@ export const appsecToolset: ToolsetDefinition = {
       ],
       operations: {
         list: {
+          // Compacting would drop the domain fields of this result.
+          skipCompact: true,
           method: "POST",
           path: HQL_EXECUTE_PATH,
           bodyBuilder: buildEntityListBody,
@@ -394,12 +400,14 @@ export const appsecToolset: ToolsetDefinition = {
       ],
       operations: {
         list: {
+          // Compacting would drop the domain fields of this result.
+          skipCompact: true,
           method: "POST",
           path: HQL_EXECUTE_PATH,
           bodyBuilder: buildThreatActivityListBody,
           responseExtractor: appsecThreatActivityListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          description: "List or group runtime threat activities with automatic time-window padding and UI deep links",
+          description: "List or group runtime threat activities with UI deep links",
         },
         get: {
           method: "POST",
@@ -445,6 +453,8 @@ export const appsecToolset: ToolsetDefinition = {
       ],
       operations: {
         list: {
+          // Compacting would drop the domain fields of this result.
+          skipCompact: true,
           method: "POST",
           path: HQL_EXECUTE_PATH,
           bodyBuilder: buildExploreListBody,
@@ -509,7 +519,7 @@ export const appsecToolset: ToolsetDefinition = {
       resourceType: "appsec_inventory_trend",
       displayName: "AppSec Inventory & Vulnerability Trend",
       description:
-        "Historical point-in-time counts ('how many APIs/vulnerabilities N days ago') and daily/weekly trend series. " +
+        "Historical point-in-time counts ('how many APIs/vulnerabilities N days ago') and daily trend series. " +
         "Computed backward from the current count and the recorded daily changes.",
       toolset: "appsec",
       scope: "account",
@@ -524,27 +534,36 @@ export const appsecToolset: ToolsetDefinition = {
         },
         {
           name: "period_days",
-          description: "Number of days to look back (default 7; max 30 for daily, max 90 for weekly)",
+          description: "Number of days to look back (default 7, max 90, daily points)",
           type: "number",
         },
         {
           name: "severity",
-          description: "Optional severity filter when trend_type='vulnerabilities' (e.g. CRITICAL, HIGH)",
+          description:
+            "Optional severity filter when trend_type='vulnerabilities' (e.g. CRITICAL, HIGH). " +
+            "It applies to the Traceable current count only, not to the change events read through Harness.",
         },
         {
           name: "application_group_ids",
-          description: "Optional application group ID filter when trend_type='apis'",
+          description:
+            "Optional application group ID filter when trend_type='apis'. " +
+            "It applies to the Harness change events only, not to the Traceable current count.",
         },
       ],
+      executeHint:
+        "Vulnerability trends need the current count from Traceable and change events from the " +
+        "Harness Knowledge Graph; both credentials must belong to the same Traceable tenant, or the result is invalid.",
       operations: {
         list: {
+          // The series covers whole days; compacting would drop the trend points.
+          skipCompact: true,
           method: "POST",
           path: HQL_EXECUTE_PATH,
           preflight: fetchTrendCurrentCountPreflight,
           bodyBuilder: buildInventoryTrendBody,
           responseExtractor: appsecTrendListExtract,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          description: "Compute historical count N days ago and daily/weekly trend series for APIs or vulnerabilities",
+          description: "Compute historical count N days ago and daily trend series for APIs or vulnerabilities",
         },
       },
     },
