@@ -44,37 +44,95 @@ function nonEmptyString(value: unknown): string | undefined {
   return text || undefined;
 }
 
+function fmeProblemMessage(body: Record<string, unknown>): string | undefined {
+  const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
+  return rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+}
+
 /**
- * FME API 422 responses are RFC 7807 `application/problem+json`:
- * `{ title, detail, errors: [{ title, detail }] }` with no `message` field.
- * For governance failures, `errors[]` holds the policy name and deny message.
- * `body.message` is intentionally not read: the client already vets it (HTML/JS junk
- * check) and only uses this parser's message when it has no usable one.
+ * FME problem+json uses detail and errors[] instead of message. Governance errors
+ * name a policy, while definition validation can identify a field separately.
  */
+function parseFmeProblem(body: Record<string, unknown>, includeField = false): ParsedApiError | undefined {
+  const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
+  const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+
+  const lines: string[] = [];
+  for (const entry of Array.isArray(body.errors) ? body.errors : []) {
+    if (typeof entry === "string") {
+      const text = nonEmptyString(entry);
+      if (text) lines.push(text);
+    } else if (isRecord(entry)) {
+      const title = nonEmptyString(entry.title);
+      const text = nonEmptyString(entry.detail) ?? nonEmptyString(entry.message);
+      let line = title && text && title !== text ? `${title}: ${text}` : title ?? text;
+      const field = includeField ? nonEmptyString(entry.field) : undefined;
+      if (field && !line?.startsWith(field) && !line?.includes(`'${field}'`)) {
+        line = line ? `${field}: ${line}` : field;
+      }
+      if (line) lines.push(line);
+    }
+  }
+
+  const detail = truncate(lines.join("; "), MAX_FME_ERRORS_CHARS);
+
+  if (!message && !detail) return undefined;
+  return { message: message || undefined, detail: detail || undefined };
+}
+
 export const fmeUnprocessableEntityParser: ErrorParser = {
   name: "fme-422",
   match: ({ path, status }) => path.startsWith("/fme/") && status === 422,
-  parse(body) {
-    const rawMessage = nonEmptyString(body.detail) ?? nonEmptyString(body.title);
-    const message = rawMessage && truncate(rawMessage, MAX_FME_MESSAGE_CHARS);
+  parse: (body) => parseFmeProblem(body),
+};
 
-    const lines: string[] = [];
-    for (const entry of Array.isArray(body.errors) ? body.errors : []) {
-      if (typeof entry === "string") {
-        const text = nonEmptyString(entry);
-        if (text) lines.push(text);
-      } else if (isRecord(entry)) {
-        const title = nonEmptyString(entry.title);
-        const text = nonEmptyString(entry.detail) ?? nonEmptyString(entry.message);
-        const line = title && text && title !== text ? `${title}: ${text}` : title ?? text;
-        if (line) lines.push(line);
-      }
-    }
+const fmeFlagDefinitionErrorParser: ErrorParser = {
+  name: "fme-flag-definition-400",
+  match: ({ path, status }) => status === 400 && /^\/fme\/api\/v4\/feature-flag-definitions\/[^/]+$/.test(path),
+  parse: (body) => parseFmeProblem(body, true),
+};
 
-    const detail = truncate(lines.join("; "), MAX_FME_ERRORS_CHARS);
+/** SDK-key 400/402/409 responses are RFC 7807 problem+json without a message field. */
+export const FME_SDK_API_KEY_PATH = "/fme/api/v4/sdk-api-keys";
+const FME_SDK_API_KEY_ERROR_STATUSES = new Set([400, 402, 409]);
 
-    if (!message && !detail) return undefined;
-    return { message: message || undefined, detail: detail || undefined };
+export function isFmeSdkApiKeyPath(path: string): boolean {
+  return path === FME_SDK_API_KEY_PATH || path.startsWith(`${FME_SDK_API_KEY_PATH}/`);
+}
+
+export const fmeSdkApiKeyErrorParser: ErrorParser = {
+  name: "fme-sdk-api-key",
+  match: ({ path, status }) =>
+    FME_SDK_API_KEY_ERROR_STATUSES.has(status) && isFmeSdkApiKeyPath(path),
+  parse(body, ctx) {
+    const message = fmeProblemMessage(body);
+    if (!message) return undefined;
+    // Keep the status and errorType: SDK-key detail text can be generic (e.g. 409 "Resource already exists").
+    const errorType = nonEmptyString(body.errorType);
+    return { message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}: ${message}` };
+  },
+};
+
+const FME_CHANGE_REQUEST_ERROR_STATUSES = new Set([400, 402, 403, 404, 409]);
+
+/**
+ * FME change request 400/402/403/404/409 responses are problem+json with `detail` and `errorType`
+ * but no `message`. Without this parser a 403 gets the generic RBAC hint, and the API's reason
+ * (not a listed approver, own change request, wrong status) is lost.
+ */
+export const fmeChangeRequestErrorParser: ErrorParser = {
+  name: "fme-change-request",
+  match: ({ path, status }) =>
+    path.startsWith("/fme/api/v4/change-requests") && FME_CHANGE_REQUEST_ERROR_STATUSES.has(status),
+  parse(body, ctx) {
+    const parsed = parseFmeProblem(body);
+    const errorType = nonEmptyString(body.errorType);
+    // pendingChangeConflict names the open change request that blocks a submit; the agent can get or withdraw it.
+    const blocking = nonEmptyString(body.blockingChangeRequestId);
+    if (!parsed?.message && !errorType && !blocking) return parsed;
+    const base = parsed?.message ? `: ${parsed.message}` : "";
+    const suffix = blocking ? ` (blocking change request: ${blocking})` : "";
+    return { ...parsed, message: `HTTP ${ctx.status}${errorType ? ` ${errorType}` : ""}${base}${suffix}` };
   },
 };
 
@@ -126,7 +184,13 @@ export const unifiedSearchErrorParser: ErrorParser = {
 };
 
 /** Registered parsers, checked in order. Add new API-specific parsers here. */
-export const ERROR_PARSERS: readonly ErrorParser[] = [fmeUnprocessableEntityParser, unifiedSearchErrorParser];
+export const ERROR_PARSERS: readonly ErrorParser[] = [
+  fmeUnprocessableEntityParser,
+  fmeFlagDefinitionErrorParser,
+  fmeSdkApiKeyErrorParser,
+  fmeChangeRequestErrorParser,
+  unifiedSearchErrorParser,
+];
 
 /** Run the first matching parser that produces a result; undefined means "use generic parsing". */
 export function runErrorParsers(

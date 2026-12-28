@@ -63,6 +63,7 @@ const ALLOWED_SINGLE_OP_COUNTS_BY_TOOLSET: Readonly<Record<string, number>> = {
   pipelines: 6,
   connectors: 2,
   logs: 1,
+  ti: 1,
   registries: 3,
   "registries-v3": 8,
   "registries-firewall": 2,
@@ -86,7 +87,8 @@ const ALLOWED_SINGLE_OP_COUNTS_BY_TOOLSET: Readonly<Record<string, number>> = {
   "semantic-layer": 1,
   "unified-search": 1,
   ansible: 1,
-  "release-management": 8,
+  // Includes the standalone account-only release_environment list for a parent release.
+  "release-management": 9,
   appsec: 4,
 };
 

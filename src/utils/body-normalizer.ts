@@ -167,6 +167,11 @@ export interface BodyBuilderOptions {
    * When set, after unwrap/strip, ensure a non-empty ``yaml`` string exists. See ``ensureYamlField``.
    */
   ensureYamlWrapper?: string;
+  /**
+   * Entity fields (inside ``wrapKey`` when set) whose explicit ``null`` is sent rather than
+   * stripped, for merge-patch APIs where ``null`` clears a field (e.g. an assignee or due date).
+   */
+  keepNullFields?: readonly string[];
 }
 
 function getInjectionTarget(body: unknown, wrapKey?: string): Record<string, unknown> | undefined {
@@ -243,6 +248,13 @@ export function buildBodyNormalized(opts: BodyBuilderOptions = {}): (input: Reco
     // Step 4: Strip nulls
     let out = stripNulls(body);
     out = typeof out === "object" && out !== null ? out : body;
+    if (opts.keepNullFields) {
+      const src = getInjectionTarget(body, opts.wrapKey);
+      const dst = getInjectionTarget(out, opts.wrapKey);
+      for (const field of opts.keepNullFields) {
+        if (src && dst && src[field] === null) dst[field] = null;
+      }
+    }
 
     // Step 5: NG APIs that require body.yaml (service/infra create/update)
     if (opts.ensureYamlWrapper) {

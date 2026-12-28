@@ -61,6 +61,7 @@ import { aicrToolset } from "./toolsets/aicr.js";
 import { semanticLayerToolset } from "./toolsets/semantic-layer.js";
 import { ansibleToolset } from "./toolsets/ansible.js";
 import { incidentsToolset } from "./toolsets/incidents.js";
+import { investigationsToolset } from "./toolsets/investigations.js";
 import { alertsToolset } from "./toolsets/alerts.js";
 import { deploysToolset } from "./toolsets/deploys.js";
 import { timelinesToolset } from "./toolsets/timelines.js";
@@ -68,6 +69,7 @@ import { runbooksToolset } from "./toolsets/runbooks.js";
 import { releaseManagementToolset } from "./toolsets/release-management.js";
 import { vibeToolset } from "./toolsets/vibe.js";
 import { appsecToolset } from "./toolsets/appsec.js";
+import { tiToolset } from "./toolsets/ti.js";
 
 const log = createLogger("registry");
 
@@ -115,7 +117,7 @@ export const TOOLSET_ALIASES: Readonly<Record<string, string>> = {
 export const TOOLSET_GROUP_ALIASES: Readonly<Record<string, readonly string[]>> = {
   artifacts: ["registries", "registries-v3", "registries-firewall", "registries-lifecycle"],
   evals: ["ai-evals", "observability-evaluations"],
-  sre: ["incidents", "alerts", "deploys", "runbooks", "timelines"],
+  sre: ["incidents", "investigations", "alerts", "deploys", "runbooks", "timelines"],
   "worker-agents": ["autonomous_work", "agents"],
   kg: ["knowledge-graph", "semantic-layer"],
   access: ["access_control", "audit"],
@@ -231,6 +233,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   aicrToolset,
   ansibleToolset,
   incidentsToolset,
+  investigationsToolset,
   alertsToolset,
   deploysToolset,
   timelinesToolset,
@@ -238,6 +241,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   releaseManagementToolset,
   vibeToolset,
   appsecToolset,
+  tiToolset,
 ];
 
 /** All available toolset names — used by docs generation to discover opt-in toolsets. */
@@ -311,8 +315,12 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_experiment_settings: "flag_experiment_settings",
   fme_experiment_alerting: "flag_experiment_alerting",
   fme_experiment_result: "flag_experiment_result",
+  fme_change_request: "flag_change_request",
   fme_event_type: "event_type",
+  fme_impression: "flag_impression",
+  fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
+  fme_sdk_api_key: "sdk_api_key",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
   iacm_variable_set: "variable_set",
@@ -517,6 +525,11 @@ function validateResourceAliases(
   }
 }
 
+/** A required filter that is undefined, null, or an empty/whitespace string is missing. */
+function isBlankFilterValue(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+}
+
 export class Registry {
   private resourceMap: Map<string, ResourceDefinition> = new Map();
   private toolsets: ToolsetDefinition[] = [];
@@ -647,6 +660,7 @@ export class Registry {
 
   get orgId(): string | undefined { return this.config.HARNESS_ORG; }
   get projectId(): string | undefined { return this.config.HARNESS_PROJECT; }
+  get baseUrl(): string { return this.config.HARNESS_BASE_URL; }
   /** True when tool schemas should not inline the resource_type enum. */
   get compactSchemas(): boolean { return this.config.HARNESS_SCHEMA_MODE !== "full"; }
   get mcpAppsEnabled(): boolean { return this.config.HARNESS_MCP_APPS === "auto"; }
@@ -803,7 +817,7 @@ export class Registry {
       );
       if (def.listFilterFields) {
         const missing = def.listFilterFields
-          .filter(f => f.required && input[f.name] === undefined)
+          .filter(f => f.required && isBlankFilterValue(input[f.name]))
           .map(f => f.name);
         if (missing.length > 0) {
           throw new Error(
@@ -950,7 +964,10 @@ export class Registry {
     let safeSpec = spec;
     if (spec.pathBuilder) {
       try {
-        spec.pathBuilder(input, { HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG, HARNESS_PROJECT: this.config.HARNESS_PROJECT });
+        spec.pathBuilder(input, {
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
+          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+        });
       } catch {
         safeSpec = { ...spec, pathBuilder: undefined };
       }
@@ -980,7 +997,10 @@ export class Registry {
 
     // Resolve path using pathBuilder if present, otherwise use static path
     const resolvedPath = spec.pathBuilder
-      ? spec.pathBuilder(input, { HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG, HARNESS_PROJECT: this.config.HARNESS_PROJECT })
+      ? spec.pathBuilder(input, {
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
+          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+        })
       : spec.path;
 
     const event: AuditEvent = {
@@ -1267,6 +1287,7 @@ export class Registry {
       ...(baseUrl ? { baseUrl } : {}),
       ...(Object.keys(productHeaders).length > 0 ? { headers: productHeaders } : {}),
       ...(spec.responseType ? { responseType: spec.responseType } : {}),
+      ...(spec.maxResponseBytes != null ? { maxResponseBytes: spec.maxResponseBytes } : {}),
       ...(spec.sseLimits ? { sseLimits: spec.sseLimits } : {}),
       ...(product !== "harness" ? { product } : {}),
       ...(spec.headerBasedScoping || def.headerBasedScoping ? { headerBasedScoping: true } : {}),

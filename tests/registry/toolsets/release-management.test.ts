@@ -1,12 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
+import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../../helpers/request-context.js";
 import { releaseManagementToolset } from "../../../src/registry/toolsets/release-management.js";
 import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
-import type { HarnessClient } from "../../../src/client/harness-client.js";
+import { HarnessClient } from "../../../src/client/harness-client.js";
+import { registerListTool } from "../../../src/tools/harness-list.js";
+import type { ToolResult } from "../../../src/utils/response-formatter.js";
+import { compactItems } from "../../../src/utils/compact.js";
+import { registerAllTools } from "../../../src/tools/index.js";
+import { registerDescribeTool } from "../../../src/tools/harness-describe.js";
+import { registerCreateTool } from "../../../src/tools/harness-create.js";
+import { registerUpdateTool } from "../../../src/tools/harness-update.js";
+import { registerDeleteTool } from "../../../src/tools/harness-delete.js";
+import { registerExecuteTool } from "../../../src/tools/harness-execute.js";
 import {
+  releaseEnvironmentListExtract,
+  releaseFreezeListExtract,
   releaseGetExtract,
+  releaseGroupDeleteExtract,
   rmgYamlEntityExtract,
   rmgYamlEntityDeleteExtract,
+  springPageExtract,
   yamlWriteBody,
 } from "../../../src/registry/extractors.js";
 
@@ -25,6 +39,70 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
   } as Config;
 }
 
+function makePublicToolServer() {
+  const tools = new Map<string, { handler: (...args: unknown[]) => Promise<ToolResult> }>();
+  return {
+    registerTool: vi.fn((name: string, _schema: unknown, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { handler });
+    }),
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      return tool.handler(args, toolHandlerContext()) as Promise<ToolResult>;
+    },
+  } as any;
+}
+
+function parseToolResult(result: ToolResult): any {
+  return JSON.parse(result.content[0]!.text);
+}
+
+function makeDefinitionPublicServer(elicitAction: "accept" | "prompt" = "accept") {
+  const tools = new Map<string, {
+    schema: { inputSchema: { safeParse: (value: unknown) => { success: boolean; data: Record<string, unknown> } } };
+    handler: (...args: unknown[]) => Promise<ToolResult>;
+  }>();
+  return {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn().mockResolvedValue({ action: "accept" }),
+    },
+    registerTool: vi.fn((name: string, schema: never, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { schema, handler });
+    }),
+    tool(name: string) {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      return tool;
+    },
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const context = toolHandlerContext(
+        new AbortController().signal,
+        elicitAction === "accept" ? ACCEPTED_CONFIRMATION : undefined,
+      );
+      return this.tool(name).handler(args, context);
+    },
+    async callParsed(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const parsed = this.tool(name).schema.inputSchema.safeParse(args);
+      expect(parsed.success).toBe(true);
+      const context = toolHandlerContext(
+        new AbortController().signal,
+        elicitAction === "accept" ? ACCEPTED_CONFIRMATION : undefined,
+      );
+      return this.tool(name).handler(parsed.data, context);
+    },
+  } as any;
+}
+
+function resultText(result: ToolResult): string {
+  const item = result.content[0]!;
+  return item.type === "text" ? item.text : "";
+}
+
+function resultJson(result: ToolResult): any {
+  return JSON.parse(resultText(result));
+}
+
 function resource(type: string) {
   const r = releaseManagementToolset.resources.find((x) => x.resourceType === type);
   if (!r) throw new Error(`${type} missing from release-management toolset`);
@@ -32,16 +110,58 @@ function resource(type: string) {
 }
 
 const releaseResource = resource("release");
+const releaseEnvironmentResource = resource("release_environment");
 const releaseProcessResource = resource("release_process");
+const releaseProcessExecutionResource = resource("release_process_execution");
+const releaseProcessInputResource = resource("release_process_input");
 const releaseDefinitionActivityResource = resource("release_activity");
 const releasePhaseResource = resource("release_execution_phase");
 const releaseTaskResource = resource("release_execution_task");
+const releaseTaskCommentResource = resource("release_execution_task_comment");
+const releaseExecutionEventResource = resource("release_execution_event");
 const releaseActivityResource = resource("release_execution_activity");
 const phaseOutputResource = resource("release_execution_phase_output");
 const phaseInputResource = resource("release_execution_phase_input");
 const activityOutputResource = resource("release_execution_activity_output");
 const releaseInputResource = resource("release_input");
 const activityInputResource = resource("release_execution_activity_input");
+
+const releaseGroupResource = resource("release_group");
+const releaseConflictResource = resource("release_conflict");
+const releaseFreezeResource = resource("release_freeze");
+
+function governanceSetup(response: unknown = {}) {
+  const request = vi.fn().mockResolvedValue(response);
+  const client = { account: "test-account", request } as unknown as HarnessClient;
+  const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+  return { request, client, registry };
+}
+
+function publicToolServer(elicitAction: "accept" | "none" = "accept") {
+  const tools = new Map<string, {
+    inputSchema: { parse: (args: unknown) => Record<string, unknown> };
+    handler: (...args: unknown[]) => Promise<ToolResult>;
+  }>();
+  return {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn(),
+    },
+    registerTool: vi.fn((name: string, def: {
+      inputSchema: { parse: (args: unknown) => Record<string, unknown> };
+    }, handler: (...args: unknown[]) => Promise<ToolResult>) => {
+      tools.set(name, { inputSchema: def.inputSchema, handler });
+    }),
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      const confirmation = elicitAction === "accept" ? ACCEPTED_CONFIRMATION : undefined;
+      return tool.handler(tool.inputSchema.parse(args), {
+        ...toolHandlerContext(new AbortController().signal, confirmation),
+      });
+    },
+  } as any;
+}
 
 const buildReleaseListBody = releaseResource.operations.list!.bodyBuilder!;
 const releaseListPreflight = releaseResource.operations.list!.preflight!;
@@ -60,6 +180,52 @@ const extractActivityInput = activityInputResource.operations.get!.responseExtra
 const normalizeActivityPreflight = releaseActivityResource.operations.list!.preflight!;
 const normalizeTaskPreflight = releaseTaskResource.operations.list!.preflight!;
 
+function makeClient(response: unknown = {}) {
+  const request = vi.fn().mockResolvedValue(response);
+  const client = { account: "test-account", request } as unknown as HarnessClient;
+  return { client, request };
+}
+
+function makeRegistry(overrides: Partial<Config> = {}) {
+  return new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management", ...overrides }));
+}
+
+function makePublicServer(overrides: Partial<Config> = {}) {
+  const tools = new Map<string, { handler: (args: unknown, extra: unknown) => Promise<ToolResult> }>();
+  const server = {
+    server: {
+      getClientCapabilities: () => ({ elicitation: { form: {} } }),
+      elicitInput: vi.fn().mockResolvedValue({ action: "accept", content: { confirm: true } }),
+    },
+    registerTool: vi.fn((name: string, _schema: unknown, handler: (args: unknown, extra: unknown) => Promise<ToolResult>) => {
+      tools.set(name, { handler });
+    }),
+  };
+  const config = makeConfig({
+    HARNESS_TOOLSETS: "release-management",
+    HARNESS_SEARCH_PROVIDER: "none",
+    ...overrides,
+  });
+  const registry = new Registry(config);
+  const { client, request } = makeClient();
+  registerAllTools(server as never, registry, client, config);
+  return {
+    request,
+    call: async (name: string, args: Record<string, unknown>, confirmed = true) => {
+      const tool = tools.get(name);
+      if (!tool) throw new Error(`Tool "${name}" not registered`);
+      return tool.handler(
+        args,
+        toolHandlerContext(new AbortController().signal, confirmed ? ACCEPTED_CONFIRMATION : undefined),
+      );
+    },
+  };
+}
+
+function confirmationMessage(result: ToolResult): string {
+  return (result as any).inputRequests?.confirm?.params?.message ?? "";
+}
+
 describe("release-management toolset", () => {
   it("is loaded by default (not opt-in)", () => {
     expect(releaseManagementToolset.optIn).toBe(false);
@@ -68,6 +234,7 @@ describe("release-management toolset", () => {
   it("is present when HARNESS_TOOLSETS is unset (all defaults)", () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: undefined }));
     expect(registry.getAllResourceTypes()).toContain("release_process");
+    expect(registry.getAllResourceTypes()).toContain("release_process_input");
     expect(registry.getAllResourceTypes()).toContain("release");
   });
 
@@ -98,20 +265,1189 @@ describe("release-management toolset", () => {
   });
 });
 
+describe("release-management orchestration inputs and definition relationships", () => {
+  function setup(response: unknown) {
+    const request = vi.fn().mockResolvedValue(response);
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+    return { request, client, registry };
+  }
+
+  const scope = { org_id: "org1", project_id: "proj1" };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+
+  it("dispatches expanded-process reads with remote git_branch and preserves activity YAML Git pins", async () => {
+    const yaml = [
+      "process:",
+      "  identifier: proc1",
+      "  phases:",
+      "    - id: deploy",
+      "      activities:",
+      "        - id: deploy-app",
+      "          activity: shared.deploy",
+      "          gitBranch: activity-pin",
+      "          origin: blueprint",
+      "          with:",
+      "            enabled: false",
+      "            retries: 0",
+      "            optional: \"\"",
+      "",
+    ].join("\n");
+    const { request, client, registry } = setup({ identifier: "proc1", yaml, cache_response: { ttl_left: 0 } });
+
+    const result = await registry.dispatchExecute(client, "release_process", "get_expanded", {
+      ...scope,
+      process_id: "proc1",
+      git_branch: "process-branch",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/expanded",
+      params: { ...scopeQuery, git_branch: "process-branch" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({ identifier: "proc1", yaml });
+    expect((result as { yaml: string }).yaml).toContain("gitBranch: activity-pin");
+    expect(releaseProcessResource.executeActions?.get_expanded.paramsSchema).toBe(
+      releaseProcessResource.operations.get?.paramsSchema,
+    );
+  });
+
+  it("keeps attached-group filters in the POST body and resource scope in the query", async () => {
+    const { request, client, registry } = setup({
+      content: [{ id: "group-id", identifier: "group1", name: "Group 1" }],
+      totalElements: 1,
+    });
+
+    const result = await registry.dispatchExecute(client, "release_process", "list_attached_release_groups", {
+      ...scope,
+      process_id: "proc1",
+      page: 0,
+      size: 25,
+      sort: ["name", "asc"],
+      search_term: "",
+      body: { filterOrgIdentifier: "", filterProjectIdentifier: "filter-project" },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/attachedReleaseGroups",
+      params: { ...scopeQuery, page: 0, size: 25, sort: ["name", "asc"] },
+      body: { filterOrgIdentifier: "", filterProjectIdentifier: "filter-project" },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ id: "group-id", identifier: "group1", name: "Group 1" }],
+      total: 1,
+    });
+  });
+
+  it("lists process inputs through the version-less nested summary path", async () => {
+    const { request, client, registry } = setup({
+      content: [{ identifier: "input1", name: "Input 1", status: "Configured" }],
+      totalElements: 4,
+    });
+
+    const result = await registry.dispatch(client, "release_process_input", "list", {
+      ...scope,
+      process_id: "proc1",
+      page: 0,
+      size: 20,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/summary",
+      params: { ...scopeQuery, page: 0, size: 20 },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ identifier: "input1", name: "Input 1", status: "Configured" }],
+      total: 4,
+    });
+    expect(releaseProcessInputResource.operations.list?.path).not.toContain("/v1/");
+  });
+
+  it("gets a composite process input with remote git_branch", async () => {
+    const yaml = "processInput:\n  identifier: input1\n";
+    const { request, client, registry } = setup({ identifier: "input1", processIdentifier: "proc1", yaml });
+
+    const result = await registry.dispatch(client, "release_process_input", "get", {
+      ...scope,
+      process_id: "proc1",
+      input_id: "input1",
+      git_branch: "input-branch",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1",
+      params: { ...scopeQuery, git_branch: "input-branch" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({ identifier: "input1", yaml });
+    expect(releaseProcessInputResource.operations.get?.paramsSchema).toBe(
+      releaseProcessResource.operations.get?.paramsSchema,
+    );
+  });
+
+  it("passes every git_details field on process-input create and update, including false and base_branch", async () => {
+    const { request, client, registry } = setup({ identifier: "input1", yaml: "processInput: {}" });
+    const gitDetails = {
+      store_type: "REMOTE",
+      repo: "https://example.com/org/repo.git",
+      path: ".harness/inputs/input1.yaml",
+      connector_ref: "account.gitConnector",
+      branch: "feature/input",
+      commit_msg: "Update process input",
+      is_new_branch: false,
+      base_branch: "main",
+    };
+    const body = { yaml: "processInput:\n  identifier: input1\n", git_details: gitDetails };
+
+    await registry.dispatch(client, "release_process_input", "create", {
+      ...scope,
+      process_id: "proc1",
+      body,
+    });
+    await registry.dispatch(client, "release_process_input", "update", {
+      ...scope,
+      process_id: "proc1",
+      input_id: "input1",
+      body,
+    });
+
+    expect(request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input",
+      params: scopeQuery,
+      body,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1",
+      params: scopeQuery,
+      body,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(releaseProcessInputResource.operations.create?.bodyBuilder).toBe(yamlWriteBody);
+    expect(releaseProcessInputResource.operations.update?.bodySchema).toBe(
+      releaseProcessResource.operations.update?.bodySchema,
+    );
+  });
+
+  it("deletes a composite process input without a request body", async () => {
+    const { request, client, registry } = setup(undefined);
+
+    const result = await registry.dispatch(client, "release_process_input", "delete", {
+      ...scope,
+      process_id: "proc1",
+      input_id: "input1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1",
+      params: scopeQuery,
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual({ deleted: true });
+    expect(releaseProcessInputResource.operations.delete?.operationPolicy).toEqual({
+      risk: "destructive",
+      retryPolicy: "do_not_retry",
+    });
+  });
+
+  it("returns HTTP 200 validation warnings and errors as a report rather than dropping either", async () => {
+    const report = {
+      errors: ["Required activity input 'environment' is not covered"],
+      warnings: ["Unknown activity input 'retries'"],
+    };
+    const { request, client, registry } = setup(report);
+
+    const result = await registry.dispatchExecute(client, "release_process_input", "validate", {
+      ...scope,
+      process_id: "proc1",
+      input_id: "input1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1/validate",
+      params: scopeQuery,
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(report);
+  });
+
+  it("dispatches activity input and process relationship reads with phase and cursor filters", async () => {
+    const activityInputs = { activityInput: "activity:\n  inputs:\n    enabled: false\n    retries: 0\n    empty: \"\"\n" };
+    const activityPage = {
+      activities: [{ identifier: "activity1", yaml: "activity:\n  identifier: activity1\n" }],
+      nextRequest: { cursor: "next-cursor" },
+      last: false,
+    };
+    const { request, client, registry } = setup(activityInputs);
+
+    const inputsResult = await registry.dispatchExecute(client, "release_activity", "get_inputs", {
+      ...scope,
+      activity_id: "activity1",
+    });
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/activity/activity1/inputs",
+      params: scopeQuery,
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(inputsResult).toEqual(activityInputs);
+
+    request.mockResolvedValueOnce(activityPage);
+    const listResult = await registry.dispatchExecute(client, "release_activity", "list_for_process", {
+      ...scope,
+      process_id: "proc1",
+      phase_identifier: "deploy",
+      cursor: "current-cursor",
+      limit: 0,
+    });
+    expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/activity/processIdentifier/proc1",
+      params: { ...scopeQuery, phaseIdentifier: "deploy", cursor: "current-cursor", limit: 0 },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(listResult).toEqual(activityPage);
+  });
+
+  it("applies process-input compaction through the public harness_list handler", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makeDefinitionPublicServer();
+    const request = vi.fn().mockResolvedValue({
+      content: [{
+        identifier: "input1",
+        name: "Input 1",
+        description: "",
+        status: "Incomplete",
+        createdAt: 0,
+        lastUpdatedAt: 10,
+        lastUpdatedBy: { name: "Last Editor" },
+        createdBy: { name: "Creator" },
+        git_details: { is_new_branch: false, base_branch: "main" },
+        yaml: "large input YAML",
+        internalField: "drop me",
+      }],
+      totalElements: 1,
+    });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerListTool(server, registry, client);
+
+    const result = await server.callParsed("harness_list", {
+      resource_type: "release_process_input",
+      params: { process_id: "proc1" },
+      compact: true,
+    });
+
+    expect(result.isError).not.toBe(true);
+    expect(resultJson(result).items).toEqual([{
+      identifier: "input1",
+      name: "Input 1",
+      description: "",
+      status: "Incomplete",
+      createdAt: 0,
+      lastUpdatedAt: 10,
+      lastUpdatedBy: { name: "Last Editor" },
+      createdBy: { name: "Creator" },
+      git_details: { is_new_branch: false, base_branch: "main" },
+    }]);
+  });
+
+  it("honors scopeOptional for process inputs and uses configured scope only when explicitly requested", async () => {
+    const { request, client, registry } = setup({ identifier: "input1", yaml: "processInput: {}" });
+    const target = { process_id: "proc1", input_id: "input1" };
+
+    await registry.dispatch(client, "release_process_input", "update", {
+      ...target,
+      body: { yaml: "processInput: {}" },
+    });
+    await registry.dispatch(client, "release_process_input", "delete", target);
+    await registry.dispatchExecute(client, "release_process_input", "validate", target);
+
+    expect(request).toHaveBeenCalledTimes(3);
+    for (const [call] of request.mock.calls) expect(call.params).toEqual({});
+
+    request.mockClear();
+    await registry.dispatch(client, "release_process_input", "create", {
+      resource_scope: "project",
+      process_id: "proc1",
+      body: { yaml: "processInput: {}" },
+    });
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      params: { orgIdentifier: "default", projectIdentifier: "test-project" },
+    }));
+  });
+
+  it("honors scopeOptional on every new definition relationship action", async () => {
+    const { request, client, registry } = setup({ identifier: "proc1", yaml: "process: {}" });
+
+    await registry.dispatchExecute(client, "release_process", "get_expanded", { process_id: "proc1" });
+    await registry.dispatchExecute(client, "release_process", "list_attached_release_groups", {
+      process_id: "proc1",
+      body: {},
+    });
+    await registry.dispatchExecute(client, "release_activity", "get_inputs", { activity_id: "activity1" });
+    await registry.dispatchExecute(client, "release_activity", "list_for_process", { process_id: "proc1" });
+
+    expect(request).toHaveBeenCalledTimes(4);
+    for (const [call] of request.mock.calls) expect(call.params).toEqual({});
+  });
+
+  it("names the process, input, and effective scope in public write approval prompts", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makeDefinitionPublicServer("prompt");
+    const request = vi.fn();
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerCreateTool(server, registry, client, config);
+    registerUpdateTool(server, registry, client, config);
+    registerDeleteTool(server, registry, client, config);
+
+    const created = await server.call("harness_create", {
+      resource_type: "release_process_input",
+      resource_scope: "project",
+      params: { process_id: "proc1" },
+      body: { yaml: "processInput: {}" },
+    });
+    expect(confirmationMessage(created)).toContain(
+      'Create input configuration in process "proc1" in org "default", project "test-project".',
+    );
+
+    const orgScoped = await server.call("harness_create", {
+      resource_type: "release_process_input",
+      resource_scope: "org",
+      org_id: "org1",
+      project_id: "unused-project",
+      params: { process_id: "proc1" },
+      body: { yaml: "processInput: {}" },
+    });
+    expect(confirmationMessage(orgScoped)).toContain('process "proc1" in org "org1".');
+    expect(confirmationMessage(orgScoped)).not.toContain("unused-project");
+
+    const updated = await server.call("harness_update", {
+      resource_type: "release_process_input",
+      resource_id: "input1",
+      org_id: "org1",
+      project_id: "proj1",
+      params: { process_id: "proc1" },
+      body: { yaml: "processInput: {}" },
+    });
+    expect(confirmationMessage(updated)).toContain(
+      'Replace input configuration "input1" in process "proc1" in org "org1", project "proj1".',
+    );
+
+    const deleted = await server.call("harness_delete", {
+      resource_type: "release_process_input",
+      resource_id: "input1",
+      params: { process_id: "proc1" },
+    });
+    expect(confirmationMessage(deleted)).toBe(
+      'Delete release_process_input "input1"?\n' +
+      'Delete input configuration "input1" from process "proc1" at account scope. This is destructive and cannot be undone.',
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("maps equal parent and child identifiers through public harness_execute validation", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makeDefinitionPublicServer();
+    const request = vi.fn().mockResolvedValue({ warnings: [] });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerExecuteTool(server, registry, client, config);
+
+    const result = await server.callParsed("harness_execute", {
+      resource_type: "release_process_input",
+      action: "validate",
+      resource_id: "same-id",
+      params: { process_id: "same-id" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/same-id/input/same-id/validate",
+    }));
+  });
+
+  it("exposes attached-group pagination and the expanded-process blueprint prerequisite through harness_describe", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+    const server = makeDefinitionPublicServer();
+    registerDescribeTool(server, registry);
+
+    const result = await server.callParsed("harness_describe", { resource_type: "release_process" });
+    const described = resultJson(result);
+    const attached = described.executeActions.find((action: any) => action.action === "list_attached_release_groups");
+    expect(attached.paramsSchema.fields.map((field: any) => field.name)).toEqual([
+      "search_term", "sort", "page", "size",
+    ]);
+    const expanded = described.executeActions.find((action: any) => action.action === "get_expanded");
+    expect(expanded.description).toContain("blueprint-backed");
+    expect(expanded.description).toContain("Non-blueprint processes return HTTP 400");
+  });
+
+  it("preserves Git metadata when a branch-pinned process input is patched through harness_update", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makeDefinitionPublicServer();
+    const gitDetails = {
+      store_type: "REMOTE",
+      repo: "https://example.com/org/repo.git",
+      path: ".harness/inputs/input1.yaml",
+      connector_ref: "account.gitConnector",
+      branch: "input-branch",
+      commit_msg: "Update process input",
+      is_new_branch: false,
+      base_branch: "main",
+    };
+    const request = vi.fn()
+      .mockResolvedValueOnce({
+        identifier: "input1",
+        yaml: "processInput:\n  identifier: input1\n  description: old\n",
+        git_details: gitDetails,
+      })
+      .mockResolvedValueOnce({ identifier: "input1", yaml: "processInput: {}" });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerUpdateTool(server, registry, client, config);
+
+    const result = await server.callParsed("harness_update", {
+      resource_type: "release_process_input",
+      resource_id: "input1",
+      params: { process_id: "proc1", git_branch: "input-branch" },
+      patches: [{ op: "set", target: "root", field: "description", value: "new" }],
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      params: { git_branch: "input-branch" },
+    });
+    expect(request.mock.calls[1]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/orchestration/process/proc1/input/input1",
+      body: { git_details: gitDetails },
+    });
+    expect(request.mock.calls[1]?.[0].body.yaml).toContain("description: new");
+  });
+
+  it("declares symmetric read/write risk and retry policies for process-input CRUD", () => {
+    for (const operation of ["list", "get"] as const) {
+      expect(releaseProcessInputResource.operations[operation]?.operationPolicy).toEqual({
+        risk: "read",
+        retryPolicy: "safe",
+      });
+    }
+    for (const operation of ["create", "update"] as const) {
+      expect(releaseProcessInputResource.operations[operation]?.operationPolicy).toEqual({
+        risk: "medium_write",
+        retryPolicy: "do_not_retry",
+      });
+    }
+  });
+});
+
+describe("release-management direct process executions", () => {
+  const scope = { org_id: "org1", project_id: "proj1" };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+
+  function setup(response: unknown = {}) {
+    const request = vi.fn().mockResolvedValue(response);
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const registry = makeRegistry();
+    return { request, client, registry };
+  }
+
+  it("registers one cohesive execution resource with exact risk and retry policies", () => {
+    expect(Object.keys(releaseProcessExecutionResource.operations)).toEqual(["list", "get", "create"]);
+    expect(Object.keys(releaseProcessExecutionResource.executeActions ?? {})).toEqual(["abort", "trigger_subprocess"]);
+    expect(releaseManagementToolset.resources.map((entry) => entry.resourceType)).not.toContain("release_process_execution_detail");
+    expect(releaseProcessExecutionResource.supportedScopes).toEqual(["account", "org", "project"]);
+    expect(releaseProcessExecutionResource.scopeOptional).toBe(true);
+    expect(releaseProcessExecutionResource.headerBasedScoping).toBe(true);
+    expect(releaseProcessExecutionResource.identifierFields).toEqual(["process_execution_id"]);
+    for (const operation of ["list", "get"] as const) {
+      expect(releaseProcessExecutionResource.operations[operation]?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    }
+    expect(releaseProcessExecutionResource.operations.create?.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
+    for (const action of Object.values(releaseProcessExecutionResource.executeActions ?? {})) {
+      expect(action.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
+    }
+    expect(releaseActivityResource.executeActions?.list_for_process_phase.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+  });
+
+  it("creates a direct execution with exact input fields and camelCase gitBranch", async () => {
+    const response = { identifier: "proc1", executionId: "exec-1", yaml: "inputs: {}" };
+    const { request, client, registry } = setup(response);
+
+    const result = await registry.dispatch(client, "release_process_execution", "create", {
+      ...scope,
+      resource_scope: "project",
+      process_id: "proc1",
+      body: {
+        inputIdentifier: "input1",
+        inputYaml: "global:\n  with:\n    enabled: false\n    retries: 0\n",
+        gitBranch: "feature/process",
+        git_branch: "wrong-casing",
+        ignored: true,
+      },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/execute",
+      params: scopeQuery,
+      body: {
+        inputIdentifier: "input1",
+        inputYaml: "global:\n  with:\n    enabled: false\n    retries: 0\n",
+        gitBranch: "feature/process",
+      },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("omits gitBranch for default-branch execution and requires both input fields", async () => {
+    const { request, client, registry } = setup({ identifier: "proc1", executionId: "exec-1", yaml: "" });
+
+    await registry.dispatch(client, "release_process_execution", "create", {
+      process_id: "proc1",
+      body: { inputIdentifier: "input1", inputYaml: "", git_branch: "must-not-be-sent" },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      params: {},
+      body: { inputIdentifier: "input1", inputYaml: "" },
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("gitBranch");
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("git_branch");
+
+    for (const body of [{ inputYaml: "inputs: {}" }, { inputIdentifier: "input1" }]) {
+      await expect(registry.dispatch(client, "release_process_execution", "create", {
+        process_id: "proc1",
+        body,
+      })).rejects.toThrow(/Missing required fields for release_process_execution/);
+    }
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists history with exact execution, status, time, sort, and snake_case Git filters", async () => {
+    const item = {
+      executionId: "exec-1",
+      processName: "Deploy",
+      processIdentifier: "proc1",
+      processInputIdentifier: "input1",
+      status: "Running",
+      executionType: "PROCESS",
+      createdAt: 0,
+      startedAt: 0,
+    };
+    const { request, client, registry } = setup({
+      content: {
+        content: [item],
+        totalElements: 1,
+        totalPages: 1,
+        size: 25,
+        number: 0,
+        last: false,
+      },
+    });
+
+    const result = await registry.dispatch(client, "release_process_execution", "list", {
+      ...scope,
+      process_id: "proc1",
+      execution_type: "process",
+      status: "running, output_waiting",
+      time_range: " custom ",
+      start_ts: 0,
+      end_ts: 0,
+      git_branch: "feature/history",
+      sort: ["created_at", "desc"],
+      page: 0,
+      size: 25,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/executions",
+      params: {
+        ...scopeQuery,
+        executionType: "PROCESS",
+        statuses: ["RUNNING", "OUTPUT_WAITING"],
+        timeRange: "CUSTOM",
+        startTs: 0,
+        endTs: 0,
+        git_branch: "feature/history",
+        sort: ["created_at", "desc"],
+        page: 0,
+        size: 25,
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [item],
+      total: 1,
+      pagination: { page: 0, size: 25, total_pages: 1, total_elements: 1, last: false },
+    });
+  });
+
+  it("omits timestamps for predefined ranges, rejects incomplete CUSTOM ranges, and preserves empty pages", async () => {
+    const { request, client, registry } = setup({ content: { content: [] } });
+
+    await registry.dispatch(client, "release_process_execution", "list", {
+      process_id: "proc1",
+      time_range: "THIS_MONTH",
+      start_ts: 1,
+      end_ts: 2,
+    });
+    expect(request.mock.calls[0]?.[0].params).toEqual({ timeRange: "THIS_MONTH" });
+
+    for (const filters of [
+      { time_range: "CUSTOM", end_ts: 0 },
+      { time_range: "CUSTOM", start_ts: 0 },
+      { time_range: "CUSTOM", start_ts: null, end_ts: 0 },
+      { time_range: "CUSTOM", start_ts: 0, end_ts: "" },
+    ]) {
+      await expect(registry.dispatch(client, "release_process_execution", "list", {
+        process_id: "proc1",
+        ...filters,
+      })).rejects.toThrow("start_ts and end_ts are required when time_range is CUSTOM");
+    }
+    expect(request).toHaveBeenCalledTimes(1);
+
+    const extract = releaseProcessExecutionResource.operations.list!.responseExtractor!;
+    expect(extract({
+      content: {
+        content: [],
+        totalElements: 0,
+        totalPages: 0,
+        size: 0,
+        number: 0,
+        last: false,
+      },
+    })).toEqual({
+      items: [],
+      total: 0,
+      pagination: { page: 0, size: 0, total_pages: 0, total_elements: 0, last: false },
+    });
+  });
+
+  it("compacts history rows to actionable navigation fields without dropping zero timestamps", () => {
+    const item = {
+      executionId: "exec-1",
+      processName: "Deploy",
+      processIdentifier: "proc1",
+      processInputIdentifier: "input1",
+      status: "Running",
+      executionType: "PROCESS",
+      createdAt: 0,
+      updatedAt: 0,
+      startedAt: 0,
+      endedAt: 0,
+      releaseInfo: { identifier: "release1", version: "1.0.0" },
+      triggeredBy: { name: "User", email: "<REDACTED_EMAIL>", avatar: "large-image-url" },
+      bulkyYaml: "x".repeat(2_000),
+    };
+    const expected = {
+      executionId: "exec-1",
+      processName: "Deploy",
+      processIdentifier: "proc1",
+      processInputIdentifier: "input1",
+      status: "Running",
+      executionType: "PROCESS",
+      createdAt: 0,
+      updatedAt: 0,
+      startedAt: 0,
+      endedAt: 0,
+      releaseInfo: { identifier: "release1", version: "1.0.0" },
+    };
+
+    const compact = compactItems([item], releaseProcessExecutionResource.compactItem)[0];
+    expect(compact).toEqual(expected);
+    expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(item).length / 2);
+  });
+
+  it("gets execution metadata and its YAML snapshot by process_execution_id", async () => {
+    const response = {
+      executionInfo: { executionId: "exec-1", processIdentifier: "proc1", status: "Running", executionType: "PROCESS" },
+      yaml: "process:\n  identifier: proc1\n",
+    };
+    const { request, client, registry } = setup(response);
+
+    const result = await registry.dispatch(client, "release_process_execution", "get", {
+      ...scope,
+      resource_scope: "project",
+      process_execution_id: "exec-1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1",
+      params: scopeQuery,
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("aborts with high-write/no-retry policy and preserves an empty required message", async () => {
+    const response = { status: "SUCCESS" };
+    const { request, client, registry } = setup(response);
+
+    const result = await registry.dispatchExecute(client, "release_process_execution", "abort", {
+      ...scope,
+      resource_scope: "project",
+      process_execution_id: "exec-1",
+      body: { action: "Abort", message: "", ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1/action",
+      params: scopeQuery,
+      body: { action: "Abort", message: "" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+
+    await expect(registry.dispatchExecute(client, "release_process_execution", "abort", {
+      process_execution_id: "exec-1",
+      body: { action: "Abort" },
+    })).rejects.toThrow(/message/);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires task_id and triggers a subprocess with the exact nested body", async () => {
+    const response = { activityExecutionId: "activity-exec-1" };
+    const { request, client, registry } = setup(response);
+    const subprocessInfo = {
+      processIdentifier: "child-process",
+      processInputIdentifier: "child-input",
+      releaseInput: "",
+      output: {},
+    };
+
+    await expect(registry.dispatchExecute(client, "release_process_execution", "trigger_subprocess", {
+      process_execution_id: "exec-1",
+      body: { subprocessInfo },
+    })).rejects.toThrow(/task_id/);
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await registry.dispatchExecute(client, "release_process_execution", "trigger_subprocess", {
+      ...scope,
+      resource_scope: "project",
+      process_execution_id: "exec-1",
+      task_id: "task-ref-1",
+      body: { subprocessInfo, ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1/subprocess/trigger",
+      params: { ...scopeQuery, task_id: "task-ref-1" },
+      body: { subprocessInfo },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("lists process phases with loop-parent and status filters and preserves zero counts", async () => {
+    const { request, client, registry } = setup({
+      process_execution_id: "exec-1",
+      phases: [],
+      total_running_phases: 0,
+    });
+
+    const result = await registry.dispatch(client, "release_execution_phase", "list", {
+      ...scope,
+      process_execution_id: "  exec-1  ",
+      parent_execution_id: "parent-phase-exec-1",
+      status: "RUNNING,PAUSED",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1/phases",
+      params: {
+        ...scopeQuery,
+        parentExecutionId: "parent-phase-exec-1",
+        status: ["RUNNING", "PAUSED"],
+      },
+      body: undefined,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [],
+      total: 0,
+      process_execution_id: "exec-1",
+      total_running_phases: 0,
+    });
+  });
+
+  it("lists paginated process activities with phaseExecutionId, search, status, and falsy pagination", async () => {
+    const { request, client, registry } = setup({
+      content: [],
+      totalElements: 0,
+      totalPages: 0,
+      number: 0,
+      size: 25,
+      numberOfElements: 0,
+      first: false,
+      last: false,
+    });
+
+    const result = await registry.dispatch(client, "release_execution_activity", "list", {
+      ...scope,
+      process_execution_id: "exec-1",
+      search_term: "deploy",
+      phase_execution_id: "phase-exec-1",
+      status: "running, pipeline_waiting_for_user_action",
+      sort_direction: "asc",
+      page: 0,
+      size: 25,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1/activity/list",
+      params: {
+        ...scopeQuery,
+        searchTerm: "deploy",
+        phaseExecutionId: "phase-exec-1",
+        status: ["RUNNING", "PIPELINE_WAITING_FOR_USER_ACTION"],
+        sort: ["start_ts", "asc"],
+        page: 0,
+        size: 25,
+      },
+      body: undefined,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [],
+      total: 0,
+      pagination: {
+        page: 0,
+        size: 25,
+        total_pages: 0,
+        total_elements: 0,
+        number_of_elements: 0,
+        first: false,
+        last: false,
+      },
+    });
+  });
+
+  it("rejects filters belonging to the other activity parent before request I/O", async () => {
+    const { request, client, registry } = setup();
+
+    await expect(registry.dispatch(client, "release_execution_activity", "list", {
+      process_execution_id: "exec-1",
+      activity_type: "MANUAL",
+    })).rejects.toThrow("activity_type not supported with process_execution_id");
+    await expect(registry.dispatch(client, "release_execution_activity", "list", {
+      release_id: "release-1",
+      phase_execution_id: "phase-exec-1",
+    })).rejects.toThrow("phase_execution_id not supported with release_id");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("lists process-phase graph activities with loop, phase execution, and status filters", async () => {
+    const { request, client, registry } = setup({
+      process_execution_id: "exec-1",
+      phase_execution_id: "phase-exec-1",
+      activities: [],
+      total_running_activities: 0,
+    });
+
+    const result = await registry.dispatchExecute(client, "release_execution_activity", "list_for_process_phase", {
+      ...scope,
+      process_execution_id: "exec-1",
+      phase_identifier: "deploy",
+      phase_execution_id: "phase-exec-1",
+      parent_execution_id: "parent-activity-exec-1",
+      status: "RUNNING,FAILED",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1/phase/deploy/activities",
+      params: {
+        ...scopeQuery,
+        phaseExecutionId: "phase-exec-1",
+        parentExecutionId: "parent-activity-exec-1",
+        status: ["RUNNING", "FAILED"],
+      },
+      body: undefined,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [],
+      total: 0,
+      process_execution_id: "exec-1",
+      phase_execution_id: "phase-exec-1",
+      total_running_activities: 0,
+    });
+
+    await expect(registry.dispatchExecute(client, "release_execution_activity", "list_for_process_phase", {
+      process_execution_id: "exec-1",
+    })).rejects.toThrow(/phase_identifier/);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("gets release or process input through the parent-specific paths", async () => {
+    const { request, client, registry } = setup({ process_execution_id: "exec-1", yaml: "inputs: {}" });
+
+    await registry.dispatch(client, "release_input", "get", {
+      ...scope,
+      process_execution_id: "exec-1",
+    });
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1/Input",
+      params: scopeQuery,
+      retryPolicy: "safe",
+    }));
+
+    await registry.dispatch(client, "release_input", "get", {
+      ...scope,
+      release_id: "release-1",
+    });
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: "/gateway/rmg/api/orchestration/execution/releaseInput/release-1",
+      params: scopeQuery,
+    }));
+  });
+
+  it.each([
+    ["release_execution_phase", "list"],
+    ["release_execution_activity", "list"],
+    ["release_input", "get"],
+  ] as const)("requires exactly one parent for %s.%s", async (resourceType, operation) => {
+    const { request, client, registry } = setup();
+
+    await expect(registry.dispatch(client, resourceType, operation, {}))
+      .rejects.toThrow("Exactly one of release_id or process_execution_id is required");
+    await expect(registry.dispatch(client, resourceType, operation, {
+      release_id: "release-1",
+      process_execution_id: "exec-1",
+    })).rejects.toThrow("Exactly one of release_id or process_execution_id is required");
+    for (const field of ["release_id", "process_execution_id"]) {
+      await expect(registry.dispatch(client, resourceType, operation, { [field]: "   " }))
+        .rejects.toThrow(`${field} must be a non-empty string`);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("advertises required create and process-phase parameters through harness_describe", async () => {
+    const server = makePublicToolServer();
+    registerDescribeTool(server, makeRegistry());
+
+    const executionDescription = parseToolResult(await server.call("harness_describe", {
+      resource_type: "release_process_execution",
+    }));
+    const create = executionDescription.operations.find((entry: { operation: string }) => entry.operation === "create");
+    expect(create.paramsSchema.fields).toContainEqual({
+      name: "process_id",
+      required: true,
+      description: "Orchestration process identifier to execute",
+    });
+
+    const activityDescription = parseToolResult(await server.call("harness_describe", {
+      resource_type: "release_execution_activity",
+    }));
+    const action = activityDescription.executeActions.find((entry: { action: string }) => entry.action === "list_for_process_phase");
+    expect(action.paramsSchema.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "phase_identifier", required: true }),
+      expect.objectContaining({ name: "phase_execution_id", required: false }),
+      expect.objectContaining({ name: "parent_execution_id", required: false }),
+    ]));
+  });
+
+  it("merges params.process_id through public harness_create", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ identifier: "proc1", executionId: "exec-1", yaml: "inputs: {}" });
+
+    const result = await server.call("harness_create", {
+      resource_type: "release_process_execution",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+      params: { process_id: "proc1" },
+      body: { inputIdentifier: "input1", inputYaml: "inputs: {}", gitBranch: "feature/create" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process/proc1/execute",
+      params: scopeQuery,
+      body: { inputIdentifier: "input1", inputYaml: "inputs: {}", gitBranch: "feature/create" },
+      retryPolicy: "do_not_retry",
+    }));
+  });
+
+  it("maps resource_id through public harness_get", async () => {
+    const server = makePublicServer();
+    const response = {
+      executionInfo: { executionId: "exec-1", processIdentifier: "proc1", status: "Running", executionType: "PROCESS" },
+      yaml: "process: {}",
+    };
+    server.request.mockResolvedValue(response);
+
+    const result = await server.call("harness_get", {
+      resource_type: "release_process_execution",
+      resource_id: "exec-1",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1",
+      params: scopeQuery,
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(result)).toEqual(response);
+  });
+
+  it("applies default history compaction through public harness_list", async () => {
+    const server = makePublicServer();
+    const item = {
+      executionId: "exec-1",
+      processName: "Deploy",
+      processIdentifier: "proc1",
+      processInputIdentifier: "input1",
+      status: "Running",
+      executionType: "PROCESS",
+      startedAt: 0,
+      triggeredBy: { name: "User", avatar: "large-image-url" },
+      bulkyYaml: "x".repeat(2_000),
+    };
+    server.request.mockResolvedValue({
+      content: {
+        content: [item],
+        totalElements: 1,
+        totalPages: 1,
+        size: 20,
+        number: 0,
+        last: true,
+      },
+    });
+
+    const result = await server.call("harness_list", {
+      resource_type: "release_process_execution",
+      filters: { process_id: "proc1" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    const payload = resultJson(result);
+    expect(payload.total).toBe(1);
+    expect(payload.items).toEqual([{
+      executionId: "exec-1",
+      processName: "Deploy",
+      processIdentifier: "proc1",
+      processInputIdentifier: "input1",
+      status: "Running",
+      executionType: "PROCESS",
+      startedAt: 0,
+    }]);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/proc1/executions",
+      params: {},
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("allows list_for_process_phase through public harness_execute in read-only mode", async () => {
+    const server = makePublicServer({ HARNESS_READ_ONLY: true });
+    server.request.mockResolvedValue({
+      process_execution_id: "exec-1",
+      phase_execution_id: "phase-exec-1",
+      activities: [],
+      total_running_activities: 0,
+    });
+
+    const result = await server.call("harness_execute", {
+      resource_type: "release_execution_activity",
+      action: "list_for_process_phase",
+      resource_id: "exec-1",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+      params: { phase_identifier: "deploy", phase_execution_id: "phase-exec-1" },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/execution/exec-1/phase/deploy/activities",
+      params: { ...scopeQuery, phaseExecutionId: "phase-exec-1" },
+      retryPolicy: "safe",
+    }));
+    expect(resultJson(result)).toEqual({
+      items: [],
+      total: 0,
+      process_execution_id: "exec-1",
+      phase_execution_id: "phase-exec-1",
+      total_running_activities: 0,
+    });
+  });
+});
+
 describe("release-management execution resources", () => {
   it("registers definition and execution resource types", () => {
     expect(releaseManagementToolset.resources.map((r) => r.resourceType)).toEqual(
       expect.arrayContaining([
         "release_process",
+        "release_process_execution",
+        "release_process_input",
         "release_activity",
         "release_execution_phase",
         "release_execution_task",
+        "release_execution_task_comment",
+        "release_execution_event",
         "release_execution_activity",
         "release_execution_phase_output",
         "release_execution_phase_input",
         "release_execution_activity_output",
         "release_input",
         "release_execution_activity_input",
+        "release_environment",
       ]),
     );
   });
@@ -127,34 +1463,55 @@ describe("release-management execution resources", () => {
     expect(input.project_id).toBe("cfgProject");
   });
 
-  it("release_process and release_activity use gateway paths and header scoping", () => {
+  it("definition resources use gateway paths and header scoping", () => {
     expect(releaseProcessResource.headerBasedScoping).toBe(true);
+    expect(releaseProcessInputResource.headerBasedScoping).toBe(true);
     expect(releaseDefinitionActivityResource.headerBasedScoping).toBe(true);
     expect(releaseProcessResource.operations.create?.path).toBe(
       "/gateway/rmg/api/orchestration/process",
     );
   });
 
-  it("release_process has no execute action", () => {
-    expect(releaseProcessResource.executeActions).toBeUndefined();
+  it("definition resources expose only the scoped read-only relationship actions", () => {
+    expect(Object.keys(releaseProcessResource.executeActions ?? {})).toEqual([
+      "get_expanded",
+      "list_attached_release_groups",
+    ]);
+    expect(Object.keys(releaseProcessInputResource.executeActions ?? {})).toEqual(["validate"]);
+    expect(Object.keys(releaseDefinitionActivityResource.executeActions ?? {})).toEqual([
+      "get_inputs",
+      "list_for_process",
+    ]);
+    for (const definition of [releaseProcessResource, releaseProcessInputResource, releaseDefinitionActivityResource]) {
+      for (const action of Object.values(definition.executeActions ?? {})) {
+        expect(action.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+      }
+    }
     expect(releaseProcessResource.executeHint).toBeUndefined();
   });
 
   it("definition resources use rmgYamlEntityExtract instead of passthrough", () => {
     for (const op of ["get", "create", "update"] as const) {
       expect(releaseProcessResource.operations[op]?.responseExtractor).toBe(rmgYamlEntityExtract);
+      expect(releaseProcessInputResource.operations[op]?.responseExtractor).toBe(rmgYamlEntityExtract);
       expect(releaseDefinitionActivityResource.operations[op]?.responseExtractor).toBe(rmgYamlEntityExtract);
     }
     expect(releaseProcessResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
+    expect(releaseProcessInputResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
     expect(releaseDefinitionActivityResource.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
   });
 
-  it("release_execution_phase is list-only with empty identifierFields", () => {
+  it("release_execution_phase is list-only with alternative parent filters", () => {
     expect(releasePhaseResource.operations.get).toBeUndefined();
     expect(releasePhaseResource.identifierFields).toEqual([]);
-    expect(releasePhaseResource.listFilterFields).toContainEqual(
-      expect.objectContaining({ name: "release_id", required: true }),
+    expect(releasePhaseResource.listFilterFields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "release_id" }),
+        expect.objectContaining({ name: "process_execution_id" }),
+      ]),
     );
+    expect(releasePhaseResource.listFilterFields?.find((field) => field.name === "release_id")?.required).not.toBe(true);
+    expect(releasePhaseResource.listFilterFields?.find((field) => field.name === "process_execution_id")?.required).not.toBe(true);
   });
 
   it("release_execution_phase list uses the RMG gateway path", () => {
@@ -177,8 +1534,13 @@ describe("release-management execution resources", () => {
     expect(releaseResource.operations.list?.staticQueryParams).toEqual({ type: "Orchestration" });
     expect(releaseResource.operations.list?.queryParams).toMatchObject({
       search_term: "searchTerm",
-      start_ts: "expectedStartTs",
-      end_ts: "expectedEndTs",
+      time_range: "timeRange",
+      start_ts: "startTs",
+      end_ts: "endTs",
+      status: "status",
+      source: "source",
+      release_group_ids: "releaseGroupIds",
+      type: "type",
     });
   });
 
@@ -207,6 +1569,32 @@ describe("release-management execution resources", () => {
     expect(input.end_ts).toBe(2);
   });
 
+  it("release list preflight omits timestamps for predefined ranges", async () => {
+    const input: Record<string, unknown> = { time_range: "THIS_MONTH", start_ts: 1, end_ts: 2 };
+    await releaseListPreflight({ client: {} as never, input, registry: {} as never });
+    expect(input).not.toHaveProperty("start_ts");
+    expect(input).not.toHaveProperty("end_ts");
+  });
+
+  it("release list preflight requires both CUSTOM timestamps and preserves zero", async () => {
+    const input: Record<string, unknown> = { time_range: " CUSTOM ", start_ts: 0, end_ts: 2 };
+    await releaseListPreflight({ client: {} as never, input, registry: {} as never });
+    expect(input.time_range).toBe("CUSTOM");
+    expect(input.start_ts).toBe(0);
+    expect(input.end_ts).toBe(2);
+
+    for (const invalid of [
+      { time_range: "CUSTOM", end_ts: 2 },
+      { time_range: "CUSTOM", start_ts: 0 },
+      { time_range: "CUSTOM", start_ts: "", end_ts: 2 },
+      { time_range: "CUSTOM", start_ts: null, end_ts: 2 },
+      { time_range: "CUSTOM", start_ts: 0, end_ts: null },
+    ]) {
+      await expect(releaseListPreflight({ client: {} as never, input: invalid, registry: {} as never }))
+        .rejects.toThrow("start_ts and end_ts are required when time_range is CUSTOM");
+    }
+  });
+
   it("release list extractor reads Spring page and legacy releases payloads", () => {
     expect(
       (extractReleaseList({ content: [{ id: "r1" }], totalElements: 7 }) as { items: unknown[]; total: number }),
@@ -216,24 +1604,16 @@ describe("release-management execution resources", () => {
     ).toEqual([{ id: "r2" }]);
   });
 
-  it("release list extractor returns everything when no status filter is passed", () => {
-    const out = extractReleaseList(
-      { content: [{ id: "r1", status: "FAILED" }, { id: "r2", status: "Running" }] },
-      {},
-    ) as { items: unknown[] };
+  it("release list extractor preserves every server item and total", () => {
+    const out = extractReleaseList({
+      content: [{ id: "r1", status: "RUNNING" }, { id: "r2", status: "Failed" }],
+      totalElements: 40,
+    }) as { items: unknown[]; total: number; status_filter?: string; _hint?: string };
     expect(out.items).toHaveLength(2);
-  });
-
-  it("release list extractor matches an explicit status case-insensitively", () => {
-    const out = extractReleaseList(
-      { content: [{ id: "r1", status: "RUNNING" }, { id: "r2", status: "Failed" }], totalElements: 40 },
-      { status: "Running" },
-    ) as { items: Array<{ id: string }>; status_filter: string; total: number; _hint: string };
-    expect(out.items.map((r) => r.id)).toEqual(["r1"]);
-    expect(out.status_filter).toBe("Running");
-    expect(out.total).toBe(1);
-    expect(out._hint).toContain("client-side on this page only");
-    expect(out._hint).toContain("2 unfiltered items");
+    expect(out.total).toBe(40);
+    expect(out.status_filter).toBeUndefined();
+    expect(out._hint).toBeUndefined();
+    expect(extractReleaseList({ content: [], totalElements: 0 })).toEqual({ items: [], total: 0 });
   });
 
   it("release_execution_phase list extractor maps phases to items", () => {
@@ -378,6 +1758,1796 @@ describe("release-management execution resources", () => {
   });
 });
 
+describe("release-management public read dispatch contracts", () => {
+  function makeClient(response: unknown) {
+    const request = vi.fn().mockResolvedValue(response);
+    return {
+      request,
+      client: { account: "test-account", request } as unknown as HarnessClient,
+    };
+  }
+
+  function makeRegistry() {
+    return new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+  }
+
+  it("release.list sends CUSTOM timestamps and all server-side filters and preserves totals", async () => {
+    const { request, client } = makeClient({
+      content: [{ id: "r1", status: "Running" }, { id: "r2", status: "InputWaiting" }],
+      totalElements: 42,
+    });
+
+    const result = await makeRegistry().dispatch(client, "release", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      page: 0,
+      size: 25,
+      search_term: "",
+      time_range: "custom",
+      start_ts: 0,
+      end_ts: 2_000,
+      status: "running, InputWaiting",
+      source: "adhoc",
+      release_group_ids: "group-a,group-b",
+      type: "orchestration",
+    }) as { items: unknown[]; total: number; status_filter?: string; _hint?: string };
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/list",
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        type: "Orchestration",
+        page: 0,
+        size: 25,
+        timeRange: "CUSTOM",
+        startTs: 0,
+        endTs: 2_000,
+        status: ["Running", "InputWaiting"],
+        source: "ADHOC",
+        releaseGroupIds: ["group-a", "group-b"],
+      },
+      body: { scopes: [{ orgIdentifier: "org1", projectIdentifier: "proj1" }] },
+    }));
+    expect(result.items).toHaveLength(2);
+    expect(result.total).toBe(42);
+    expect(result.status_filter).toBeUndefined();
+    expect(result._hint).toBeUndefined();
+  });
+
+  it("release.list sends predefined ranges without timestamps and rejects incomplete CUSTOM ranges", async () => {
+    const { request, client } = makeClient({ content: [], totalElements: 0 });
+    const registry = makeRegistry();
+
+    const result = await registry.dispatch(client, "release", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      time_range: "THIS_MONTH",
+      start_ts: 0,
+      end_ts: 2_000,
+      page: 0,
+      size: 20,
+    }) as { items: unknown[]; total: number };
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/list",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        type: "Orchestration",
+        timeRange: "THIS_MONTH",
+        page: 0,
+        size: 20,
+      },
+      body: { scopes: [{ orgIdentifier: "org1", projectIdentifier: "proj1" }] },
+    }));
+    expect(result).toEqual({ items: [], total: 0 });
+
+    await expect(registry.dispatch(client, "release", "list", {
+      time_range: "CUSTOM",
+      start_ts: 0,
+    })).rejects.toThrow("start_ts and end_ts are required when time_range is CUSTOM");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("release.list keeps days_back compatibility while emitting startTs/endTs", async () => {
+    const now = 1_700_000_000_000;
+    const dateNow = vi.spyOn(Date, "now").mockReturnValue(now);
+    const { request, client } = makeClient({ content: [], totalElements: 0 });
+
+    try {
+      await makeRegistry().dispatch(client, "release", "list", {
+        org_id: "org1",
+        project_id: "proj1",
+        time_range: "",
+        days_back: 90,
+        page: 0,
+        size: 20,
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/list",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        type: "Orchestration",
+        page: 0,
+        size: 20,
+        startTs: now - 90 * 86_400_000,
+        endTs: now + 7 * 86_400_000,
+      },
+      body: { scopes: [{ orgIdentifier: "org1", projectIdentifier: "proj1" }] },
+    }));
+  });
+
+  it("release_process.list repeats processIdentifiers and preserves zero-based pagination", async () => {
+    const { request, client } = makeClient({ content: [], totalElements: 0, totalPages: 0, size: 2, number: 0 });
+
+    await makeRegistry().dispatch(client, "release_process", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      process_identifiers: "account.proc-a,org.proc-b",
+      search_term: "",
+      page: 0,
+      size: 2,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process/summary",
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        processIdentifiers: ["account.proc-a", "org.proc-b"],
+        page: 0,
+        size: 2,
+      },
+      body: undefined,
+    }));
+  });
+
+  it("release_execution_phase.list normalizes status arrays and forwards parentExecutionId", async () => {
+    const { request, client } = makeClient({ release_id: "rel-1", phases: [], total_running_phases: 0 });
+
+    await makeRegistry().dispatch(client, "release_execution_phase", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      release_id: "rel-1",
+      status: "RUNNING,PAUSED",
+      parent_execution_id: "parent-exec-1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/rel-1/phases",
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        status: ["RUNNING", "PAUSED"],
+        parentExecutionId: "parent-exec-1",
+      },
+      body: undefined,
+    }));
+  });
+
+  it("release_execution_activity.list forwards task filters, new statuses, and falsy timestamps", async () => {
+    const { request, client } = makeClient({ content: [], totalElements: 0, number: 0, size: 25 });
+
+    await makeRegistry().dispatch(client, "release_execution_activity", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      release_id: "rel-1",
+      page: 0,
+      size: 25,
+      status: "paused,pipeline_waiting_for_user_action",
+      activity_type: "pipeline,manual",
+      phase_identifier: "",
+      task_user_reference_id: "task-ref-1",
+      start_ts: 0,
+      end_ts: 0,
+      sort_direction: "asc",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/rel-1/execution/activities",
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        page: 0,
+        size: 25,
+        sort: ["start_ts", "asc"],
+        status: ["PAUSED", "PIPELINE_WAITING_FOR_USER_ACTION"],
+        type: ["PIPELINE", "MANUAL"],
+        taskUserReferenceId: "task-ref-1",
+        startTs: 0,
+        endTs: 0,
+      },
+      body: undefined,
+    }));
+  });
+
+  it("keeps all changed list operations read-risk and safely retryable", () => {
+    for (const resource of [releaseResource, releaseProcessResource, releasePhaseResource, releaseActivityResource]) {
+      expect(resource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    }
+  });
+});
+
+describe("release-management harness_list public contracts", () => {
+  function makePublicListServer() {
+    const config = makeConfig({
+      HARNESS_TOOLSETS: "release-management",
+      HARNESS_API_TIMEOUT_MS: 1000,
+      HARNESS_MAX_RETRIES: 0,
+    });
+    const server = makePublicToolServer();
+    registerListTool(server, new Registry(config), new HarnessClient(config));
+    return server;
+  }
+
+  it("maps release filters to the wire and preserves the total with default compaction", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      status: "SUCCESS",
+      data: {
+        content: [{ id: "r1", status: "Running", bulkyDefinition: { phases: [] } }],
+        totalElements: 42,
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    try {
+      const server = makePublicListServer();
+      const result = await server.call("harness_list", {
+        resource_type: "release",
+        org_id: "org1",
+        project_id: "proj1",
+        page: 0,
+        size: 25,
+        filters: {
+          time_range: " custom ",
+          start_ts: 0,
+          end_ts: 2_000,
+          status: "running, InputWaiting",
+          source: "adhoc",
+          release_group_ids: "group-a,group-b",
+          type: "orchestration",
+        },
+      });
+
+      expect(result.isError).toBeUndefined();
+      expect(parseToolResult(result)).toEqual({
+        items: [{ id: "r1", status: "Running" }],
+        total: 42,
+      });
+      const [requestUrl, init] = fetchSpy.mock.calls[0]!;
+      const url = new URL(String(requestUrl));
+      expect(url.pathname).toBe("/gateway/rmg/api/release/list");
+      expect(url.searchParams.get("timeRange")).toBe("CUSTOM");
+      expect(url.searchParams.get("startTs")).toBe("0");
+      expect(url.searchParams.get("endTs")).toBe("2000");
+      expect(url.searchParams.getAll("status")).toEqual(["Running", "InputWaiting"]);
+      expect(url.searchParams.getAll("releaseGroupIds")).toEqual(["group-a", "group-b"]);
+      expect(url.searchParams.get("source")).toBe("ADHOC");
+      expect(url.searchParams.get("type")).toBe("Orchestration");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        scopes: [{ orgIdentifier: "org1", projectIdentifier: "proj1" }],
+      });
+
+      for (const filters of [
+        { time_range: "CUSTOM", start_ts: null, end_ts: 2_000 },
+        { time_range: "CUSTOM", start_ts: 0, end_ts: null },
+      ]) {
+        const invalid = await server.call("harness_list", { resource_type: "release", filters });
+        expect(invalid.isError).toBe(true);
+        expect(invalid.content[0]!.text).toContain("start_ts and end_ts are required when time_range is CUSTOM");
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("passes process_identifiers through harness_list as repeated wire keys", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      content: [{ identifier: "proc-a", name: "Process A", yaml: "process: {}" }],
+      totalElements: 1,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    try {
+      const result = await makePublicListServer().call("harness_list", {
+        resource_type: "release_process",
+        org_id: "org1",
+        project_id: "proj1",
+        page: 0,
+        size: 2,
+        filters: { process_identifiers: "account.proc-a,org.proc-b" },
+      });
+
+      expect(result.isError).toBeUndefined();
+      expect(parseToolResult(result)).toEqual({
+        items: [{ identifier: "proc-a", name: "Process A" }],
+        total: 1,
+      });
+      const url = new URL(String(fetchSpy.mock.calls[0]![0]));
+      expect(url.pathname).toBe("/gateway/rmg/api/orchestration/process/summary");
+      expect(url.searchParams.getAll("processIdentifiers")).toEqual(["account.proc-a", "org.proc-b"]);
+      expect(url.searchParams.get("page")).toBe("0");
+      expect(url.searchParams.get("size")).toBe("2");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe("release lifecycle and environment monitoring", () => {
+  it("creates an ad hoc release with exact Git, falsy, and project-scope serialization", async () => {
+    const response = { id: "release-uuid", identifier: "release-1" };
+    const { client, request } = makeClient(response);
+    const body = {
+      processIdentifier: "process-1",
+      processInputIdentifier: "input-1",
+      processGitBranch: "release-branch",
+      name: "Release 1",
+      version: "1.0.0",
+      identifier: "release-1",
+      description: "",
+      expectedStartTs: 0,
+      expectedEndTs: 1000,
+      autoExecuteOnSchedule: false,
+      color: "",
+      tags: {},
+      ignored: "not-in-openapi",
+    };
+
+    const result = await makeRegistry().dispatch(client, "release", "create", {
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      body,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/adhoc",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: {
+        processIdentifier: "process-1",
+        processInputIdentifier: "input-1",
+        processGitBranch: "release-branch",
+        name: "Release 1",
+        version: "1.0.0",
+        identifier: "release-1",
+        description: "",
+        expectedStartTs: 0,
+        expectedEndTs: 1000,
+        autoExecuteOnSchedule: false,
+        color: "",
+        tags: {},
+      },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("omits processGitBranch for inline creation and applies configured scope defaults", async () => {
+    const { client, request } = makeClient();
+    const body = {
+      processIdentifier: "inline-process",
+      name: "Inline release",
+      version: "2.0.0",
+      identifier: "inline-release",
+      expectedStartTs: 100,
+      expectedEndTs: 200,
+    };
+
+    await makeRegistry().dispatch(client, "release", "create", { body });
+
+    expect(request.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      params: { orgIdentifier: "default", projectIdentifier: "test-project" },
+      body,
+      headerBasedScoping: true,
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("processGitBranch");
+  });
+
+  it("updates at account scope and never emits immutable processGitBranch", async () => {
+    const response = { id: "release-uuid", yaml: "release: {}" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatch(client, "release", "update", {
+      release_id: "release-1-2.0.0-slug",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      body: {
+        yaml: "release: {}",
+        startTs: 0,
+        duration: "",
+        processIdentifier: "",
+        processInputIdentifier: "input-2",
+        processGitBranch: "must-not-be-sent",
+        ignored: true,
+      },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/release/release-1-2.0.0-slug",
+      params: {},
+      body: {
+        yaml: "release: {}",
+        startTs: 0,
+        duration: "",
+        processIdentifier: "",
+        processInputIdentifier: "input-2",
+      },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("processGitBranch");
+    expect(result).toEqual(response);
+  });
+
+  it("keeps release GET account-only even when org/project are supplied", async () => {
+    const { client, request } = makeClient({ releaseInfo: { id: "release-uuid" }, yaml: "release: {}" });
+
+    await makeRegistry().dispatch(client, "release", "get", {
+      release_id: "release-uuid",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-uuid",
+      params: {},
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("deletes only with destructive/no-retry policy and documents state restrictions", async () => {
+    const { client, request } = makeClient(null);
+    const spec = releaseResource.operations.delete!;
+
+    const result = await makeRegistry().dispatch(client, "release", "delete", {
+      release_id: "release-uuid",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/release/release-uuid",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(spec.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+    expect(spec.description).toContain("Scheduled or InputWaiting");
+    expect(spec.description).toContain("Running or Paused");
+    expect(spec.description).toContain("stub release group");
+    expect(result).toEqual({ deleted: true });
+  });
+
+  it("starts a release with exact releaseInputYaml and a raw response", async () => {
+    const response = { identifier: "release-1", yaml: "global: {}", executionId: "execution-1" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "start", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      body: { releaseInputYaml: "global:\n  with:\n    env: qa\n", ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/execution/startRelease/release-1",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: { releaseInputYaml: "global:\n  with:\n    env: qa\n" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("aborts through the release action with an empty reason preserved", async () => {
+    const response = { id: "release-1", status: "Aborted", interruptedExecutionId: "execution-1" };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "action", {
+      release_id: "release-1",
+      org_id: "org-1",
+      project_id: "project-1",
+      body: { action: "Abort", message: "", ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/release-1/action",
+      params: { orgIdentifier: "org-1", projectIdentifier: "project-1" },
+      body: { action: "Abort", message: "" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("requires task_id before triggering a subprocess", async () => {
+    const { client, request } = makeClient();
+
+    await expect(makeRegistry().dispatchExecute(client, "release", "trigger_subprocess", {
+      release_id: "release-1",
+      body: {
+        subprocessInfo: {
+          processIdentifier: "child-process",
+          processInputIdentifier: "child-input",
+          releaseInput: "",
+          output: {},
+        },
+      },
+    })).rejects.toThrow(/task_id/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("triggers a subprocess with required task_id and exact body", async () => {
+    const response = { activityExecutionId: "activity-execution-1" };
+    const { client, request } = makeClient(response);
+    const subprocessInfo = {
+      processIdentifier: "child-process",
+      processInputIdentifier: "child-input",
+      releaseInput: "",
+      output: {},
+    };
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "trigger_subprocess", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      task_id: "task-reference-1",
+      body: { subprocessInfo, ignored: true },
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/release-1/subprocess/trigger",
+      params: {
+        orgIdentifier: "org-1",
+        projectIdentifier: "project-1",
+        task_id: "task-reference-1",
+      },
+      body: { subprocessInfo },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("requires activity time bounds and preserves zero bounds, zero limit, filters, and cursor", async () => {
+    const response = { activities: [], nextRequest: { cursor: "next" }, last: false };
+    const { client, request } = makeClient(response);
+    const registry = makeRegistry();
+
+    await expect(registry.dispatchExecute(client, "release", "list_activities", {
+      release_id: "release-1",
+    })).rejects.toThrow(/start_ts, end_ts/);
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await registry.dispatchExecute(client, "release", "list_activities", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "org-1",
+      project_id: "project-1",
+      start_ts: 0,
+      end_ts: 0,
+      limit: 0,
+      cursor: "cursor-1",
+      status: ["RUNNING", "FAILED"],
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/activities",
+      params: {
+        orgIdentifier: "org-1",
+        projectIdentifier: "project-1",
+        startTs: 0,
+        endTs: 0,
+        limit: 0,
+        cursor: "cursor-1",
+        status: ["RUNNING", "FAILED"],
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("gets the account-only environment dashboard with exact filters", async () => {
+    const response = { environments: [{ identifier: "prod", infrastructures: [], clusters: [] }] };
+    const { client, request } = makeClient(response);
+
+    const result = await makeRegistry().dispatchExecute(client, "release", "environment_dashboard", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      search_term: "prod",
+      environment_identifiers: ["prod", "qa"],
+      infrastructure_identifiers: ["infra-1"],
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/environmentDashboard",
+      params: {
+        searchTerm: "prod",
+        environmentIdentifiers: ["prod", "qa"],
+        infrastructureIdentifiers: ["infra-1"],
+      },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual(response);
+  });
+
+  it("lists release environments at account scope with cursor/search and compact items", async () => {
+    const { client, request } = makeClient({
+      environments: [{ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1", extra: "drop" }],
+      nextRequest: { cursor: "cursor-2" },
+      last: false,
+    });
+
+    const result = await makeRegistry().dispatch(client, "release_environment", "list", {
+      release_id: "release-1",
+      resource_scope: "project",
+      org_id: "must-not-be-sent",
+      project_id: "must-not-be-sent",
+      cursor: "cursor-1",
+      limit: 0,
+      search_term: "prod",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release-1/environments",
+      params: { cursor: "cursor-1", limit: 0, searchTerm: "prod" },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1", extra: "drop" }],
+      total: 1,
+      total_scope: "current_page",
+      _hint: expect.stringContaining("does not return a release-wide total"),
+      pagination: { cursor: "cursor-1", next_cursor: "cursor-2", last: false },
+    });
+    expect(releaseEnvironmentResource.compactItem?.({
+      identifier: "prod",
+      orgIdentifier: "",
+      projectIdentifier: "project-1",
+      extra: "drop",
+    })).toEqual({ identifier: "prod", orgIdentifier: "", projectIdentifier: "project-1" });
+  });
+
+  it("normalizes an empty environment cursor page", () => {
+    expect(releaseEnvironmentListExtract({ environments: [], last: true }, {})).toEqual({
+      items: [],
+      total: 0,
+      total_scope: "current_page",
+      _hint: expect.stringContaining("does not return a release-wide total"),
+      pagination: { cursor: undefined, next_cursor: undefined, last: true },
+    });
+  });
+
+  it("pins lifecycle risk and retry policies", () => {
+    expect(releaseResource.operations.create?.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
+    expect(releaseResource.operations.update?.operationPolicy).toEqual({ risk: "medium_write", retryPolicy: "do_not_retry" });
+    for (const action of ["start", "action", "trigger_subprocess"] as const) {
+      expect(releaseResource.executeActions?.[action]?.operationPolicy).toEqual({
+        risk: "high_write",
+        retryPolicy: "do_not_retry",
+      });
+    }
+    for (const action of ["list_activities", "environment_dashboard"] as const) {
+      expect(releaseResource.executeActions?.[action]?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    }
+    expect(releaseEnvironmentResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+  });
+});
+
+describe("release lifecycle public tool paths", () => {
+  const createBody = {
+    processIdentifier: "process-1",
+    name: "Release 1",
+    version: "1.0.0",
+    identifier: "release-1",
+    expectedStartTs: 100,
+    expectedEndTs: 200,
+    autoExecuteOnSchedule: false,
+  };
+
+  it("harness_create applies configured scope defaults", async () => {
+    const server = makePublicServer();
+    const result = await server.call("harness_create", { resource_type: "release", body: createBody });
+    expect(result.isError).toBeUndefined();
+    expect(server.request.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/release/adhoc",
+      params: { orgIdentifier: "default", projectIdentifier: "test-project" },
+    }));
+  });
+
+  it("harness_create does not auto-approve scheduling-capable creation as a medium write", async () => {
+    const server = makePublicServer({ HARNESS_AUTO_APPROVE_RISK: "medium_write" });
+    const result = await server.call("harness_create", { resource_type: "release", body: createBody }, false);
+    expect(confirmationMessage(result)).toContain("Create release?");
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("public approval prompts identify lifecycle targets and the delete cascade", async () => {
+    const server = makePublicServer();
+    const cases = [
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release",
+          action: "start",
+          params: { release_id: "release-1" },
+          body: { releaseInputYaml: "global: {}\n" },
+        },
+        expected: "Starts execution for release \"release-1\"",
+      },
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release",
+          action: "action",
+          params: { release_id: "release-1" },
+          body: { action: "Abort", message: "stop" },
+        },
+        expected: "Aborts release \"release-1\"",
+      },
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release",
+          action: "trigger_subprocess",
+          params: { release_id: "release-1", task_id: "task-1" },
+          body: {
+            subprocessInfo: {
+              processIdentifier: "child-process",
+              processInputIdentifier: "child-input",
+              releaseInput: "global: {}\n",
+              output: {},
+            },
+          },
+        },
+        expected: "Triggers a subprocess for release \"release-1\" from task \"task-1\"",
+      },
+      {
+        tool: "harness_delete",
+        args: { resource_type: "release", params: { release_id: "release-1" } },
+        expected: "ADHOC also deletes its stub release group",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const result = await server.call(testCase.tool, testCase.args, false);
+      expect(confirmationMessage(result)).toContain(testCase.expected);
+      expect(confirmationMessage(result)).toContain("release-1");
+    }
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("harness_list applies environment compaction and preserves cursor semantics", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      environments: [{ identifier: "prod", orgIdentifier: "org-1", projectIdentifier: "project-1", extra: "drop" }],
+      nextRequest: { cursor: "cursor-2" },
+      last: false,
+    });
+    const result = await server.call("harness_list", {
+      resource_type: "release_environment",
+      filters: { release_id: "release-1", limit: 1 },
+    });
+    expect(result.isError).toBeUndefined();
+    expect(parseToolResult(result)).toEqual({
+      items: [{ identifier: "prod", orgIdentifier: "org-1", projectIdentifier: "project-1" }],
+      total: 1,
+      total_scope: "current_page",
+      _hint: expect.stringContaining("does not return a release-wide total"),
+      pagination: { next_cursor: "cursor-2", last: false },
+    });
+  });
+
+  it("harness_update previews and applies YAML patches with all required PUT fields", async () => {
+    const server = makePublicServer();
+    server.request.mockImplementation(async (options: { method: string }) => {
+      if (options.method === "GET") {
+        return {
+          releaseInfo: {
+            id: "release-1",
+            expectedStartTs: 1234,
+            processIdentifier: "process-1",
+            processInputIdentifier: "input-1",
+            processGitBranch: "immutable-branch",
+          },
+          yaml: "identifier: release-1\ndescription: old\ncadence:\n  duration: 2h\n",
+        };
+      }
+      return { id: "release-1" };
+    });
+    const patches = [{ op: "set", target: "root", field: "description", value: "new" }];
+
+    const preview = await server.call("harness_update", {
+      resource_type: "release",
+      resource_id: "release-1",
+      dry_run: true,
+      patches,
+    });
+    expect(preview.isError).toBeUndefined();
+    expect(parseToolResult(preview).status).toBe("ready");
+    expect(server.request).toHaveBeenCalledTimes(1);
+
+    const applied = await server.call("harness_update", {
+      resource_type: "release",
+      resource_id: "release-1",
+      patches,
+    });
+    expect(applied.isError).toBeUndefined();
+    expect(server.request).toHaveBeenCalledTimes(3);
+    const put = server.request.mock.calls[2]?.[0];
+    expect(put).toEqual(expect.objectContaining({ method: "PUT", path: "/gateway/rmg/api/release/release-1", params: {} }));
+    expect(put.body).toEqual({
+      yaml: "identifier: release-1\ndescription: new\ncadence:\n  duration: 2h\n",
+      startTs: 1234,
+      duration: "2h",
+      processIdentifier: "process-1",
+      processInputIdentifier: "input-1",
+    });
+    expect(put.body).not.toHaveProperty("processGitBranch");
+  });
+});
+
+describe("release-management governance resources", () => {
+  it("registers release groups, conflicts, and freezes with explicit risk and retry policies", () => {
+    expect(releaseGroupResource.operations.list?.responseExtractor).toBe(springPageExtract);
+    expect(releaseConflictResource.operations.list?.responseExtractor).toBe(springPageExtract);
+    expect(releaseGroupResource.operations.delete?.responseExtractor).toBe(releaseGroupDeleteExtract);
+    expect(releaseConflictResource.supportedScopes).toEqual(["account"]);
+    expect(releaseGroupResource.codeSpec?.writeShape).toMatchObject({
+      carryFields: ["processIdentifier", "processInputIdentifier"],
+    });
+    expect(releaseGroupResource.operations.create?.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseGroupResource.operations.update?.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseGroupResource.operations.delete?.operationPolicy).toEqual({
+      risk: "destructive",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseGroupResource.executeActions?.set_auto_execute_on_schedule.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseConflictResource.operations.update?.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseGroupResource.executeActions?.list_components.operationPolicy).toEqual({
+      risk: "read",
+      retryPolicy: "safe",
+    });
+  });
+
+  it("advertises each release group status once through harness_describe", async () => {
+    const server = makePublicServer();
+    const definition = parseToolResult(await server.call("harness_describe", { resource_type: "release_group" }));
+    const statuses = definition.listFilterFields.find((field: { name: string }) => field.name === "status").enum;
+
+    expect(statuses).toEqual(["Running", "Success", "Failed", "Scheduled", "Paused", "Aborted", "InputWaiting"]);
+    expect(new Set(statuses).size).toBe(statuses.length);
+  });
+
+  it("rejects org/project scope metadata for account-only conflicts before dispatch", async () => {
+    const { request, client, registry } = governanceSetup();
+    await expect(registry.dispatch(client, "release_conflict", "list", {
+      release_group_id: "rg-1",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+    })).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("dispatches release_group list with exact filters, repeated arrays, pagination, and header scoping", async () => {
+    const { request, client, registry } = governanceSetup({
+      content: [{ id: "rg-1", autoExecuteOnSchedule: false }],
+      totalElements: 8,
+    });
+
+    const result = await registry.dispatch(client, "release_group", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      search_term: "weekly",
+      status: ["Running", "Scheduled"],
+      type: "Orchestration",
+      page: 2,
+      size: 25,
+      sort: ["name", "asc"],
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/releaseGroup/summary",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        searchTerm: "weekly",
+        status: ["Running", "Scheduled"],
+        type: "Orchestration",
+        page: 2,
+        size: 25,
+        sort: ["name", "asc"],
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({ items: [{ id: "rg-1", autoExecuteOnSchedule: false }], total: 8 });
+  });
+
+  it("dispatches release_group get with an encoded ID and scoped query", async () => {
+    const response = {
+      yaml: "releaseGroup:\n  identifier: weekly",
+      processIdentifier: "deploy",
+      processInputIdentifier: "prod",
+      processGitBranch: "release/1",
+      autoExecuteOnSchedule: false,
+    };
+    const { request, client, registry } = governanceSetup(response);
+
+    await expect(registry.dispatch(client, "release_group", "get", {
+      release_group_id: "group/1",
+      org_id: "org1",
+      project_id: "proj1",
+    })).resolves.toEqual(response);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/releaseGroup/group%2F1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("dispatches release_group create with all process references including the remote Git branch", async () => {
+    const { request, client, registry } = governanceSetup({ id: "rg-1", yaml: "group: yaml" });
+    const body = {
+      yaml: "group: yaml",
+      processIdentifier: "deploy",
+      processInputIdentifier: "prod-input",
+      processGitBranch: "release/1",
+    };
+
+    await registry.dispatch(client, "release_group", "create", {
+      org_id: "org1",
+      project_id: "proj1",
+      body,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/releaseGroup",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    const branch = releaseGroupResource.operations.create?.bodySchema?.fields.find(
+      (field) => field.name === "processGitBranch",
+    );
+    expect(branch?.description).toContain("required when that process is stored in Git");
+  });
+
+  it("dispatches full PUT update without inventing processGitBranch when it is omitted", async () => {
+    const { request, client, registry } = governanceSetup({ id: "rg-1", yaml: "group: updated" });
+    const body = {
+      yaml: "group: updated",
+      processIdentifier: "deploy",
+      processInputIdentifier: "prod-input",
+    };
+
+    await registry.dispatch(client, "release_group", "update", {
+      release_group_id: "rg-1",
+      org_id: "org1",
+      project_id: "proj1",
+      body,
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/releaseGroup/rg-1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(request.mock.calls[0]?.[0].body).not.toHaveProperty("processGitBranch");
+    expect(releaseGroupResource.operations.update?.bodySchema?.description).toContain("preserve its current branch");
+  });
+
+  it("rejects empty release group YAML before issuing a write", async () => {
+    const { request, client, registry } = governanceSetup();
+    await expect(registry.dispatch(client, "release_group", "create", { body: { yaml: "" } }))
+      .rejects.toThrow("body.yaml is required");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-string process references before issuing release-group writes", async () => {
+    const { request, client, registry } = governanceSetup();
+    for (const field of ["processIdentifier", "processInputIdentifier", "processGitBranch"]) {
+      await expect(registry.dispatch(client, "release_group", "create", {
+        body: { yaml: "group: yaml", [field]: 42 },
+      })).rejects.toThrow(`body.${field} must be a string`);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("dispatches release_group delete through the shared RMG delete helper", async () => {
+    const { request, client, registry } = governanceSetup({ data: true });
+
+    await expect(registry.dispatch(client, "release_group", "delete", {
+      release_group_id: "rg-1",
+      org_id: "org1",
+      project_id: "proj1",
+    })).resolves.toEqual({ deleted: true });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/releaseGroup/rg-1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+  });
+
+  it("dispatches the partial auto-execution PATCH with false preserved and rejects missing or non-boolean values", async () => {
+    const { request, client, registry } = governanceSetup({ id: "rg-1", autoExecuteOnSchedule: false });
+    const input = {
+      release_group_id: "rg-1",
+      org_id: "org1",
+      project_id: "proj1",
+      body: { autoExecuteOnSchedule: false },
+    };
+
+    await registry.dispatchExecute(client, "release_group", "set_auto_execute_on_schedule", input);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PATCH",
+      path: "/gateway/rmg/api/releaseGroup/rg-1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body: { autoExecuteOnSchedule: false },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    await expect(registry.dispatchExecute(client, "release_group", "set_auto_execute_on_schedule", {
+      ...input,
+      body: {},
+    })).rejects.toThrow("body.autoExecuteOnSchedule is required");
+    await expect(registry.dispatchExecute(client, "release_group", "set_auto_execute_on_schedule", {
+      ...input,
+      body: { autoExecuteOnSchedule: "false" },
+    })).rejects.toThrow("must be a boolean");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches list_components with account-only scope even when org and project are supplied", async () => {
+    const response = { components: [{ orgIdentifier: "org1", projectIdentifier: "proj1", services: { filterType: "All" } }] };
+    const { request, client, registry } = governanceSetup(response);
+
+    await expect(registry.dispatchExecute(client, "release_group", "list_components", {
+      release_group_id: "rg-1",
+      org_id: "org1",
+      project_id: "proj1",
+    })).resolves.toEqual(response);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/releaseGroup/rg-1/components",
+      params: {},
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("dispatches account-only conflict list with arrays and page parameters while preserving release arrays", async () => {
+    const conflict = {
+      planExecutionId: "exec-1",
+      status: "Conflict",
+      releaseInfoList: [{ releaseId: "rel-1", recommended: false }],
+    };
+    const { request, client, registry } = governanceSetup({ content: [conflict], totalElements: 4, last: false });
+
+    const result = await registry.dispatch(client, "release_conflict", "list", {
+      release_group_id: "rg-1",
+      conflict_status: ["Conflict", "None"],
+      page: 1,
+      size: 2,
+      sort: ["createdAt", "desc"],
+      org_id: "must-not-leak",
+      project_id: "must-not-leak",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/releaseGroup/rg-1/conflicts",
+      params: {
+        conflictStatus: ["Conflict", "None"],
+        page: 1,
+        size: 2,
+        sort: ["createdAt", "desc"],
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({ items: [conflict], total: 4 });
+    expect((result as { items: Array<typeof conflict> }).items[0]?.releaseInfoList[0]?.recommended).toBe(false);
+  });
+
+  it("dispatches account-only conflict update with required fields and preserves empty comments", async () => {
+    const { request, client, registry } = governanceSetup({ success: true, executionId: "exec-1" });
+    const input = {
+      execution_id: "exec-1",
+      org_id: "must-not-leak",
+      project_id: "must-not-leak",
+      body: { releaseId: "rel-1", type: "Hotfix", comments: "" },
+    };
+
+    await registry.dispatch(client, "release_conflict", "update", input);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/conflicts/exec-1",
+      params: {},
+      body: { releaseId: "rel-1", type: "Hotfix", comments: "" },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    await expect(registry.dispatch(client, "release_conflict", "update", {
+      ...input,
+      body: { releaseId: "rel-1" },
+    })).rejects.toThrow("body.type is required");
+    await expect(registry.dispatch(client, "release_conflict", "update", {
+      ...input,
+      body: { releaseId: "rel-1", type: "Orchestration" },
+    })).rejects.toThrow("must be one of");
+    await expect(registry.dispatch(client, "release_conflict", "update", {
+      ...input,
+      body: { releaseId: "rel-1", type: "Hotfix", comments: 0 },
+    })).rejects.toThrow("body.comments must be a string");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches freeze list with a zero epoch range, validated limit, and cursor propagation", async () => {
+    const { request, client, registry } = governanceSetup({
+      freezes: [{ identifier: "freeze-1", expectedStartTs: 0, expectedEndTs: 0 }],
+      nextRequest: { cursor: "next-cursor", limit: 1 },
+      last: false,
+    });
+
+    const result = await registry.dispatch(client, "release_freeze", "list", {
+      org_id: "org1",
+      project_id: "proj1",
+      start_time: 0,
+      end_time: 0,
+      limit: 1,
+      cursor: "current-cursor",
+    });
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/freeze/list",
+      params: {
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        startTime: 0,
+        endTime: 0,
+        limit: 1,
+        cursor: "current-cursor",
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(result).toEqual({
+      items: [{ identifier: "freeze-1", expectedStartTs: 0, expectedEndTs: 0 }],
+      total: undefined,
+      pagination: { cursor: "current-cursor", next_cursor: "next-cursor", last: false },
+    });
+  });
+
+  it("rejects missing or inverted freeze ranges and invalid limits including zero", async () => {
+    const { request, client, registry } = governanceSetup();
+    const invalidInputs = [
+      { end_time: 10 },
+      { start_time: 11, end_time: 10 },
+      { start_time: 0, end_time: 10, limit: 0 },
+      { start_time: 0, end_time: 10, limit: 501 },
+      { start_time: 0, end_time: 10, limit: 1.5 },
+    ];
+
+    for (const input of invalidInputs) {
+      await expect(registry.dispatch(client, "release_freeze", "list", input)).rejects.toThrow();
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("dispatches freeze get with its identifier and scope", async () => {
+    const response = {
+      freeze_identifier: "freeze/1",
+      entities: { services: ["__ALL__"], environments: [], pipelines: ["deploy"] },
+      expectedStartTs: 0,
+    };
+    const { request, client, registry } = governanceSetup(response);
+
+    await expect(registry.dispatch(client, "release_freeze", "get", {
+      freeze_identifier: "freeze/1",
+      org_id: "org1",
+      project_id: "proj1",
+    })).resolves.toEqual(response);
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/freeze/details/freeze%2F1",
+      params: { orgIdentifier: "org1", projectIdentifier: "proj1" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("handles empty freeze responses and compacts governance items without dropping false or zero values", () => {
+    expect(releaseFreezeListExtract({})).toEqual({
+      items: [],
+      total: undefined,
+      pagination: { cursor: undefined, next_cursor: undefined, last: undefined },
+    });
+    expect(releaseFreezeListExtract({
+      freezes: [{ identifier: "freeze-1" }],
+      nextRequest: { cursor: "ignore-on-terminal-page" },
+      last: true,
+    })).toEqual({
+      items: [{ identifier: "freeze-1" }],
+      total: 1,
+      pagination: { cursor: undefined, next_cursor: undefined, last: true },
+    });
+
+    const group = compactItems([{
+      id: "rg-1",
+      identifier: "weekly",
+      name: "Weekly",
+      autoExecuteOnSchedule: false,
+      cadence: { frequency: "Weekly" },
+      components: [{ services: ["large-list"] }],
+    }], releaseGroupResource.compactItem)[0];
+    expect(group).toMatchObject({ autoExecuteOnSchedule: false, cadence: { frequency: "Weekly" } });
+    expect(group).not.toHaveProperty("components");
+
+    const conflict = compactItems([{
+      planExecutionId: "exec-1",
+      status: "Conflict",
+      releaseInfoList: [{ releaseId: "rel-1", recommended: false }],
+      executionStatus: "FAILED",
+      internalDetail: "drop",
+    }], releaseConflictResource.compactItem)[0];
+    expect(conflict).toMatchObject({ executionStatus: "FAILED" });
+    expect(conflict).not.toHaveProperty("internalDetail");
+
+    const freeze = compactItems([{
+      identifier: "freeze-1",
+      name: "Freeze",
+      expectedStartTs: 0,
+      expectedEndTs: 0,
+      internalDetail: "drop",
+    }], releaseFreezeResource.compactItem)[0];
+    expect(freeze).toMatchObject({ expectedStartTs: 0, expectedEndTs: 0 });
+    expect(freeze).not.toHaveProperty("internalDetail");
+  });
+});
+
+describe("release-management governance public tools", () => {
+  it("applies public list defaults and compaction without ambient scope or invented cursor totals", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({
+        content: [{ id: "rg-1", autoExecuteOnSchedule: false, components: [{ services: ["large-list"] }] }],
+        totalElements: 1,
+      })
+      .mockResolvedValueOnce({
+        freezes: [{ identifier: "freeze-1", expectedStartTs: 0, expectedEndTs: 0 }],
+        nextRequest: { cursor: "next-cursor" },
+        last: false,
+      });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+    const server = publicToolServer();
+    const { registerListTool } = await import("../../../src/tools/harness-list.js");
+    registerListTool(server, registry, client);
+
+    const groups = parseToolResult(await server.call("harness_list", { resource_type: "release_group" }));
+    expect(groups.total).toBe(1);
+    expect(groups.items[0]).toMatchObject({ id: "rg-1", autoExecuteOnSchedule: false });
+    expect(groups.items[0]).not.toHaveProperty("components");
+    expect(request.mock.calls[0]?.[0]).toMatchObject({
+      path: "/gateway/rmg/api/releaseGroup/summary",
+      params: { page: 0, size: 20 },
+    });
+    expect(request.mock.calls[0]?.[0].params).not.toHaveProperty("orgIdentifier");
+    expect(request.mock.calls[0]?.[0].params).not.toHaveProperty("projectIdentifier");
+
+    const freezes = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_freeze",
+      filters: { start_time: 0, end_time: 0 },
+    }));
+    expect(freezes).not.toHaveProperty("total");
+    expect(freezes.pagination).toMatchObject({ next_cursor: "next-cursor", last: false });
+    expect(request.mock.calls[1]?.[0]).toMatchObject({
+      path: "/gateway/rmg/api/freeze/list",
+      params: { startTime: 0, endTime: 0, limit: 20 },
+    });
+    expect(request.mock.calls[1]?.[0].params).not.toHaveProperty("orgIdentifier");
+    expect(request.mock.calls[1]?.[0].params).not.toHaveProperty("projectIdentifier");
+  });
+
+  it("shows the requested auto-execution value in each public approval prompt", async () => {
+    const request = vi.fn();
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = publicToolServer("none");
+    const { registerExecuteTool } = await import("../../../src/tools/harness-execute.js");
+    registerExecuteTool(server, registry, client, config);
+
+    for (const value of [false, true]) {
+      const prompt = await server.call("harness_execute", {
+        resource_type: "release_group",
+        action: "set_auto_execute_on_schedule",
+        resource_id: "rg-1",
+        body: { autoExecuteOnSchedule: value },
+      });
+      expect(confirmationMessage(prompt)).toContain(`autoExecuteOnSchedule=${value}`);
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("preserves process references during public YAML patches and keeps org-only writes at org scope", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({
+        yaml: "releaseGroup:\n  identifier: weekly\n  name: Weekly\n",
+        processIdentifier: "deploy",
+        processInputIdentifier: "prod-input",
+        processGitBranch: "release/1",
+      })
+      .mockResolvedValueOnce({ id: "rg-1" });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = publicToolServer();
+    const { registerUpdateTool } = await import("../../../src/tools/harness-update.js");
+    registerUpdateTool(server, registry, client, config);
+
+    const result = await server.call("harness_update", {
+      resource_type: "release_group",
+      resource_id: "rg-1",
+      org_id: "org1",
+      confirm: true,
+      patches: [{ op: "set", target: "root", field: "name", value: "Renamed" }],
+    });
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const call of request.mock.calls) {
+      expect(call[0].params).toEqual({ orgIdentifier: "org1" });
+    }
+    const update = request.mock.calls[1]?.[0];
+    expect(update.method).toBe("PUT");
+    expect(update.path).toBe("/gateway/rmg/api/releaseGroup/rg-1");
+    expect(update.body.yaml).toContain("name: Renamed");
+    expect(update.body).toMatchObject({
+      processIdentifier: "deploy",
+      processInputIdentifier: "prod-input",
+    });
+    expect(update.body).not.toHaveProperty("processGitBranch");
+  });
+
+  it("returns a public tool error instead of deleted=true when release-group deletion returns false", async () => {
+    const request = vi.fn().mockResolvedValue({ data: false });
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = publicToolServer();
+    const { registerDeleteTool } = await import("../../../src/tools/harness-delete.js");
+    registerDeleteTool(server, registry, client, config);
+
+    const result = await server.call("harness_delete", {
+      resource_type: "release_group",
+      resource_id: "rg-1",
+      confirm: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(parseToolResult(result).error).toContain("data=false");
+    expect(result.content[0]?.text).not.toContain('"deleted":true');
+    expect(request.mock.calls[0]?.[0].path).toBe("/gateway/rmg/api/releaseGroup/rg-1");
+  });
+});
+
+describe("release-management task collaboration public tools", () => {
+  const scope = { org_id: "org1", project_id: "proj1" };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+
+  it("declares explicit risk and retry policies for task collaboration and audit reads", () => {
+    expect(releaseTaskResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releaseTaskResource.executeActions?.list_for_activity.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releaseTaskResource.executeActions?.update_status.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseTaskResource.executeActions?.update_metadata.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseTaskCommentResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    for (const operation of ["create", "update"] as const) {
+      expect(releaseTaskCommentResource.operations[operation]?.operationPolicy).toEqual({
+        risk: "low_write",
+        retryPolicy: "do_not_retry",
+      });
+    }
+    expect(releaseTaskCommentResource.operations.delete?.operationPolicy).toEqual({
+      risk: "destructive",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseExecutionEventResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+  });
+
+  it("dispatches activity task reads and every supported status transition through harness_execute", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValueOnce({
+      tasks: [{
+        identifier: "activity-task",
+        taskExecutionId: "task-execution-1",
+        required: false,
+        userGroups: [],
+        execute: { script: "bulky-task-configuration" },
+        internalDetail: "drop",
+      }],
+    });
+    const activityResult = await server.call("harness_execute", {
+      resource_type: "release_execution_task",
+      action: "list_for_activity",
+      ...scope,
+      params: {
+        release_id: "release-1",
+        phase_identifier: "phase-1",
+        activity_identifier: "activity-1",
+        activity_execution_id: "activity-execution-1",
+      },
+    });
+    expect(activityResult.isError, resultText(activityResult)).not.toBe(true);
+    expect(parseToolResult(activityResult)).toEqual({
+      items: [{ identifier: "activity-task", taskExecutionId: "task-execution-1", required: false, userGroups: [] }],
+      total: 1,
+    });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/release-1/phase/phase-1/activity/activity-1/tasks",
+      params: { ...scopeQuery, activityExecutionId: "activity-execution-1" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    });
+
+    for (const [index, status] of TASK_STATUSES_FOR_TEST.entries()) {
+      const result = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_status",
+        resource_id: "task-execution-1",
+        ...scope,
+        body: { status },
+      });
+      expect(result.isError, resultText(result)).not.toBe(true);
+      expect(server.request.mock.calls[index + 1]?.[0]).toMatchObject({
+        method: "PUT",
+        path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/status",
+        params: scopeQuery,
+        body: { status },
+        headerBasedScoping: true,
+        retryPolicy: "do_not_retry",
+      });
+    }
+
+    const invalid = await server.call("harness_execute", {
+      resource_type: "release_execution_task",
+      action: "update_status",
+      resource_id: "task-execution-1",
+      body: { status: "RUNNING" },
+    });
+    expect(invalid.isError).toBe(true);
+    expect(resultText(invalid)).toContain("body.status must be one of");
+    expect(server.request).toHaveBeenCalledTimes(1 + TASK_STATUSES_FOR_TEST.length);
+  });
+
+  it("requires a non-empty metadata field and preserves an empty description alongside a name", async () => {
+    const server = makePublicServer();
+    for (const body of [{ description: "Updated description" }, { name: "Renamed task", description: "" }]) {
+      const result = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_metadata",
+        resource_id: "task-execution-1",
+        ...scope,
+        body,
+      });
+      expect(result.isError, resultText(result)).not.toBe(true);
+    }
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/metadata",
+      params: scopeQuery,
+      body: { description: "Updated description" },
+      retryPolicy: "do_not_retry",
+    });
+    expect(server.request.mock.calls[1]?.[0].body).toEqual({ name: "Renamed task", description: "" });
+
+    for (const body of [{}, { description: "" }, { name: "" }, { name: 0 }]) {
+      const invalid = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_metadata",
+        resource_id: "task-execution-1",
+        body,
+      });
+      expect(invalid.isError).toBe(true);
+    }
+    expect(server.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("enforces the 1024-character comment boundary and rejects empty create/update text", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ commentId: "comment-1" });
+    const comment = "x".repeat(1024);
+    const validCalls = [
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_execution_task_comment",
+          ...scope,
+          params: { task_execution_id: "task-execution-1" },
+          body: { comment },
+        },
+        path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/comment",
+        method: "POST",
+      },
+      {
+        tool: "harness_update",
+        args: {
+          resource_type: "release_execution_task_comment",
+          resource_id: "comment-1",
+          ...scope,
+          body: { comment },
+        },
+        path: "/gateway/rmg/api/orchestration/execution/task/comment/comment-1",
+        method: "PUT",
+      },
+    ];
+    for (const [index, testCase] of validCalls.entries()) {
+      const result = await server.call(testCase.tool, testCase.args);
+      expect(result.isError, resultText(result)).not.toBe(true);
+      expect(server.request.mock.calls[index]?.[0]).toMatchObject({
+        method: testCase.method,
+        path: testCase.path,
+        params: scopeQuery,
+        body: { comment },
+        retryPolicy: "do_not_retry",
+      });
+    }
+
+    const invalidCalls = [
+      { ...validCalls[0]!, args: { ...validCalls[0]!.args, body: { comment: "x".repeat(1025) } } },
+      { ...validCalls[1]!, args: { ...validCalls[1]!.args, body: { comment: "x".repeat(1025) } } },
+      { ...validCalls[0]!, args: { ...validCalls[0]!.args, body: { comment: "" } } },
+      { ...validCalls[1]!, args: { ...validCalls[1]!.args, body: { comment: "   " } } },
+    ];
+    for (const testCase of invalidCalls) {
+      const result = await server.call(testCase.tool, testCase.args);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain("body.comment");
+    }
+    expect(server.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("forwards comment/event cursors and filters, handles falsy and empty pages, and compacts items", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({
+        comments: [{
+          commentId: "comment-1",
+          comment: "Needs review",
+          commentedBy: { name: "Reviewer", email: "reviewer@example.com" },
+          createdAt: 0,
+          lastUpdatedAt: 0,
+          isEdited: false,
+          internalDetail: "drop",
+        }],
+        nextRequest: { cursor: "comments-next" },
+        last: false,
+      })
+      .mockResolvedValueOnce({ comments: [], nextRequest: { cursor: "ignored-on-last-page" }, last: true })
+      .mockResolvedValueOnce({
+        events: [{
+          entityId: "task-execution-1",
+          entityType: "Task",
+          type: "Status",
+          eventMetadata: { from: "", to: "IN_PROGRESS" },
+          createdBy: { name: "Actor", email: "actor@example.com" },
+          createdAt: 0,
+          internalDetail: "drop",
+        }],
+        nextRequest: { cursor: "events-next" },
+        last: false,
+      });
+
+    const invalidLimit = await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      filters: { task_execution_id: "task-execution-1", limit: 0 },
+    });
+    expect(invalidLimit.isError).toBe(true);
+    expect(resultText(invalidLimit)).toContain("limit must be an integer between 1 and 500");
+    expect(server.request).not.toHaveBeenCalled();
+
+    const comments = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      ...scope,
+      filters: { task_execution_id: "task-execution-1", cursor: "comments-current", limit: 1 },
+    }));
+    expect(comments).toEqual({
+      items: [{
+        commentId: "comment-1",
+        comment: "Needs review",
+        commentedBy: { name: "Reviewer", email: "reviewer@example.com" },
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        isEdited: false,
+      }],
+      pagination: { cursor: "comments-current", next_cursor: "comments-next", last: false },
+    });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/comment/summary",
+      params: { ...scopeQuery, cursor: "comments-current", limit: 1 },
+      retryPolicy: "safe",
+    });
+
+    const emptyComments = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      filters: { task_execution_id: "task-execution-1" },
+    }));
+    expect(emptyComments).toEqual({ items: [], total: 0, pagination: { last: true } });
+    expect(server.request.mock.calls[1]?.[0].params).toMatchObject({ limit: 20 });
+
+    const events = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_event",
+      ...scope,
+      filters: {
+        entity_type: "Task",
+        entity_id: "task-execution-1",
+        event_type: "Status",
+        cursor: "events-current",
+        limit: 2,
+      },
+    }));
+    expect(events).toEqual({
+      items: [{
+        entityId: "task-execution-1",
+        entityType: "Task",
+        type: "Status",
+        eventMetadata: { from: "", to: "IN_PROGRESS" },
+        createdBy: { name: "Actor", email: "actor@example.com" },
+        createdAt: 0,
+      }],
+      pagination: { cursor: "events-current", next_cursor: "events-next", last: false },
+    });
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/Task/events/task-execution-1",
+      params: { ...scopeQuery, eventType: "Status", cursor: "events-current", limit: 2 },
+      retryPolicy: "safe",
+    });
+  });
+
+  it("compacts release tasks without dropping action IDs or false values", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      tasks: [{
+        identifier: "task-1",
+        name: "Manual approval",
+        status: "TODO",
+        required: false,
+        userGroups: [],
+        expectedDuration: "1h",
+        taskExecutionId: "task-execution-1",
+        execute: { large: "configuration" },
+        internalDetail: "drop",
+      }],
+      last: true,
+    });
+    const result = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task",
+      filters: { release_id: "release-1" },
+    }));
+    expect(result.items[0]).toMatchObject({
+      identifier: "task-1",
+      required: false,
+      userGroups: [],
+      taskExecutionId: "task-execution-1",
+    });
+    expect(result.items[0]).not.toHaveProperty("execute");
+    expect(result.items[0]).not.toHaveProperty("internalDetail");
+  });
+
+  it("requires destructive confirmation and deletes the selected comment", async () => {
+    const server = makePublicServer();
+    const args = {
+      resource_type: "release_execution_task_comment",
+      resource_id: "comment-1",
+      ...scope,
+    };
+    const prompt = await server.call("harness_delete", args, false);
+    expect(confirmationMessage(prompt)).toContain("This is destructive and cannot be undone");
+    expect(server.request).not.toHaveBeenCalled();
+
+    const result = await server.call("harness_delete", args);
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(parseToolResult(result)).toMatchObject({ deleted: true, resource_id: "comment-1" });
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/orchestration/execution/task/comment/comment-1",
+      params: scopeQuery,
+      body: undefined,
+      retryPolicy: "do_not_retry",
+    }));
+  });
+});
+
+const TASK_STATUSES_FOR_TEST = ["TODO", "IN_PROGRESS", "SUCCEEDED", "FAILED", "BLOCKED"] as const;
+
 describe("release-management extractors", () => {
   it("releaseGetExtract flattens releaseInfo envelope", () => {
     expect(releaseGetExtract({ releaseInfo: { id: "rel-1", status: "Running" } })).toEqual({
@@ -386,6 +3556,33 @@ describe("release-management extractors", () => {
     expect(releaseGetExtract({ id: "rel-2", status: "Failed" })).toEqual({
       id: "rel-2",
       status: "Failed",
+    });
+  });
+
+  it("releaseGetExtract retains YAML and derives full-update metadata", () => {
+    expect(releaseGetExtract({
+      releaseInfo: {
+        id: "rel-1",
+        expectedStartTs: 1234,
+        processIdentifier: "process-1",
+        processInputIdentifier: "input-1",
+        processGitBranch: "must-not-be-carried",
+      },
+      yaml: "identifier: rel-1\ncadence:\n  duration: 2h\n",
+      parentReleases: [{ id: "parent-not-needed-for-update" }],
+    })).toEqual({
+      release: {
+        id: "rel-1",
+        expectedStartTs: 1234,
+        processIdentifier: "process-1",
+        processInputIdentifier: "input-1",
+        processGitBranch: "must-not-be-carried",
+      },
+      yaml: "identifier: rel-1\ncadence:\n  duration: 2h\n",
+      startTs: 1234,
+      duration: "2h",
+      processIdentifier: "process-1",
+      processInputIdentifier: "input-1",
     });
   });
 

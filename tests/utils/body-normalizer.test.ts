@@ -360,3 +360,28 @@ infrastructureDefinition:
     expect(result.yaml as string).toContain("orgIdentifier: default");
   });
 });
+
+describe("buildBodyNormalized keepNullFields", () => {
+  const builder = buildBodyNormalized({ keepNullFields: ["assigneeHarnessUserId", "dueDate"] });
+
+  it("keeps an explicit null on listed fields and strips it elsewhere", () => {
+    expect(builder({ body: { assigneeHarnessUserId: null, dueDate: null, details: null, complete: true } })).toEqual({
+      assigneeHarnessUserId: null,
+      dueDate: null,
+      complete: true,
+    });
+  });
+
+  it("leaves listed fields absent when the body omits them", () => {
+    expect(builder({ body: { complete: true } })).toEqual({ complete: true });
+  });
+
+  it("keeps listed fields' null in a body that is otherwise only nulls", () => {
+    expect(builder({ body: { dueDate: null } })).toEqual({ dueDate: null });
+  });
+
+  it("keeps listed fields' null inside the wrapper when wrapKey is set", () => {
+    const wrapped = buildBodyNormalized({ wrapKey: "item", keepNullFields: ["dueDate"] });
+    expect(wrapped({ body: { dueDate: null, details: null } })).toEqual({ item: { dueDate: null } });
+  });
+});

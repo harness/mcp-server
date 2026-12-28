@@ -9,9 +9,12 @@
  * 4. Return the filled YAML string ready for the execute API
  */
 import YAML from "yaml";
+import { stringifyRuntimeYaml } from "./runtime-yaml.js";
 import type { HarnessClient } from "../client/harness-client.js";
 import { createLogger } from "./logger.js";
 import { isRecord, asRecord, asString } from "./type-guards.js";
+
+import { alignRuntimeInputSetStages, selectRuntimeStageInputs } from "./pipeline-stage-selection.js";
 
 const log = createLogger("runtime-inputs");
 
@@ -46,6 +49,7 @@ export function clearTemplateCache(): void {
 
 export interface ResolveOptions {
   pipelineId: string;
+  stageIdentifiers?: readonly string[];
   orgId?: string;
   projectId?: string;
   branch?: string;
@@ -284,7 +288,7 @@ export function substituteInputs(
   walk(doc.contents, [], undefined, undefined);
 
   return {
-    yaml: doc.toString(),
+    yaml: stringifyRuntimeYaml(doc),
     matched,
     unmatchedRequired,
     unmatchedOptional,
@@ -426,11 +430,13 @@ function setOverrideValue(
       return;
     }
     const variableList = getAtPath(root, path.slice(0, -2));
-    if (Array.isArray(variableList) && typeof leaf === "string") {
-      variableList.push({
-        ...(templateVariable ?? { name: variableNameRaw }),
-        [leaf]: value,
-      });
+    if (typeof leaf === "string") {
+      const variable = { ...(templateVariable ?? { name: variableNameRaw }), [leaf]: value };
+      if (Array.isArray(variableList)) {
+        variableList.push(variable);
+      } else if (variableList === undefined) {
+        setAtPath(root, path.slice(0, -2), [variable]);
+      }
     }
     return;
   }
@@ -510,7 +516,7 @@ export function substituteInputsIntoBaseYaml(
   walk(templateRoot, [], undefined);
 
   return {
-    yaml: YAML.stringify(outputRoot),
+    yaml: stringifyRuntimeYaml(outputRoot),
     matched,
     unmatchedRequired,
     unmatchedOptional,
@@ -541,7 +547,10 @@ export async function resolveRuntimeInputs(
 
   log.debug("Template YAML fetched", { templateLength: templateYaml.length });
 
-  const result = substituteInputs(templateYaml, flatInputs);
+  const result = substituteInputs(
+    options.stageIdentifiers ? selectRuntimeStageInputs(templateYaml, options.stageIdentifiers) : templateYaml,
+    flatInputs,
+  );
 
   if (result.matched.length > 0) {
     log.info(`Resolved ${result.matched.length} runtime inputs: ${result.matched.join(", ")}`);
@@ -570,7 +579,13 @@ export async function resolveRuntimeInputsWithBaseYaml(
     return { yaml: baseYaml, matched: [], unmatchedRequired: [], unmatchedOptional: [], expectedKeys: [] };
   }
 
-  const result = substituteInputsIntoBaseYaml(templateYaml, flatInputs, baseYaml);
+  const stages = options.stageIdentifiers;
+  const selectedTemplate = stages ? selectRuntimeStageInputs(templateYaml, stages) : templateYaml;
+  const result = substituteInputsIntoBaseYaml(
+    selectedTemplate,
+    flatInputs,
+    stages ? alignRuntimeInputSetStages(selectedTemplate, baseYaml) : baseYaml,
+  );
 
   if (result.matched.length > 0) {
     log.info(`Applied ${result.matched.length} runtime input override(s): ${result.matched.join(", ")}`);

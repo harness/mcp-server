@@ -38,3 +38,18 @@ describe("CCM perspective-scoped list types", () => {
     expect(request).not.toHaveBeenCalled();
   });
 });
+
+describe("blank perspective_id is treated as missing", () => {
+  const registry = new Registry(CONFIG);
+
+  it.each(PERSPECTIVE_TYPES)("%s list rejects empty/whitespace/null perspective_id with no HTTP call", async (rt) => {
+    for (const blank of ["", "   ", null]) {
+      const request = vi.fn();
+      const client = { request, account: "testaccount" } as never;
+      await expect(
+        registry.dispatch(client, rt, "list", { perspective_id: blank }),
+      ).rejects.toThrow(/Missing required filter.*perspective_id/);
+      expect(request).not.toHaveBeenCalled();
+    }
+  });
+});

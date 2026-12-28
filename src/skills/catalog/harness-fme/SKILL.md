@@ -1,9 +1,10 @@
 ---
 name: harness-fme
 description: >-
-  Use when coordinating Harness FME flag targeting, promotion or stale audits,
-  segment membership changes, metric selection or experiment analysis.
-  Do NOT use for simple lookups or lists.
+  Use when interpreting FME experiment verdicts, explaining flag or killed
+  treatment behavior, checking archive readiness, auditing promotion or
+  staleness, changing targeting or segment membership, or selecting metrics.
+  Do NOT use for single-field ID/name lookups or simple lists.
 license: Apache-2.0
 compatibility: Requires harness-mcp-server (>= 3.2.0)
 metadata:
@@ -24,4 +25,4 @@ Choose one module:
 - [Segments](modules/segments.md): dependency checks and membership changes.
 - [Metrics and experiments](modules/metrics-experiments.md): design and verdicts.
 
-Use `org_id` and `project_id`. Resolve environment and traffic type only as needed. Check `harness_describe` for operation inputs. Paginate lists completely (`compact=false` for details); partial reads cannot establish absence. Verify writes before dependent steps. Configuration is not proof of SDK delivery.
+Use `org_id` and `project_id`. When a flag, segment or experiment name/ID is known, call `harness_get` directly rather than listing flags, environments or traffic types first. Check `harness_describe` for operation inputs. Paginate lists completely (`compact=false` for details); partial reads cannot establish absence. Verify writes before dependent steps. Configuration is not proof of SDK delivery.

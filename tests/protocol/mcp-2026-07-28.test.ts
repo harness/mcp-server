@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/client";
+import { Client, type ClientCapabilities } from "@modelcontextprotocol/client";
 import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
@@ -7,7 +7,9 @@ import {
   PROTOCOL_VERSION_META_KEY,
   createMcpHandler,
 } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createHarnessServer } from "../../src/index.js";
+import { MCP_APP_MIME_TYPE, MCP_APPS_EXTENSION_ID, VIEW_META_KEY } from "../../src/apps/mcp-apps.js";
 import { runWithHarnessRequestCredentials } from "../../src/client/request-credentials.js";
 import { makeConfig } from "../tools/diagnose/helpers.js";
 
@@ -221,6 +223,91 @@ describe("MCP 2026-07-28 conformance", () => {
     expect(result.isError).toBeUndefined();
     await client.close();
     await server.close();
+    vi.unstubAllGlobals();
+  });
+
+  async function connectStdio(capabilities: ClientCapabilities, overrides: Parameters<typeof makeConfig>[0] = {}) {
+    const config = makeConfig({ HARNESS_TOOLSETS: "pipelines", HARNESS_MCP_REQUEST_STATE_KEY: KEY, ...overrides });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const stdio = serveStdio(() => createHarnessServer(config).server, { transport: serverTransport });
+    const client = new Client(
+      { name: "modern", version: "1.0.0" },
+      { capabilities, versionNegotiation: { mode: { pin: VERSION } } },
+    );
+    await client.connect(clientTransport);
+    return {
+      client,
+      close: async () => {
+        await client.close();
+        await stdio.close();
+      },
+    };
+  }
+
+  function stubHarness(data: unknown) {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ status: "SUCCESS", data }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  const deletePipeline = { name: "harness_delete", arguments: { resource_type: "pipeline", resource_id: "my-pipe" } };
+
+  it.each([
+    { name: "form elicitation", elicitation: { form: {} }, action: "accept", dispatched: true },
+    { name: "bare elicitation", elicitation: {}, action: "accept", dispatched: true },
+    { name: "form elicitation", elicitation: { form: {} }, action: "decline", dispatched: false },
+    { name: "form elicitation", elicitation: { form: {} }, action: "cancel", dispatched: false },
+  ] as const)("prompts over stdio ($name) and honors $action", async ({ elicitation, action, dispatched }) => {
+    const fetchMock = stubHarness(true);
+    const { client, close } = await connectStdio({ elicitation });
+    const prompt = vi.fn(async () => (
+      action === "accept" ? { action, content: { confirm: true } } : { action }
+    ));
+    client.setRequestHandler("elicitation/create", prompt);
+
+    const result = await client.callTool(deletePipeline);
+
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(!!result.isError).toBe(!dispatched);
+    expect(fetchMock).toHaveBeenCalledTimes(dispatched ? 1 : 0);
+    await close();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses the confirm parameter for a URL-only elicitation client over stdio", async () => {
+    const fetchMock = stubHarness(true);
+    const { client, close } = await connectStdio({ elicitation: { url: {} } });
+
+    const blocked = await client.callTool(deletePipeline);
+    expect(blocked.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const confirmed = await client.callTool({
+      ...deletePipeline,
+      arguments: { ...deletePipeline.arguments, confirm: true },
+    });
+    expect(confirmed.isError).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await close();
+    vi.unstubAllGlobals();
+  });
+
+  it("attaches the app view over stdio for a client declaring MCP Apps", async () => {
+    stubHarness({ identifier: "my-pipe", name: "My Pipe" });
+    const { client, close } = await connectStdio({
+      extensions: { [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } },
+    }, { HARNESS_MCP_APPS: "auto" });
+
+    const result = await client.callTool({
+      name: "harness_get",
+      arguments: { resource_type: "pipeline", resource_id: "my-pipe" },
+    });
+
+    expect(result._meta?.[VIEW_META_KEY]).toMatchObject({ kind: "result" });
+    await close();
     vi.unstubAllGlobals();
   });
 

@@ -23,7 +23,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import JSONRPCRequest
 from pydantic import AnyUrl, BaseModel
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 
 from harness_evals.core.eval_case import EvalCase
 from harness_evals.core.types import ToolCall
@@ -108,6 +108,17 @@ OPEN_SKILL_FILE_TOOL = {
 }
 
 
+def is_simple_non_workflow_golden(golden: dict) -> bool:
+    """True for single-call routing goldens that do not target multi-step pipeline/FME skill workflows."""
+    if golden["read_only"]:
+        return True
+    exp_args = golden.get("expected_args") or {}
+    rt = exp_args.get("resource_type")
+    if golden["expected_tool"] == "harness_execute" and rt in {"pipeline", "pipeline_v1"}:
+        return False
+    return True
+
+
 def score_case(golden: dict, all_calls: list[dict]) -> dict:
     skill_calls = [c for c in all_calls if c["name"] == "open_skill_file"]
     calls = [c for c in all_calls if c["name"] != "open_skill_file"]
@@ -157,11 +168,29 @@ def score_case(golden: dict, all_calls: list[dict]) -> dict:
         "catalog_skipped": catalog_skipped,
         "skill_reads": len(skill_calls),
         "read_only": bool(golden["read_only"]),
+        "simple_request": is_simple_non_workflow_golden(golden),
         "false_skill_activation": bool(golden["read_only"] and len(skill_calls) > 0),
+        "simple_request_false_activation": bool(is_simple_non_workflow_golden(golden) and len(skill_calls) > 0),
         "tool_calls": all_calls,
     }
 
 
+def build_anthropic_client(model: str) -> tuple[AsyncAnthropic, str]:
+    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    base_url = (os.environ.get("ANTHROPIC_BASE_URL") or "").strip() or None
+    if base_url and key.startswith(("pat.", "sat.")):
+        async def _rewrite(req: object) -> None:
+            headers = getattr(req, "headers")
+            headers.pop("authorization", None)
+            headers["anthropic-version"] = os.environ.get("ANTHROPIC_API_VERSION", "vertex-2023-10-16")
+            headers["x-api-key"] = key
+            headers.setdefault("x-source", "harness-evals")
+            headers.setdefault("x-source-class", "LocalDev")
+
+        wire_model = model if "/" in model else f"online/anthropic/{model}"
+        http_client = DefaultAsyncHttpxClient(event_hooks={"request": [_rewrite]}, timeout=120.0)
+        return AsyncAnthropic(api_key="unused", base_url=base_url, http_client=http_client), wire_model
+    return AsyncAnthropic(), model
 def system_blocks(system: str) -> list[dict]:
     return [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
 
@@ -233,7 +262,7 @@ async def main() -> None:
     env.pop("HARNESS_ORG", None)
     env.pop("HARNESS_PROJECT", None)
     params = StdioServerParameters(command="node", args=[args.build], env=env)
-    client = AsyncAnthropic()
+    client, wire_model = build_anthropic_client(args.model)
 
     async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
         init = await session.initialize()
@@ -261,7 +290,7 @@ async def main() -> None:
 
         async def one(g: dict) -> tuple[dict, dict]:
             async with sem:
-                return await run_case(client, session, args.model, tools, system, g, args.tool_result_chars)
+                return await run_case(client, session, wire_model, tools, system, g, args.tool_result_chars)
 
         results = await asyncio.gather(*(one(g) for g in goldens))
 
@@ -270,15 +299,23 @@ async def main() -> None:
     n = len(scored)
     tin = sum(u["input"] for _, u in results)
     tout = sum(u["output"] for _, u in results)
+    read_only_n = sum(1 for s in scored if s["read_only"])
+    simple_n = sum(1 for s in scored if s["simple_request"])
     summary = {
         "mode": args.mode,
         "instructions": args.instructions,
         "skills": args.skills,
         "model": args.model,
         "cases": n,
+        "read_only_cases": read_only_n,
+        "simple_request_cases": simple_n,
         "tools_list_bytes": schema_bytes,
         "skills_frontmatter_bytes": skills_frontmatter_bytes,
-        "false_skill_activation_rate": sum(s["false_skill_activation"] for s in scored) / max(1, sum(1 for s in scored if s["read_only"])),
+        "false_skill_activation_rate": sum(s["false_skill_activation"] for s in scored) / max(1, read_only_n),
+        "simple_request_false_activation_count": sum(1 for s in scored if s["simple_request_false_activation"]),
+        "simple_request_false_activation_rate": sum(s["simple_request_false_activation"] for s in scored) / max(1, simple_n),
+        "any_skill_activation_count": sum(1 for s in scored if s["skill_reads"] > 0),
+        "any_skill_activation_rate": sum(1 for s in scored if s["skill_reads"] > 0) / max(1, n),
         "skill_reads_per_task": statistics.mean(s["skill_reads"] for s in scored),
         "wasted_calls_per_task": statistics.mean(s["wasted_calls"] for s in scored),
         "by_category": {c: round(sum(s["any_call_correct"] for s in scored if s["category"] == c) / sum(1 for s in scored if s["category"] == c), 2) for c in sorted({s["category"] for s in scored})},
