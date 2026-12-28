@@ -539,15 +539,11 @@ export const appsecToolset: ToolsetDefinition = {
         },
         {
           name: "severity",
-          description:
-            "Optional severity filter when trend_type='vulnerabilities' (e.g. CRITICAL, HIGH). " +
-            "It applies to the Traceable current count only, not to the change events read through Harness.",
+          description: "Optional severity filter when trend_type='vulnerabilities' (e.g. CRITICAL, HIGH)",
         },
         {
           name: "application_group_ids",
-          description:
-            "Optional application group ID filter when trend_type='apis'. " +
-            "It applies to the Harness change events only, not to the Traceable current count.",
+          description: "Optional application group ID filter when trend_type='apis'",
         },
       ],
       executeHint:

@@ -393,6 +393,23 @@ describe("AppSec tools over HQL", () => {
       );
     });
 
+    it("keeps bulky schemas and URL lists out of entity lists, but not out of get", async () => {
+      const full = Array(15).fill(null) as unknown[];
+      full[0] = "mcp-1";
+      full[1] = "tool";
+      full[11] = "schema text";
+      full[14] = 1;
+      const list = await dispatch("appsec_entity", "list", { scope: "MCP_TOOL" }, () => rows(full));
+      expect(JSON.stringify(list.result)).not.toContain("schema text");
+      const get = await dispatch(
+        "appsec_entity",
+        "get",
+        { scope: "MCP_TOOL", entity_id: "mcp-1" },
+        () => rows(full),
+      );
+      expect(get.result.schema).toBe("schema text");
+    });
+
     it("rejects an unknown scope", async () => {
       await assert.rejects(
         dispatch("appsec_entity", "list", { scope: "NOPE" }),

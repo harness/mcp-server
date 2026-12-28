@@ -254,7 +254,11 @@ export function compactAppSecItem(item: Record<string, unknown>): Record<string,
   return rest;
 }
 
-export function appsecEntitiesListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+export function appsecEntitiesListExtract(
+  raw: unknown,
+  input?: Record<string, unknown>,
+  single = false,
+): unknown {
   // No total means an empty page after the first: keep it unknown, not 0.
   const { rows, total = NaN, ...rest } = readHql(raw, input);
   const warning = (rest as { warning?: string }).warning;
@@ -277,7 +281,8 @@ export function appsecEntitiesListExtract(raw: unknown, input?: Record<string, u
 
   const filterUrl = buildAppSecFilterUrl(scope, input);
   return {
-    items,
+    // Lists opt out of generic compaction, so drop the bulky fields here.
+    items: single ? items : items.map(compactAppSecItem),
     ...(!Number.isNaN(total) ? { total } : {}),
     scope,
     ...(warning ? { warning } : {}),
@@ -286,7 +291,7 @@ export function appsecEntitiesListExtract(raw: unknown, input?: Record<string, u
 }
 
 export function appsecEntityGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
-  const list = appsecEntitiesListExtract(raw, input) as { items: Record<string, unknown>[] };
+  const list = appsecEntitiesListExtract(raw, input, true) as { items: Record<string, unknown>[] };
   if (!list.items || list.items.length === 0) {
     throw new HarnessApiError("AppSec entity not found", 404);
   }
