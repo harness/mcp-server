@@ -213,6 +213,7 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
   it.each([
     ["pipelines", "harness-pipelines", "v1.md"],
     ["feature-flags", "harness-fme", "flags.md"],
+    ["chaos", "harness-chaos", "apm-probes.md"],
   ])("serves %s modules only in eligible sessions", async (toolset, name, file) => {
     const skillUri = `skill://${name}/SKILL.md`;
     const uri = `skill://${name}/modules/${file}`;
@@ -239,7 +240,11 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
     }
   });
 
-  it.each(["auto", "off"] as const)("browses APM queries and calibrates a probe with skills=%s", async (mode) => {
+  it.each([
+    { mode: "auto", readOnly: false },
+    { mode: "off", readOnly: false },
+    { mode: "auto", readOnly: true },
+  ] as const)("supports APM workflows with skills=$mode and readOnly=$readOnly", async ({ mode, readOnly }) => {
     const query = { id: "up", expression: "avg(up)" };
     const evidence = { probeId: "checkout", comparator: { type: "float", criteria: "<=", value: "0" }, source: "baseline" };
     const backend = vi.fn(async (url: string, init: RequestInit) => {
@@ -254,21 +259,27 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
           status: 200, totalQueries: 2, queries: [query, { id: "requests_total" }],
         }] });
       }
-      expect(pathname).toBe("/chaos/manager/api/v3/probes/apm/comparator");
-      expect(body).toEqual({ probeId: "checkout", lookback: "6h" });
-      return Response.json(evidence);
+      if (pathname === "/chaos/manager/api/v3/probes/apm/comparator") {
+        expect(body).toEqual({ probeId: "checkout", lookback: "6h" });
+        return Response.json(evidence);
+      }
+      expect(pathname).toBe("/chaos/manager/api/v3/probes/apm/create");
+      expect(body).toEqual([{ connectorRef: "account.prom", query: query.expression, name: "checkout" }]);
+      return Response.json({ created: 1, failed: 0, results: [{
+        status: 201, probe: { probe: { probeId: "checkout", name: "checkout" } },
+      }] }, { status: 201 });
     });
     vi.stubGlobal("fetch", backend);
-    const mcp = buildHandler({ HARNESS_TOOLSETS: "chaos", HARNESS_READ_ONLY: true, HARNESS_MCP_SKILLS: mode });
+    const mcp = buildHandler({ HARNESS_TOOLSETS: "chaos", HARNESS_READ_ONLY: readOnly, HARNESS_MCP_SKILLS: mode });
     const uri = "skill://harness-chaos/modules/apm-probes.md";
-    if (mode === "auto") {
+    if (mode === "auto" && !readOnly) {
       const listed = await post(mcp, rpc(1, "skills/list"), protocolHeaders("skills/list"));
       expect(listed.body.result).toMatchObject({ skills: expect.arrayContaining([expect.objectContaining({
         uri: "skill://harness-chaos/SKILL.md",
         resources: expect.arrayContaining([expect.objectContaining({ uri })]),
       })]) });
       const read = await post(mcp, rpc(2, "resources/read", { uri }), protocolHeaders("resources/read", uri));
-      expect(read.body.result).toMatchObject({ contents: [{ uri, text: expect.stringContaining("recommend_apm_comparator") }] });
+      expect(read.body.result).toMatchObject({ contents: [{ uri, text: expect.stringContaining("create_apm") }] });
     } else {
       const read = await post(mcp, rpc(2, "resources/read", { uri }), protocolHeaders("resources/read", uri));
       expect(read.body.error).toBeDefined();
@@ -279,13 +290,20 @@ describe("Skills over MCP (io.modelcontextprotocol/skills) — 2026-07-28 wire c
         arguments: { resource_type: "chaos_probe", org_id: "org", project_id: "project", action, body },
       }), protocolHeaders("tools/call", "harness_execute"));
       expect(res.body.result).toMatchObject({ resultType: "complete" });
-      return (res.body.result as { structuredContent: unknown }).structuredContent;
+      return res.body.result;
     }
     expect(await execute(3, "list_apm_queries", { connector_ref: "account.prom", limit: 1 }))
-      .toMatchObject({ results: [{ totalQueries: 2, queries: [query], nextOffset: 1 }] });
+      .toMatchObject({ structuredContent: { results: [{ totalQueries: 2, queries: [query], nextOffset: 1 }] } });
     expect(await execute(4, "recommend_apm_comparator", { probeId: "checkout", lookback: "6h" }))
-      .toMatchObject(evidence);
-    expect(backend).toHaveBeenCalledTimes(2);
+      .toMatchObject({ structuredContent: evidence });
+    const created = await execute(5, "create_apm", { connector_ref: "account.prom", query: query.expression, name: "checkout" });
+    if (readOnly) {
+      expect(created).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Read-only mode") }] });
+      expect(backend).toHaveBeenCalledTimes(2);
+    } else {
+      expect(created).toMatchObject({ structuredContent: { created: 1, results: [{ probeId: "checkout" }] } });
+      expect(backend).toHaveBeenCalledTimes(3);
+    }
   });
 
   it("exposes authoritative FME read-interpretation semantics via harness_describe in HARNESS_READ_ONLY=true sessions", async () => {

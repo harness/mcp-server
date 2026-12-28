@@ -1,9 +1,9 @@
 ---
 name: harness-chaos
 description: >-
-  Use when authoring a Harness Chaos APM probe, choosing an observability
-  connector and query, or calibrating an existing probe's threshold.
-  Do NOT use for simple probe lookups or listings.
+  Use when authoring a Harness Chaos APM probe, including choosing an
+  observability connector and query. Do NOT use for simple probe lookups,
+  listings, or standalone comparator calculations.
 license: Apache-2.0
 compatibility: Requires harness-mcp-server (>= 3.2.0)
 metadata:
@@ -13,6 +13,7 @@ metadata:
   summary: Chaos probe authoring and calibration
   toolsets: chaos
   owns-resources: chaos_probe
+  requires-write: "true"
 ---
 
 # Harness Chaos
