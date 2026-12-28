@@ -130,6 +130,55 @@ describe("harness_list", () => {
     expect(parseResult(result)).toMatchObject({ error: expect.stringContaining("Unknown resource_type") });
   });
 
+  it("rejects the same key in params and filters with different values", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { pipeline_id: "a" },
+      filters: { pipeline_id: "b" },
+    });
+    expect(result.isError).toBe(true);
+    expect(parseResult(result)).toMatchObject({
+      error: expect.stringContaining('"pipeline_id" is set in both params and filters'),
+    });
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("allows the same key in params and filters when the values match", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { search_term: "a" },
+      filters: { search_term: "a" },
+    });
+    expect(result.isError).toBeUndefined();
+  });
+
+  it("allows equal array and object values in params and filters", async () => {
+    const result = await server.call("harness_list", {
+      resource_type: "pipeline",
+      params: { tags: ["backend", "api"], meta: { team: { name: "a" } } },
+      filters: { tags: ["backend", "api"], meta: { team: { name: "a" } } },
+    });
+    expect(result.isError).toBeUndefined();
+  });
+
+  it("rejects differing array and object values in params and filters", async () => {
+    for (const [fromParams, fromFilters] of [
+      [["backend"], ["frontend"]],
+      [["backend"], ["backend", "api"]],
+      [{ team: "a" }, { team: "b" }],
+    ]) {
+      const result = await server.call("harness_list", {
+        resource_type: "pipeline",
+        params: { tags: fromParams },
+        filters: { tags: fromFilters },
+      });
+      expect(result.isError).toBe(true);
+      expect(parseResult(result)).toMatchObject({
+        error: expect.stringContaining('"tags" is set in both params and filters'),
+      });
+    }
+  });
+
   it("returns results for valid resource_type", async () => {
     const result = await server.call("harness_list", { resource_type: "pipeline" });
     expect(result.isError).toBeUndefined();
@@ -3397,6 +3446,66 @@ pipeline:
     });
   });
 
+  describe("Yes/No string runtime inputs", () => {
+    const stagesYaml = (value: string) => `  stages:
+    - stage:
+        identifier: Build
+        type: CI
+        variables:
+          - name: RunWiz
+            type: String
+            value: ${value}
+`;
+    const overlay = `pipeline:\n${stagesYaml('"No"')}`;
+    const savedSet = (value: string) => `inputSet:\n  pipeline:\n${stagesYaml(value).replace(/^/gm, "  ")}`;
+    const withStages = { params: { stage_identifiers: ["Build"] } };
+
+    it.each([
+      { name: "input set", savedValue: '"No"', args: { input_set_ids: ["saved_set"] } },
+      { name: "input set with stage_identifiers", savedValue: '"No"', args: { input_set_ids: ["saved_set"], ...withStages } },
+      { name: "YAML overlay with stage_identifiers", args: { inputs: overlay, ...withStages } },
+      { name: "object overlay with stage_identifiers", args: { inputs: YAML.parse(overlay), ...withStages } },
+      { name: "input set and YAML overlay", savedValue: '"Yes"', args: { input_set_ids: ["saved_set"], inputs: overlay } },
+      { name: "input set and YAML overlay with stage_identifiers", savedValue: '"Yes"', args: { input_set_ids: ["saved_set"], inputs: overlay, ...withStages } },
+      { name: "key-value input", args: { inputs: { RunWiz: "No" } } },
+      { name: "key-value input with stage_identifiers", args: { inputs: { RunWiz: "No" }, ...withStages } },
+      { name: "input set and key-value input", savedValue: '"Yes"', args: { input_set_ids: ["saved_set"], inputs: { RunWiz: "No" } } },
+      { name: "input set and key-value input with stage_identifiers", savedValue: '"Yes"', args: { input_set_ids: ["saved_set"], inputs: { RunWiz: "No" }, ...withStages } },
+    ])("keeps \"No\" a string for a YAML 1.1 reader: $name", async ({ savedValue, args }) => {
+      const pipelineId = "yes_no_pipe";
+      const template = `pipeline:\n${stagesYaml("<+input>.default(Yes).selectOneFrom(Yes,No)")}`;
+      mockRequest.mockImplementation(async ({ method, path }: { method?: string; path: string }) => {
+        if (method === "GET" && path.startsWith("/pipeline/api/inputSets/")) {
+          return { data: { inputSetYaml: savedSet(savedValue!) } };
+        }
+        if (path === "/pipeline/api/inputSets/template") return { data: { inputSetTemplateYaml: template } };
+        if (method === "GET") return { data: { yamlPipeline: template } };
+        return { data: { planExecution: { uuid: "yes-no-exec" } } };
+      });
+
+      const result = await server.call("harness_execute", {
+        resource_type: "pipeline",
+        action: "run",
+        resource_id: pipelineId,
+        org_id: "example_org",
+        project_id: "example_project",
+        ...args,
+      });
+
+      expect(result.isError).toBeUndefined();
+      const run = mockRequest.mock.calls.at(-1)![0];
+      const selected = "params" in args;
+      expect(run.path).toBe(`/pipeline/api/pipeline/execute/${pipelineId}${selected ? "/stages" : ""}`);
+      expect(run.params).not.toHaveProperty("inputSetIdentifiers");
+      if (selected) expect(run.body.stageIdentifiers).toEqual(["Build"]);
+      const runtimeYaml = selected ? run.body.runtimeInputYaml : run.body;
+      // The run API reads an unquoted No as false (#1690), as a YAML 1.1 reader does.
+      expect(YAML.parse(runtimeYaml, { version: "1.1" }).pipeline.stages[0].stage.variables).toEqual([
+        { name: "RunWiz", type: "String", value: "No" },
+      ]);
+    });
+  });
+
   it("materializes input_set_ids by GETting each input set then POSTing merged pipeline YAML", async () => {
     const inputSetYaml = `inputSet:\n  pipeline:\n    identifier: mat_pipe\n    variables:\n      - name: x\n        type: String\n        value: "1"\n`;
     mockRequest
@@ -5471,6 +5580,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
       "fme_change_request.approve", "fme_change_request.create",
+      "fme_sdk_api_key.delete",
       "fme_segment_definition.add_keys",
       "incident.remove_action_item", "incident.remove_key_event", "incident.remove_root_cause_theory",
       "investigation.remove_hypothesis", "investigation.remove_next_action",
@@ -5521,6 +5631,38 @@ describe("approval prompt notes (confirmNote)", () => {
       .toBe('Execute "run" on pipeline "my-pipe"?');
     expect(await promptFor(registry, "harness_delete", { resource_type: "pipeline", resource_id: "my-pipe" }))
       .toBe('Delete pipeline "my-pipe"?\n\nThis is destructive and cannot be undone.');
+  });
+
+  it("environment and infrastructure delete titles keep the generic format", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "environments,infrastructure" }));
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "environment", resource_id: "env-1", resource_scope: "account", params: { environment_id: "env-1" },
+    })).toBe('Delete environment "env-1"?\n\nThis is destructive and cannot be undone.');
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "infrastructure", resource_id: "infra-1", resource_scope: "org", params: { environment_id: "env-1" },
+    })).toBe('Delete infrastructure "infra-1"?\n\nThis is destructive and cannot be undone.');
+  });
+
+  it("SDK-key delete notes honor project scope and omit config defaults when scope is absent", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }));
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", resource_scope: "project", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in org "default", project "test-project", environment "env-1". This is destructive and cannot be undone.',
+    );
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", resource_scope: "project", org_id: "o1", project_id: "p1", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in org "o1", project "p1", environment "env-1". This is destructive and cannot be undone.',
+    );
+    expect(await promptFor(registry, "harness_delete", {
+      resource_type: "fme_sdk_api_key", resource_id: "checkout", params: { environment_id: "env-1" },
+    })).toBe(
+      'Delete fme_sdk_api_key "checkout"?\n' +
+      'Delete SDK API key "checkout" in environment "env-1". This is destructive and cannot be undone.',
+    );
   });
 
   it("Artifact Registry maintenance actions name what they rebuild or copy", async () => {

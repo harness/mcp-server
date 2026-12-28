@@ -320,6 +320,7 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_impression: "flag_impression",
   fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
+  fme_sdk_api_key: "sdk_api_key",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
   iacm_variable_set: "variable_set",
@@ -522,6 +523,11 @@ function validateResourceAliases(
       );
     }
   }
+}
+
+/** A required filter that is undefined, null, or an empty/whitespace string is missing. */
+function isBlankFilterValue(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
 }
 
 export class Registry {
@@ -811,7 +817,7 @@ export class Registry {
       );
       if (def.listFilterFields) {
         const missing = def.listFilterFields
-          .filter(f => f.required && input[f.name] === undefined)
+          .filter(f => f.required && isBlankFilterValue(input[f.name]))
           .map(f => f.name);
         if (missing.length > 0) {
           throw new Error(

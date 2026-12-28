@@ -291,11 +291,12 @@ describe("harness_schema RMG release definitions", () => {
     registerSchemaTool(server, undefined, client, RMG_TEST_CONFIG as never);
   });
 
-  it("includes release_process and release_activity in registration", () => {
+  it("includes all four release schema entity types in registration", () => {
     const call = server.registerTool.mock.calls.find((c: unknown[]) => c[0] === "harness_schema");
     const description = (call![1] as { description: string }).description;
-    expect(description).toContain("release_process");
-    expect(description).toContain("release_activity");
+    for (const resourceType of ["release_process", "release_activity", "release_process_input", "release_catalog"]) {
+      expect(description).toContain(resourceType);
+    }
   });
 
   it("fetches release_process schema through the RMG gateway path", async () => {
@@ -331,6 +332,42 @@ describe("harness_schema RMG release definitions", () => {
     );
   });
 
+  it("fetches and caches all four RMG entity types through the same public tool and scope path", async () => {
+    requestMock.mockClear();
+    const cases = [
+      ["release_process", "PROCESS"],
+      ["release_activity", "ACTIVITY"],
+      ["release_process_input", "PROCESS_INPUT"],
+      ["release_catalog", "CATALOG"],
+    ] as const;
+
+    for (const [resourceType] of cases) {
+      for (let call = 0; call < 2; call++) {
+        const result = await server.call("harness_schema", {
+          resource_type: resourceType,
+          scope: "project",
+          org_id: "org1",
+          project_id: "proj1",
+        });
+        expect(parseResult(result)).toMatchObject({
+          resource_type: resourceType,
+          source: "rmg-yaml-schema",
+        });
+      }
+    }
+
+    expect(requestMock.mock.calls.map((call) => call[0])).toEqual(cases.map(([, entityType]) => ({
+      method: "GET",
+      path: "/gateway/rmg/api/yamlSchema",
+      headerBasedScoping: true,
+      params: {
+        entityType,
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+      },
+    })));
+  });
+
   it("drills into RMG schema paths under the yaml root", async () => {
     const result = await server.call("harness_schema", {
       resource_type: "release_process",
@@ -341,6 +378,37 @@ describe("harness_schema RMG release definitions", () => {
     expect(parsed.source).toBe("rmg-yaml-schema");
     expect(parsed.path).toBe("phases");
     expect((parsed.schema as Record<string, unknown>).type).toBe("array");
+  });
+
+  it.each([
+    ["release_process_input", "processInput", "phases"],
+    ["release_catalog", "catalog", "entries"],
+  ])("drills into the inline %s YAML wrapper", async (resourceType, rootProperty, field) => {
+    const fieldSchema = { type: "array", items: { type: "string" } };
+    requestMock.mockResolvedValue({
+      type: "object",
+      properties: {
+        [rootProperty]: {
+          type: "object",
+          properties: { [field]: fieldSchema },
+          required: [field],
+        },
+      },
+    });
+
+    const summary = parseResult(await server.call("harness_schema", { resource_type: resourceType })) as {
+      yaml_root: string;
+      fields: Array<{ name: string; required: boolean }>;
+    };
+    expect(summary.yaml_root).toBe(rootProperty);
+    expect(summary.fields).toEqual([expect.objectContaining({ name: field, required: true })]);
+
+    const drilled = parseResult(await server.call("harness_schema", {
+      resource_type: resourceType,
+      path: `${rootProperty}.${field}`,
+    })) as { source: string; schema: unknown };
+    expect(drilled.source).toBe("rmg-yaml-schema");
+    expect(drilled.schema).toEqual(fieldSchema);
   });
 });
 

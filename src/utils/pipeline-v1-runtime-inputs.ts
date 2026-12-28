@@ -1,5 +1,6 @@
 import YAML from "yaml";
 import { asRecord } from "./type-guards.js";
+import { stringifyRuntimeYaml } from "./runtime-yaml.js";
 
 export function normalizeV1PipelineRunInputs(input: Record<string, unknown>): string | undefined {
   const body = asRecord(input.body);
@@ -41,7 +42,7 @@ export function buildV1RuntimeInputsBody(input: Record<string, unknown>): Record
       throw new Error("pipeline_v1 inputs YAML must contain a mapping");
     }
     if (!("inputs" in parsedRecord)) {
-      return { inputs_yaml: YAML.stringify({ inputs: parsedRecord }) };
+      return { inputs_yaml: stringifyRuntimeYaml({ inputs: parsedRecord }) };
     }
     if (Object.keys(parsedRecord).length !== 1) {
       throw new Error("pipeline_v1 inputs YAML must contain only the inputs root");
@@ -57,5 +58,5 @@ export function buildV1RuntimeInputsBody(input: Record<string, unknown>): Record
     throw new Error("pipeline_v1 inputs must be a YAML string or key-value object");
   }
 
-  return { inputs_yaml: YAML.stringify({ inputs: inputsRecord }) };
+  return { inputs_yaml: stringifyRuntimeYaml({ inputs: inputsRecord }) };
 }

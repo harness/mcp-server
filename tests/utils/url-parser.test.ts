@@ -631,7 +631,7 @@ describe("applyUrlDefaults", () => {
     expect(result.project_id).toBe("myProject");
   });
 
-  it.each(["fme_metric", "fme_event_type", "fme_impression", "fme_event"])(
+  it.each(["fme_metric", "fme_event_type", "fme_impression", "fme_event", "fme_sdk_api_key"])(
     "still merges URL org/project for Harness-native-only %s even with a stray workspace_id",
     (resourceType) => {
       const result = applyUrlDefaults(

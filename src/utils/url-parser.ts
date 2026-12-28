@@ -431,6 +431,7 @@ const FME_HARNESS_NATIVE_ONLY_RESOURCE_TYPES = new Set([
   "fme_event_type",
   "fme_impression",
   "fme_event",
+  "fme_sdk_api_key",
 ]);
 
 /**

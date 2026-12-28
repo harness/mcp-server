@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { redactSensitiveFields, redactJsonString } from "../../src/utils/redact.js";
+import { redactSensitiveFields, redactJsonString, redactJsonStringForLog } from "../../src/utils/redact.js";
 
 describe("redactSensitiveFields", () => {
   it("redacts top-level sensitive keys", () => {
@@ -23,6 +23,11 @@ describe("redactSensitiveFields", () => {
     const config = auth.config as Record<string, unknown>;
     expect(config.password).toBe("[REDACTED]");
     expect(config.username).toBe("admin");
+  });
+
+  it("preserves bare key/value pairs in real tool output", () => {
+    const input = { key: "environment", value: "production" };
+    expect(redactSensitiveFields(input)).toEqual(input);
   });
 
   it("redacts credentials key entirely", () => {
@@ -156,6 +161,27 @@ describe("redactJsonString", () => {
     expect(result).toContain("[REDACTED]");
     expect(result).not.toContain("s3cret");
     expect(result).toContain("test");
+  });
+
+  it("preserves a nested bare key when bare-key redaction is disabled", () => {
+    const json = JSON.stringify({ entity: { name: "checkout", key: "created-key-value" } });
+    expect(redactJsonString(json)).toBe(json);
+    expect(redactJsonStringForLog(json, { redactBareKey: false })).toBe(json);
+  });
+
+  it("redacts a nested bare key when bare-key redaction is enabled", () => {
+    const json = JSON.stringify({ entity: { name: "checkout", key: "created-key-value", foreign_key: "x" } });
+    const result = redactJsonStringForLog(json, { redactBareKey: true });
+    expect(JSON.parse(result)).toEqual({
+      entity: { name: "checkout", key: "[REDACTED]", foreign_key: "x" },
+    });
+  });
+
+  it("does not scrub key substrings in non-JSON log text", () => {
+    const raw = "foreign_key: x, monkey=banana, key=created-key-value";
+    expect(redactJsonStringForLog(raw, { redactBareKey: false })).toBe(raw);
+    expect(redactJsonStringForLog(raw, { redactBareKey: true }))
+      .toBe("foreign_key: x, monkey=banana, key: [REDACTED]");
   });
 
   it("truncates long output", () => {
