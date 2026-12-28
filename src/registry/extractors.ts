@@ -2548,6 +2548,31 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+/** RMG cursor lists whose backend payload uses a named collection plus nextRequest/last. */
+export function rmgNextRequestListExtract(
+  field: string,
+  compactItem?: (item: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return (raw: unknown, input?: Record<string, unknown>): unknown => {
+    const r = rmgAsRecord(raw);
+    const nextRequest = rmgAsRecord(r.nextRequest);
+    const rawItems = Array.isArray(r[field]) ? r[field] : [];
+    const items = compactItem
+      ? rawItems.map((item) => item !== null && typeof item === "object" && !Array.isArray(item) ? compactItem(rmgAsRecord(item)) : item)
+      : rawItems;
+    const hasCursor = typeof input?.cursor === "string" && input.cursor.length > 0;
+    const last = typeof r.last === "boolean" ? r.last : undefined;
+    const cursor = typeof input?.cursor === "string" ? input.cursor : undefined;
+    const nextCursor = last === true || typeof nextRequest.cursor !== "string" ? undefined : nextRequest.cursor;
+    const unpaginated = last === undefined && cursor === undefined && nextCursor === undefined;
+    return {
+      items,
+      total: unpaginated || (last === true && !hasCursor) ? items.length : undefined,
+      ...(unpaginated ? {} : { pagination: { cursor, next_cursor: nextCursor, last } }),
+    };
+  };
+}
+
 /** GET /api/release/{id}/environments → standard list envelope with cursor pagination. */
 export function releaseEnvironmentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   const r = rmgAsRecord(raw) as {
