@@ -116,6 +116,8 @@ const releaseProcessInputResource = resource("release_process_input");
 const releaseDefinitionActivityResource = resource("release_activity");
 const releasePhaseResource = resource("release_execution_phase");
 const releaseTaskResource = resource("release_execution_task");
+const releaseTaskCommentResource = resource("release_execution_task_comment");
+const releaseExecutionEventResource = resource("release_execution_event");
 const releaseActivityResource = resource("release_execution_activity");
 const phaseOutputResource = resource("release_execution_phase_output");
 const phaseInputResource = resource("release_execution_phase_input");
@@ -780,6 +782,8 @@ describe("release-management execution resources", () => {
         "release_activity",
         "release_execution_phase",
         "release_execution_task",
+        "release_execution_task_comment",
+        "release_execution_event",
         "release_execution_activity",
         "release_execution_phase_output",
         "release_execution_phase_input",
@@ -2543,6 +2547,329 @@ describe("release-management governance public tools", () => {
     expect(request.mock.calls[0]?.[0].path).toBe("/gateway/rmg/api/releaseGroup/rg-1");
   });
 });
+
+describe("release-management task collaboration public tools", () => {
+  const scope = { org_id: "org1", project_id: "proj1" };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+
+  it("declares explicit risk and retry policies for task collaboration and audit reads", () => {
+    expect(releaseTaskResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releaseTaskResource.executeActions?.list_for_activity.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releaseTaskResource.executeActions?.update_status.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseTaskResource.executeActions?.update_metadata.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseTaskCommentResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    for (const operation of ["create", "update"] as const) {
+      expect(releaseTaskCommentResource.operations[operation]?.operationPolicy).toEqual({
+        risk: "low_write",
+        retryPolicy: "do_not_retry",
+      });
+    }
+    expect(releaseTaskCommentResource.operations.delete?.operationPolicy).toEqual({
+      risk: "destructive",
+      retryPolicy: "do_not_retry",
+    });
+    expect(releaseExecutionEventResource.operations.list?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+  });
+
+  it("dispatches activity task reads and every supported status transition through harness_execute", async () => {
+    const server = makePublicServer();
+    const activityResult = await server.call("harness_execute", {
+      resource_type: "release_execution_task",
+      action: "list_for_activity",
+      ...scope,
+      params: {
+        release_id: "release-1",
+        phase_identifier: "phase-1",
+        activity_identifier: "activity-1",
+        activity_execution_id: "activity-execution-1",
+      },
+    });
+    expect(activityResult.isError, resultText(activityResult)).not.toBe(true);
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/release-1/phase/phase-1/activity/activity-1/tasks",
+      params: { ...scopeQuery, activityExecutionId: "activity-execution-1" },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    });
+
+    for (const [index, status] of TASK_STATUSES_FOR_TEST.entries()) {
+      const result = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_status",
+        resource_id: "task-execution-1",
+        ...scope,
+        body: { status },
+      });
+      expect(result.isError, resultText(result)).not.toBe(true);
+      expect(server.request.mock.calls[index + 1]?.[0]).toMatchObject({
+        method: "PUT",
+        path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/status",
+        params: scopeQuery,
+        body: { status },
+        headerBasedScoping: true,
+        retryPolicy: "do_not_retry",
+      });
+    }
+
+    const invalid = await server.call("harness_execute", {
+      resource_type: "release_execution_task",
+      action: "update_status",
+      resource_id: "task-execution-1",
+      body: { status: "RUNNING" },
+    });
+    expect(invalid.isError).toBe(true);
+    expect(resultText(invalid)).toContain("body.status must be one of");
+    expect(server.request).toHaveBeenCalledTimes(1 + TASK_STATUSES_FOR_TEST.length);
+  });
+
+  it("requires at least one metadata field and preserves an explicitly empty description", async () => {
+    const server = makePublicServer();
+    for (const body of [{ name: "Renamed task" }, { description: "" }]) {
+      const result = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_metadata",
+        resource_id: "task-execution-1",
+        ...scope,
+        body,
+      });
+      expect(result.isError, resultText(result)).not.toBe(true);
+    }
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/metadata",
+      params: scopeQuery,
+      body: { name: "Renamed task" },
+      retryPolicy: "do_not_retry",
+    });
+    expect(server.request.mock.calls[1]?.[0].body).toEqual({ description: "" });
+
+    for (const body of [{}, { name: 0 }]) {
+      const invalid = await server.call("harness_execute", {
+        resource_type: "release_execution_task",
+        action: "update_metadata",
+        resource_id: "task-execution-1",
+        body,
+      });
+      expect(invalid.isError).toBe(true);
+    }
+    expect(server.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("enforces the 1024-character comment boundary and rejects empty create/update text", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ commentId: "comment-1" });
+    const comment = "x".repeat(1024);
+    const validCalls = [
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_execution_task_comment",
+          ...scope,
+          params: { task_execution_id: "task-execution-1" },
+          body: { comment },
+        },
+        path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/comment",
+        method: "POST",
+      },
+      {
+        tool: "harness_update",
+        args: {
+          resource_type: "release_execution_task_comment",
+          resource_id: "comment-1",
+          ...scope,
+          body: { comment },
+        },
+        path: "/gateway/rmg/api/orchestration/execution/task/comment/comment-1",
+        method: "PUT",
+      },
+    ];
+    for (const [index, testCase] of validCalls.entries()) {
+      const result = await server.call(testCase.tool, testCase.args);
+      expect(result.isError, resultText(result)).not.toBe(true);
+      expect(server.request.mock.calls[index]?.[0]).toMatchObject({
+        method: testCase.method,
+        path: testCase.path,
+        params: scopeQuery,
+        body: { comment },
+        retryPolicy: "do_not_retry",
+      });
+    }
+
+    const invalidCalls = [
+      { ...validCalls[0]!, args: { ...validCalls[0]!.args, body: { comment: "x".repeat(1025) } } },
+      { ...validCalls[1]!, args: { ...validCalls[1]!.args, body: { comment: "x".repeat(1025) } } },
+      { ...validCalls[0]!, args: { ...validCalls[0]!.args, body: { comment: "" } } },
+      { ...validCalls[1]!, args: { ...validCalls[1]!.args, body: { comment: "   " } } },
+    ];
+    for (const testCase of invalidCalls) {
+      const result = await server.call(testCase.tool, testCase.args);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain("body.comment");
+    }
+    expect(server.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("forwards comment/event cursors and filters, handles falsy and empty pages, and compacts items", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({
+        comments: [{
+          commentId: "comment-1",
+          comment: "Needs review",
+          commentedBy: { name: "Reviewer", email: "reviewer@example.com" },
+          createdAt: 0,
+          lastUpdatedAt: 0,
+          isEdited: false,
+          internalDetail: "drop",
+        }],
+        nextRequest: { cursor: "comments-next" },
+        last: false,
+      })
+      .mockResolvedValueOnce({ comments: [], nextRequest: { cursor: "ignored-on-last-page" }, last: true })
+      .mockResolvedValueOnce({
+        events: [{
+          entityId: "task-execution-1",
+          entityType: "Task",
+          type: "Status",
+          eventMetadata: { from: "", to: "IN_PROGRESS" },
+          createdBy: { name: "Actor", email: "actor@example.com" },
+          createdAt: 0,
+          internalDetail: "drop",
+        }],
+        nextRequest: { cursor: "events-next" },
+        last: false,
+      });
+
+    const invalidLimit = await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      filters: { task_execution_id: "task-execution-1", limit: 0 },
+    });
+    expect(invalidLimit.isError).toBe(true);
+    expect(resultText(invalidLimit)).toContain("limit must be an integer between 1 and 500");
+    expect(server.request).not.toHaveBeenCalled();
+
+    const comments = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      ...scope,
+      filters: { task_execution_id: "task-execution-1", cursor: "comments-current", limit: 1 },
+    }));
+    expect(comments).toEqual({
+      items: [{
+        commentId: "comment-1",
+        comment: "Needs review",
+        commentedBy: { name: "Reviewer", email: "reviewer@example.com" },
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        isEdited: false,
+      }],
+      pagination: { cursor: "comments-current", next_cursor: "comments-next", last: false },
+    });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/execution/task/task-execution-1/comment/summary",
+      params: { ...scopeQuery, cursor: "comments-current", limit: 1 },
+      retryPolicy: "safe",
+    });
+
+    const emptyComments = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task_comment",
+      filters: { task_execution_id: "task-execution-1" },
+    }));
+    expect(emptyComments).toEqual({ items: [], total: 0, pagination: { last: true } });
+
+    const events = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_event",
+      ...scope,
+      filters: {
+        entity_type: "Task",
+        entity_id: "task-execution-1",
+        event_type: "Status",
+        cursor: "events-current",
+        limit: 2,
+      },
+    }));
+    expect(events).toEqual({
+      items: [{
+        entityId: "task-execution-1",
+        entityType: "Task",
+        type: "Status",
+        eventMetadata: { from: "", to: "IN_PROGRESS" },
+        createdBy: { name: "Actor", email: "actor@example.com" },
+        createdAt: 0,
+      }],
+      pagination: { cursor: "events-current", next_cursor: "events-next", last: false },
+    });
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/Task/events/task-execution-1",
+      params: { ...scopeQuery, eventType: "Status", cursor: "events-current", limit: 2 },
+      retryPolicy: "safe",
+    });
+  });
+
+  it("compacts release tasks without dropping action IDs or false values", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      tasks: [{
+        identifier: "task-1",
+        name: "Manual approval",
+        status: "TODO",
+        required: false,
+        userGroups: [],
+        expectedDuration: "1h",
+        taskExecutionId: "task-execution-1",
+        execute: { large: "configuration" },
+        internalDetail: "drop",
+      }],
+      last: true,
+    });
+    const result = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_execution_task",
+      filters: { release_id: "release-1" },
+    }));
+    expect(result.items[0]).toMatchObject({
+      identifier: "task-1",
+      required: false,
+      userGroups: [],
+      taskExecutionId: "task-execution-1",
+    });
+    expect(result.items[0]).not.toHaveProperty("execute");
+    expect(result.items[0]).not.toHaveProperty("internalDetail");
+  });
+
+  it("requires destructive confirmation and deletes the selected comment", async () => {
+    const server = makePublicServer();
+    const args = {
+      resource_type: "release_execution_task_comment",
+      resource_id: "comment-1",
+      ...scope,
+    };
+    const prompt = await server.call("harness_delete", args, false);
+    expect(confirmationMessage(prompt)).toContain("This is destructive and cannot be undone");
+    expect(server.request).not.toHaveBeenCalled();
+
+    const result = await server.call("harness_delete", args);
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(parseToolResult(result)).toMatchObject({ deleted: true, resource_id: "comment-1" });
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/orchestration/execution/task/comment/comment-1",
+      params: scopeQuery,
+      body: undefined,
+      retryPolicy: "do_not_retry",
+    }));
+  });
+});
+
+const TASK_STATUSES_FOR_TEST = ["TODO", "IN_PROGRESS", "SUCCEEDED", "FAILED", "BLOCKED"] as const;
 
 describe("release-management extractors", () => {
   it("releaseGetExtract flattens releaseInfo envelope", () => {

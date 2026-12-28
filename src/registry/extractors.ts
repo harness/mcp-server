@@ -2548,6 +2548,26 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+/** RMG cursor lists whose backend payload uses a named collection plus nextRequest/last. */
+export function rmgNextRequestListExtract(field: string) {
+  return (raw: unknown, input?: Record<string, unknown>): unknown => {
+    const r = rmgAsRecord(raw);
+    const nextRequest = rmgAsRecord(r.nextRequest);
+    const items = Array.isArray(r[field]) ? r[field] : [];
+    const hasCursor = typeof input?.cursor === "string" && input.cursor.length > 0;
+    const last = typeof r.last === "boolean" ? r.last : undefined;
+    return {
+      items,
+      total: last === true && !hasCursor ? items.length : undefined,
+      pagination: {
+        cursor: typeof input?.cursor === "string" ? input.cursor : undefined,
+        next_cursor: last === true || typeof nextRequest.cursor !== "string" ? undefined : nextRequest.cursor,
+        last,
+      },
+    };
+  };
+}
+
 /** GET /api/release/{id}/environments → standard list envelope with cursor pagination. */
 export function releaseEnvironmentListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
   const r = rmgAsRecord(raw) as {

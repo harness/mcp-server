@@ -8,7 +8,7 @@ import { registerAllTools } from "../../src/tools/index.js";
 
 // Pinned hash of the full-mode tool schemas (descriptions, input and output schemas as advertised by tools/list). Full mode must stay byte-identical when compact-mode
 // copy changes; update this only for an intentional full-mode contract change.
-const FULL_MODE_SCHEMA_SHA256 = "da5db82a02b6f7482dfd5057b9ed311e87faa8be7104ddb1da1fe9bee0f6f4e5";
+const FULL_MODE_SCHEMA_SHA256 = "c49b25338e4fc0ca6c7c9d2ac868e35800ccff3ada9a3a802cd703c72a503a5a";
 
 // Measured: tool descriptions + input and output schemas in compact mode. Measured 22442 B total, 3589 B largest tool; headroom is deliberately small (~5%).
 const COMPACT_TOTAL_BUDGET_BYTES = 22500;
