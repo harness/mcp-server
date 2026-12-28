@@ -65,7 +65,7 @@ const RELEASE_TIME_RANGES = [
   "CUSTOM",
 ] as const;
 
-const RELEASE_GROUP_STATUSES = [...RELEASE_STATUSES, "InputWaiting"];
+const RELEASE_GROUP_STATUSES = [...RELEASE_STATUSES];
 const RELEASE_GROUP_TYPES = ["Orchestration", "Tracking"];
 const CONFLICT_STATUSES = ["Conflict", "Resolved", "None"];
 const CONFLICT_RELEASE_TYPES = ["System", "Beta", "Hotfix", "Patch"];

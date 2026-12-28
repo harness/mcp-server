@@ -1421,6 +1421,15 @@ describe("release-management governance resources", () => {
     });
   });
 
+  it("advertises each release group status once through harness_describe", async () => {
+    const server = makePublicServer();
+    const definition = parseToolResult(await server.call("harness_describe", { resource_type: "release_group" }));
+    const statuses = definition.listFilterFields.find((field: { name: string }) => field.name === "status").enum;
+
+    expect(statuses).toEqual(["Running", "Success", "Failed", "Scheduled", "Paused", "Aborted", "InputWaiting"]);
+    expect(new Set(statuses).size).toBe(statuses.length);
+  });
+
   it("rejects org/project scope metadata for account-only conflicts before dispatch", async () => {
     const { request, client, registry } = governanceSetup();
     await expect(registry.dispatch(client, "release_conflict", "list", {
