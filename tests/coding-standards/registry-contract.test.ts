@@ -11,6 +11,7 @@ import {
   PREFERRED_RESOURCE_TYPE_NAMES,
   TOOLSET_ALIASES,
   TOOLSET_GROUP_ALIASES,
+  LEGACY_EXECUTE_REDIRECTS,
 } from "../../src/registry/index.js";
 import type { ResourceScope, ToolsetDefinition } from "../../src/registry/types.js";
 import type { HarnessClient } from "../../src/client/harness-client.js";
@@ -433,6 +434,21 @@ describe("Coding standards — registry resource contract", () => {
     expect(res.error).toBeUndefined();
     expect(res.resource_types?.length).toBeGreaterThan(0);
     expect(res.resource_types?.every((r) => r.toolset === "feature-flags")).toBe(true);
+  });
+
+  it("keeps worker-agents as an agents alias after autonomous_work removal", () => {
+    expect(TOOLSET_ALIASES["worker-agents"]).toBe("agents");
+    expect(TOOLSET_GROUP_ALIASES["worker-agents"]).toBeUndefined();
+    expect(ALL_TOOLSET_NAMES).not.toContain("autonomous_work");
+
+    const described = registry.describeToolset("worker-agents") as { error?: string; toolset?: string };
+    expect(described.error).toBeUndefined();
+    expect(described.toolset).toBe("agents");
+
+    expect(() => registry.getResource("work_item")).toThrow(/Unknown resource_type/);
+    expect(LEGACY_EXECUTE_REDIRECTS.work_item_resume).toBeUndefined();
+    expect(LEGACY_EXECUTE_REDIRECTS.work_item_approve).toBeUndefined();
+    expect(LEGACY_EXECUTE_REDIRECTS.budget_grant).toBeUndefined();
   });
 
   it("every resource declares identifierFields (may be empty for metadata-only types)", () => {

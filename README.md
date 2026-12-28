@@ -2076,7 +2076,7 @@ Security exemption execute workflow:
 
 ## Toolset Filtering
 
-By default, 45 of 52 toolsets are enabled. Seven toolsets are opt-in and excluded from the defaults:
+By default, 45 of 51 toolsets are enabled. Six toolsets are opt-in and excluded from the defaults:
 
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
 - **`ansible`** — Harness Ansible (inventories, playbooks, hosts, activity). Opt-in because it is project-scoped and adds concepts many users do not need.
@@ -2192,7 +2192,7 @@ Available toolset names:
                           |
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
-                | 52 Toolsets (45 default) |
+                | 51 Toolsets (45 default) |
                 |  276 Resource Types|
                  +--------+---------+
                           |
