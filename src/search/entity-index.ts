@@ -66,6 +66,7 @@ export function buildEntityDocumentId(
   resourceType: string,
   identifier: string,
   entityScope: EntityScope,
+  qualifier?: string,
 ): string {
   return [
     "entity",
@@ -75,6 +76,7 @@ export function buildEntityDocumentId(
     encodeIdPart(entityScope.projectId),
     encodeIdPart(resourceType),
     encodeIdPart(identifier),
+    ...(qualifier !== undefined ? [encodeIdPart(qualifier)] : []),
   ].join(":");
 }
 

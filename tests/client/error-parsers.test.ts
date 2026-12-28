@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
   ERROR_PARSERS,
+  fmeAttributeErrorParser,
   fmeSdkApiKeyErrorParser,
   fmeChangeRequestErrorParser,
   fmeUnprocessableEntityParser,
   isFmeSdkApiKeyPath,
+  MAX_FME_ERRORS_CHARS,
   MAX_FME_MESSAGE_CHARS,
   runErrorParsers,
   type ErrorParser,
@@ -218,6 +220,136 @@ describe("fmeChangeRequestErrorParser", () => {
 
   it("returns undefined when the body has no detail, title or errors", () => {
     expect(fmeChangeRequestErrorParser.parse({}, { path, status: 404 })).toBeUndefined();
+  });
+});
+
+describe("fmeAttributeErrorParser", () => {
+  const collection = "/fme/api/v4/attributes";
+  const item = "/fme/api/v4/attributes/plan_tier";
+  const validation = {
+    type: "https://developer.harness.io/docs/api-reference/errors#validation-error",
+    status: 400,
+    title: "Validation Error",
+    errorType: "validationError",
+    detail: "One or more fields failed validation",
+    errors: [
+      { errorType: "invalidFormat", title: "Invalid format", detail: "must match ^[A-Za-z][-_A-Za-z0-9]*$", field: "id" },
+      { errorType: "requiredField", title: "Required field missing", detail: "Field 'trafficType' is required", field: "trafficType" },
+    ],
+  };
+  const duplicate = {
+    type: "https://developer.harness.io/docs/api-reference/errors#resource-already-exists",
+    status: 409,
+    title: "Resource Already Exists",
+    errorType: "resourceAlreadyExists",
+    detail: "Resource already exists",
+  };
+
+  it.each([400, 402, 403, 404, 409, 415])("matches %i on the collection and one-item paths", (status) => {
+    expect(fmeAttributeErrorParser.match({ path: collection, status })).toBe(true);
+    expect(fmeAttributeErrorParser.match({ path: item, status })).toBe(true);
+  });
+
+  it.each([401, 422, 429, 500, 503])("does not match status %i", (status) => {
+    expect(fmeAttributeErrorParser.match({ path: collection, status })).toBe(false);
+    expect(fmeAttributeErrorParser.match({ path: item, status })).toBe(false);
+  });
+
+  it.each([
+    "/fme/api/v4/traffic-types",
+    "/fme/api/v4/segments/s1",
+    "/fme/api/v4/attributes-extra",
+    "/fme/api/v4/attributes-extra/a",
+    "/fme/api/v4/attributes/a/b",
+    "/fme/api/v4/attributes/",
+    "fme/api/v4/attributes",
+    "fme/api/v4/attributes/a",
+    "/ng/api/v4/attributes",
+  ])("does not match path %s", (path) => {
+    expect(fmeAttributeErrorParser.match({ path, status: 400 })).toBe(false);
+  });
+
+  it("keeps status, errorType, detail, and field-aware errors[] for a 400 through the default registry", () => {
+    expect(runErrorParsers(validation, { path: collection, status: 400 })).toEqual({
+      message: "HTTP 400 validationError: One or more fields failed validation",
+      detail: "id: Invalid format: must match ^[A-Za-z][-_A-Za-z0-9]*$; Required field missing: Field 'trafficType' is required",
+    });
+  });
+
+  it("falls back to title when detail is blank", () => {
+    expect(runErrorParsers({ ...validation, detail: " ", errors: undefined }, { path: item, status: 400 })).toEqual({
+      message: "HTTP 400 validationError: Validation Error",
+    });
+  });
+
+  it("keeps resourceAlreadyExists and detail for the exact backend 409 body without a message property", () => {
+    expect("message" in duplicate).toBe(false);
+    const parsed = runErrorParsers(duplicate, { path: collection, status: 409 });
+    expect(parsed).toEqual({ message: "HTTP 409 resourceAlreadyExists: Resource already exists" });
+    expect(parsed?.detail).toBeUndefined();
+  });
+
+  it("keeps errorType when the body has no detail, title, or errors", () => {
+    expect(fmeAttributeErrorParser.parse({ errorType: "notFound" }, { path: item, status: 404 })).toEqual({
+      message: "HTTP 404 notFound",
+    });
+    expect(fmeAttributeErrorParser.parse(
+      { errorType: "validationError", errors: [{ field: "isSearchable", detail: "must not be null" }] },
+      { path: item, status: 400 },
+    )).toEqual({ message: "HTTP 400 validationError", detail: "isSearchable: must not be null" });
+  });
+
+  it("omits a blank errorType and keeps the status", () => {
+    expect(fmeAttributeErrorParser.parse({ errorType: "  ", detail: "Forbidden" }, { path: collection, status: 403 })).toEqual({
+      message: "HTTP 403: Forbidden",
+    });
+  });
+
+  it("handles string and object errors[] entries, including field-only entries", () => {
+    expect(fmeAttributeErrorParser.parse(
+      {
+        detail: "d",
+        errors: ["Plain message", { field: "suggestedValues", detail: "at most 100 values" }, { field: "dataType" }, {}, null, 7],
+      },
+      { path: collection, status: 400 },
+    )).toEqual({ message: "HTTP 400: d", detail: "Plain message; suggestedValues: at most 100 values; dataType" });
+  });
+
+  it("returns undefined for an empty or unusable body so generic parsing runs", () => {
+    expect(fmeAttributeErrorParser.parse({}, { path: collection, status: 400 })).toBeUndefined();
+    expect(fmeAttributeErrorParser.parse({ errorType: " ", errors: [] }, { path: item, status: 404 })).toBeUndefined();
+    expect(runErrorParsers({}, { path: item, status: 415 })).toBeUndefined();
+  });
+
+  it("caps the message and errors[] detail with the FME limits", () => {
+    const parsed = fmeAttributeErrorParser.parse(
+      { errorType: "validationError", detail: "m".repeat(5000), errors: [{ title: "T", detail: "y".repeat(5000) }] },
+      { path: collection, status: 400 },
+    );
+    expect(parsed?.message).toHaveLength("HTTP 400 validationError: ".length + MAX_FME_MESSAGE_CHARS + 1);
+    expect(parsed?.message?.endsWith("…")).toBe(true);
+    expect(parsed?.detail).toHaveLength(MAX_FME_ERRORS_CHARS + 1);
+    expect(parsed?.detail?.endsWith("…")).toBe(true);
+  });
+
+  it("is registered and does not change parsing for other paths or statuses", () => {
+    expect(ERROR_PARSERS).toContain(fmeAttributeErrorParser);
+    expect(runErrorParsers(validation, { path: "/fme/api/v4/traffic-types", status: 400 })).toBeUndefined();
+    expect(runErrorParsers(validation, { path: "/fme/api/v4/attributes-extra", status: 400 })).toBeUndefined();
+    expect(runErrorParsers(validation, { path: "/fme/api/v4/attributes/a/b", status: 400 })).toBeUndefined();
+    expect(runErrorParsers(validation, { path: collection, status: 401 })).toBeUndefined();
+    expect(runErrorParsers(validation, { path: item, status: 500 })).toBeUndefined();
+    expect(runErrorParsers(validation, { path: "/fme/api/v4/change-requests", status: 400 })).toEqual({
+      message: "HTTP 400 validationError: One or more fields failed validation",
+      detail: "Invalid format: must match ^[A-Za-z][-_A-Za-z0-9]*$; Required field missing: Field 'trafficType' is required",
+    });
+    expect(runErrorParsers(duplicate, { path: "/fme/api/v4/sdk-api-keys", status: 409 })).toEqual({
+      message: "HTTP 409 resourceAlreadyExists: Resource already exists",
+    });
+    expect(runErrorParsers(validation, { path: "/fme/api/v4/attributes", status: 422 })).toEqual({
+      message: "One or more fields failed validation",
+      detail: "Invalid format: must match ^[A-Za-z][-_A-Za-z0-9]*$; Required field missing: Field 'trafficType' is required",
+    });
   });
 });
 

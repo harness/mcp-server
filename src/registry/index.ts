@@ -320,6 +320,7 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   fme_impression: "flag_impression",
   fme_event: "flag_event",
   fme_segment_keys: "segment_keys",
+  fme_attribute: "attribute",
   fme_sdk_api_key: "sdk_api_key",
   // Infrastructure (`alias: infra-deploys`)
   iacm_workspace: "workspace",
@@ -910,13 +911,14 @@ export class Registry {
     }
 
     const startTime = Date.now();
+    const auditResolution: { path?: string } = {};
     try {
-      const result = await this.executeSpec(client, def, spec, input, signal);
-      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "success", Date.now() - startTime);
+      const result = await this.executeSpec(client, def, spec, input, signal, auditResolution);
+      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "success", Date.now() - startTime, undefined, undefined, auditResolution.path);
       return result;
     } catch (err) {
       const httpStatus = err instanceof HarnessApiError ? err.statusCode : undefined;
-      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "error", Date.now() - startTime, String(err), httpStatus);
+      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "error", Date.now() - startTime, String(err), httpStatus, auditResolution.path);
       throw err;
     }
   }
@@ -961,19 +963,26 @@ export class Registry {
     // load-bearing signal — even when the templated path retains its
     // placeholders. Falling back here prevents pathBuilder errors from
     // killing the user-visible response.
-    let safeSpec = spec;
-    if (spec.pathBuilder) {
+    let resolvedPath = spec.path;
+    const pathConfig = {
+      HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
+      HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+    };
+    if (spec.routeResolver) {
       try {
-        spec.pathBuilder(input, {
-          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
-          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
-        });
+        resolvedPath = spec.routeResolver(input, pathConfig).path;
       } catch {
-        safeSpec = { ...spec, pathBuilder: undefined };
+        // Keep the static path when a blocked attempt lacks route inputs.
+      }
+    } else if (spec.pathBuilder) {
+      try {
+        resolvedPath = spec.pathBuilder(input, pathConfig);
+      } catch {
+        // Keep the static path when a blocked attempt lacks path inputs.
       }
     }
     try {
-      this.emitAuditEvent(def, safeSpec, operation, resourceType, input, auditCtx, "blocked", 0, blockReason);
+      this.emitAuditEvent(def, spec, operation, resourceType, input, auditCtx, "blocked", 0, blockReason, undefined, resolvedPath);
     } catch (err) {
       log.warn("Failed to emit blocked-attempt audit event", { resourceType, operation, error: String(err) });
     }
@@ -990,18 +999,19 @@ export class Registry {
     durationMs: number,
     error?: string,
     httpStatus?: number,
+    executedPath?: string,
   ): void {
     if (!this.auditManager) return;
     const effectiveDefScope = spec.scope ?? def.scope;
     const auditScope = spec.scope ? undefined : (isResourceScope(input.resource_scope) ? input.resource_scope : undefined);
 
     // Resolve path using pathBuilder if present, otherwise use static path
-    const resolvedPath = spec.pathBuilder
+    const resolvedPath = executedPath ?? (spec.pathBuilder
       ? spec.pathBuilder(input, {
           HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
           HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
         })
-      : spec.path;
+      : spec.path);
 
     const event: AuditEvent = {
       event_id: randomUUID(),
@@ -1045,6 +1055,7 @@ export class Registry {
     spec: EndpointSpec,
     input: Record<string, unknown>,
     signal?: AbortSignal,
+    auditResolution?: { path?: string },
   ): Promise<unknown> {
     spec.validateInput?.(input);
     const resolvedAccountId = this.getAccountId();
@@ -1055,6 +1066,7 @@ export class Registry {
     const pathDefaultScope = requestedScope ?? effectiveDefScope;
 
     const resolvedRoute = spec.routeResolver ? spec.routeResolver(input, resolvedConfig) : undefined;
+    if (resolvedRoute && auditResolution) auditResolution.path = resolvedRoute.path;
 
     // Run preflight hook (e.g. duplicate-check before create) before hitting the API.
     // Pass registry-resolved accountId so hooks do not depend on client.account,
@@ -1108,6 +1120,7 @@ export class Registry {
         }
       }
     }
+    if (auditResolution) auditResolution.path = path;
 
     // Build query params (values may be string[] for repeated query keys — see HarnessClient.buildUrl)
     const params: Record<string, string | number | boolean | string[] | undefined> = {};

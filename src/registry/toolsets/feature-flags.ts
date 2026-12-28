@@ -669,6 +669,121 @@ function resolveNativeOnlyTrafficTypeRoute(input: Record<string, unknown>, opera
   return { path, product: "harness" as const, scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS };
 }
 
+const FME_ATTRIBUTE_DATA_TYPES = ["STRING", "NUMBER", "DATETIME", "BOOLEAN", "SET", "SEMVER"] as const;
+const FME_ATTRIBUTE_CREATE_OPTIONAL_FIELDS = ["displayName", "description", "dataType", "isSearchable", "suggestedValues", "title", "comment"] as const;
+const FME_ATTRIBUTE_TRAFFIC_TYPE_QUERY_PARAMS = { traffic_type: "traffic_type" } as const;
+
+const fmeAttributeParamsSchema: ParamsSchema = {
+  fields: [{ name: "traffic_type", required: true, description: "Required. Traffic type name or ID that owns the attribute (discover with fme_traffic_type)." }],
+};
+
+const fmeAttributeCreateSchema: BodySchema = {
+  description:
+    "Create an attribute on a traffic type. id and trafficType are required; omitted fields get backend defaults (displayName=id, description=\"\", dataType=null, suggestedValues=[], isSearchable true only for id \"name\").",
+  fields: [
+    { name: "id", type: "string", required: true, description: "Attribute ID, unique per traffic type. Must match ^[A-Za-z][-_A-Za-z0-9]*$, max 200 characters; reserved words are rejected." },
+    { name: "trafficType", type: "string", required: true, description: "Traffic type name or ID (body field, not a query param)." },
+    { name: "displayName", type: "string", required: false, description: "Display name; defaults to id." },
+    { name: "description", type: "string", required: false, description: "Description; defaults to empty." },
+    { name: "dataType", type: "string", required: false, description: "STRING | NUMBER | DATETIME | BOOLEAN | SET | SEMVER, or null for untyped.", enum: [...FME_ATTRIBUTE_DATA_TYPES] },
+    { name: "isSearchable", type: "boolean", required: false, description: "Whether the attribute is searchable; false is kept as false." },
+    { name: "suggestedValues", type: "array", required: false, description: "At most 100 non-null values, each at most 50 characters; all must be valid semver when dataType is SEMVER.", itemType: "string" },
+    { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters when enforced)" },
+    { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters when enforced)" },
+  ],
+};
+
+const fmeAttributeUpdateSchema: BodySchema = {
+  description:
+    "JSON Merge Patch (RFC 7396) sent unchanged. Omit a field to keep it; null resets displayName to the ID, clears description to \"\", dataType to null, and suggestedValues to []. isSearchable cannot be null. suggestedValues replaces the whole list. id, trafficType, and unknown fields are passed through and rejected by the backend with 400. A non-merge-patch content type returns 415.",
+  fields: [
+    { name: "displayName", type: "string", required: false, description: "New display name; null resets it to the attribute ID." },
+    { name: "description", type: "string", required: false, description: "New description; null clears it to \"\"." },
+    { name: "dataType", type: "string", required: false, description: "STRING | NUMBER | DATETIME | BOOLEAN | SET | SEMVER; null clears it. SEMVER is validated against the effective suggestedValues.", enum: [...FME_ATTRIBUTE_DATA_TYPES] },
+    { name: "isSearchable", type: "boolean", required: false, description: "New searchable flag; null is rejected (400)." },
+    { name: "suggestedValues", type: "array", required: false, description: "Replaces the whole list (never appends); null clears it to [].", itemType: "string" },
+    { name: "title", type: "string", required: false, description: "Optional title recorded with the change (max 120 characters when enforced)" },
+    { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change (max 480 characters when enforced)" },
+  ],
+};
+
+const fmeAttributeDeleteSchema: BodySchema = {
+  description: "Optional comment and/or title recorded with the delete, passed as params.body.",
+  fields: [
+    { name: "comment", type: "string", required: false, description: "Optional comment explaining the change" },
+    { name: "title", type: "string", required: false, description: "Optional short title for the change" },
+  ],
+};
+
+// Default list items drop suggestedValues (up to 100 entries); get, writes, and compact=false keep them.
+function compactFmeAttribute(item: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  for (const key of ["id", "trafficType", "displayName", "description", "dataType", "isSearchable", "modifiedAt", "openInHarness"]) {
+    if (item[key] !== undefined) slim[key] = item[key];
+  }
+  return slim;
+}
+
+function applyFmeAttributeListPaging(input: Record<string, unknown>): void {
+  const offset = input.offset;
+  if (offset !== undefined && (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0)) {
+    throw new Error("fme_attribute.list: offset must be a non-negative integer.");
+  }
+
+  const limit = input.limit ?? input.size ?? 20;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error("fme_attribute.list: size/limit must be an integer from 1 through 100.");
+  }
+
+  if (offset !== undefined || input.page === undefined) return;
+  const page = input.page;
+  if (typeof page !== "number" || !Number.isInteger(page) || page < 0) {
+    throw new Error("fme_attribute.list: page must be a non-negative integer.");
+  }
+  input.offset = page * limit;
+}
+
+function fmeAttributeDeleteNote(input: Record<string, unknown>): string | undefined {
+  const attributeId = typeof input.attribute_id === "string" && input.attribute_id.trim() ? input.attribute_id : "";
+  const trafficType = typeof input.traffic_type === "string" && input.traffic_type.trim() ? input.traffic_type : "";
+  if (!attributeId || !trafficType) return undefined;
+  return `Delete attribute ${JSON.stringify(attributeId)} for traffic type ${JSON.stringify(trafficType)}. This permanently deletes the attribute and asynchronously removes its stored identity values; targeting rules are unchanged. This is destructive and cannot be undone.`;
+}
+
+function fmeAttributeEntityIndexQualifier(item: Record<string, unknown>, input: Record<string, unknown>): string | undefined {
+  const trafficType = item.trafficType;
+  if (typeof trafficType === "object" && trafficType !== null && !Array.isArray(trafficType)) {
+    const id = (trafficType as Record<string, unknown>).id;
+    if (typeof id === "string" && id.trim()) return id;
+  }
+  return typeof input.traffic_type === "string" && input.traffic_type.trim() ? input.traffic_type : undefined;
+}
+
+function requireFmeAttributeTrafficType(input: Record<string, unknown>, operation: string): void {
+  const raw = input.traffic_type;
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new Error(
+      `fme_attribute.${operation}: traffic_type is required (traffic type name or ID; pass it in params, discover with fme_traffic_type).`,
+    );
+  }
+}
+
+function resolveFmeAttributeRoute(
+  input: Record<string, unknown>,
+  config: PathBuilderConfig,
+  operation: string,
+  opts: { collection?: boolean } = {},
+) {
+  const scopedInput = input.resource_scope === "project"
+    ? { ...input, org_id: input.org_id || config.HARNESS_ORG, project_id: input.project_id || config.HARNESS_PROJECT }
+    : input;
+  requireHarnessNativeSegmentScope(scopedInput, "fme_attribute");
+  if (operation !== "create") requireFmeAttributeTrafficType(input, operation);
+  if (opts.collection) return { path: "/fme/api/v4/attributes" };
+  const attributeId = encodePathSegment(requireFmeIdentifier(input, "attribute_id", "fme_attribute"));
+  return { path: `/fme/api/v4/attributes/${attributeId}` };
+}
+
 // Nested prerequisites shape shared by definition create and update.
 const fmePrerequisiteFeatureFlagsField: BodyFieldSpec = {
   name: "featureFlags",
@@ -2074,6 +2189,106 @@ export const featureFlagsToolset: ToolsetDefinition = {
           description:
             "Delete a traffic type by traffic_type_id (org_id+project_id). 404 when it does not exist in the project or was already deleted; " +
             "409 hasDependents while feature flags, segments, large segments, rule-based segments, or metrics still use it.",
+        },
+      },
+    },
+    // ── FME Attributes (Harness-native) ───────────────────────────────────
+    {
+      resourceType: "fme_attribute",
+      displayName: "FME Attribute",
+      description:
+        "Traffic-type attribute schema (ID, display name, data type, searchability, suggested values), Harness-native only (org_id+project_id, no workspace_id). Supports list, get, create, update (JSON Merge Patch), and delete; list/get/update/delete require traffic_type (name or ID) and create takes body.trafficType.",
+      toolset: "feature-flags",
+      scope: "project",
+      scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
+      identifierFields: ["attribute_id"],
+      entityIndexQualifier: fmeAttributeEntityIndexQualifier,
+      compactItem: compactFmeAttribute,
+      listFilterFields: [
+        { name: "traffic_type", description: "Required. Traffic type name or ID (discover with fme_traffic_type).", required: true },
+        { name: "name", description: "Optional case-insensitive prefix on attribute ID (max 200 characters)." },
+        { name: "offset", description: "Pagination offset (default 0). If omitted, harness_list page maps to page × limit; explicit offset wins.", type: "number" },
+        { name: "limit", description: "Page size (default 20, max 100; harness_list size maps here and explicit limit wins)", type: "number" },
+      ],
+      diagnosticHint:
+        "Pass org_id+project_id (workspace_id is rejected), resource_id as the attribute ID, and traffic_type (name or ID from fme_traffic_type) in filters for list or params for get/update/delete; create takes body.trafficType. " +
+        "A 404 can mean the attribute does not exist, or the traffic type does not exist or is archived, in this project, the caller lacks VIEW on the traffic type (get/update/delete hide it as 404, while list/create return 403), " +
+        "the FME public v4 API is not enabled for the account, or the route is not deployed on this cluster; no MCP setting changes this. 402 on a write means the account is in read-only mode.",
+      operations: {
+        list: {
+          method: "GET",
+          path: "",
+          routeResolver: (input, config) => resolveFmeAttributeRoute(input, config, "list", { collection: true }),
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          inputNormalizer: applyFmeAttributeListPaging,
+          queryParams: { traffic_type: "traffic_type", search_term: "name", name: "name", offset: "offset", size: "limit", limit: "limit" },
+          responseExtractor: fmeV4PaginatedListExtract,
+          description:
+            "List attributes of one traffic type in ID order with an exact total. Requires filters.traffic_type. Optional filters.name (or search_term) is a case-insensitive prefix on attribute ID; offset and limit paginate (harness_list page maps to offset = page × limit and size maps to limit; explicit offset and limit win). Compact items omit suggestedValues; use compact=false or get.",
+        },
+        get: {
+          method: "GET",
+          path: "",
+          routeResolver: (input, config) => resolveFmeAttributeRoute(input, config, "get"),
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: { ...FME_ATTRIBUTE_TRAFFIC_TYPE_QUERY_PARAMS },
+          paramsSchema: fmeAttributeParamsSchema,
+          responseExtractor: passthrough,
+          description: "Get one attribute by ID, including suggestedValues. Requires params.traffic_type (name or ID).",
+        },
+        create: {
+          method: "POST",
+          path: "",
+          routeResolver: (input, config) => resolveFmeAttributeRoute(input, config, "create", { collection: true }),
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          userFixableStatuses: [409],
+          skipScopeBodyInjection: true,
+          bodyBuilder: (input) => {
+            const body = input.body as Record<string, unknown> | undefined;
+            const out: Record<string, unknown> = { id: body?.id, trafficType: body?.trafficType };
+            for (const field of FME_ATTRIBUTE_CREATE_OPTIONAL_FIELDS) {
+              if (body?.[field] !== undefined) out[field] = body[field];
+            }
+            return out;
+          },
+          responseExtractor: fmeV4EntityExtract,
+          bodySchema: fmeAttributeCreateSchema,
+          description:
+            "Create an attribute. Body requires id and trafficType (name or ID); optional displayName, description, dataType, isSearchable, suggestedValues, title, comment. Returns the attribute with governance. 409 resourceAlreadyExists when the ID already exists on that traffic type (nothing is overwritten); 402 when the account is read-only.",
+        },
+        update: {
+          method: "PATCH",
+          path: "",
+          routeResolver: (input, config) => ({
+            ...resolveFmeAttributeRoute(input, config, "update"),
+            headers: { "Content-Type": "application/merge-patch+json" },
+          }),
+          operationPolicy: { risk: "low_write", retryPolicy: "safe" },
+          supportsCodePatch: false,
+          queryParams: { ...FME_ATTRIBUTE_TRAFFIC_TYPE_QUERY_PARAMS },
+          paramsSchema: fmeAttributeParamsSchema,
+          bodyBuilder: (input) => input.body ?? {},
+          responseExtractor: fmeV4EntityExtract,
+          bodySchema: fmeAttributeUpdateSchema,
+          description:
+            "Update an attribute with a JSON Merge Patch body sent unchanged. Requires params.traffic_type. Omitted fields are kept; {} or an identical patch returns the attribute unchanged. dataType changes do not convert values already stored on identities.",
+        },
+        delete: {
+          method: "DELETE",
+          path: "",
+          routeResolver: (input, config) => resolveFmeAttributeRoute(input, config, "delete"),
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          confirmNote: fmeAttributeDeleteNote,
+          queryParams: { ...FME_ATTRIBUTE_TRAFFIC_TYPE_QUERY_PARAMS },
+          paramsSchema: fmeAttributeParamsSchema,
+          bodyBuilder: (input) => {
+            const picked = pickTitleComment(input.body);
+            return Object.keys(picked).length > 0 ? picked : undefined;
+          },
+          responseExtractor: passthrough,
+          bodySchema: fmeAttributeDeleteSchema,
+          description:
+            "Delete an attribute by ID. Requires params.traffic_type; optional title/comment go in params.body. Stored identity values are removed asynchronously and targeting rules are not changed. Returns governance only; a repeat delete returns 404.",
         },
       },
     },

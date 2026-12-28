@@ -360,6 +360,8 @@ export interface EndpointSpec {
   pathParams?: Record<string, string>;
   /** Maps tool input field names to query param names */
   queryParams?: Record<string, string>;
+  /** Set false when generic Resource-as-Code patches are unsafe for this update endpoint. */
+  supportsCodePatch?: boolean;
   /** Static query parameters always included in the request (not derived from input) */
   staticQueryParams?: Record<string, string>;
   /** Default query params to include if not overridden by input */
@@ -584,6 +586,8 @@ export interface ResourceDefinition {
   scopeParams?: { account?: string; org?: string; project?: string };
   /** Primary identifier field names: ["pipeline_id"], ["service_id"], etc. */
   identifierFields: string[];
+  /** Optional resource-specific component that distinguishes otherwise-identical entity index keys. */
+  entityIndexQualifier?: (item: Record<string, unknown>, input: Record<string, unknown>) => string | undefined;
   /** Additional filter fields for list operations */
   listFilterFields?: FilterFieldSpec[];
   /**

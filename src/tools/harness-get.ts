@@ -167,8 +167,9 @@ export function registerGetTool(server: McpServer, registry: Registry, client: H
           const accountId = client.account;
           if (identifier) {
             const entityScope = resolveEntityScope(registry, resourceType, input);
+            const qualifier = def.entityIndexQualifier?.(item, input);
             void searchManager.indexItem({
-              id: buildEntityDocumentId(accountId, resourceType, identifier, entityScope),
+              id: buildEntityDocumentId(accountId, resourceType, identifier, entityScope, qualifier),
               content: buildResourceIndexContent(resourceType, item),
               corpus: "entities",
               accountId,

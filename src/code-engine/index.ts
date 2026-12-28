@@ -467,6 +467,12 @@ export async function preparePatchCandidate(params: {
   expectedRevision?: string;
 }): Promise<PreparedPatchCandidate> {
   const { registry, client, def, input, resourceId, operations, expectedRevision } = params;
+  if (def.operations.update?.supportsCodePatch === false) {
+    throw new CodeEngineError(
+      "UNSUPPORTED_CODE_RESOURCE",
+      `Resource "${def.resourceType}" does not support code patches; pass an explicit update body instead.`,
+    );
+  }
   const codeSpec = resolveEffectiveCodeSpec(def);
   const codec = CODEC_REGISTRY.get(codeSpec.format);
   if (!codec || !codec.supportsWrite || !codec.applyPatches) {

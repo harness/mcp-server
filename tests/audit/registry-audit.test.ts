@@ -269,6 +269,128 @@ describe("Registry audit emission", () => {
     ).not.toThrow();
   });
 
+  const ATTRIBUTE_ROUTES = [
+    ["list", "/fme/api/v4/attributes"],
+    ["get", "/fme/api/v4/attributes/plan"],
+    ["create", "/fme/api/v4/attributes"],
+    ["update", "/fme/api/v4/attributes/plan"],
+    ["delete", "/fme/api/v4/attributes/plan"],
+  ] as const;
+
+  function attributeInput(operation: (typeof ATTRIBUTE_ROUTES)[number][0]) {
+    const input: Record<string, unknown> = { org_id: "org1", project_id: "proj1", traffic_type: "user" };
+    if (operation !== "list" && operation !== "create") input.attribute_id = "plan";
+    if (operation === "create") input.body = { id: "plan", trafficType: "user" };
+    if (operation === "update") input.body = { description: "updated" };
+    return input;
+  }
+
+  function attributeResponse(operation: (typeof ATTRIBUTE_ROUTES)[number][0]) {
+    if (operation === "list") return { data: [], limit: 20, offset: 0, totalCount: 0 };
+    if (operation === "get") return { id: "plan" };
+    if (operation === "delete") return { governance: { status: "NONE", details: [] } };
+    return { entity: { id: "plan" }, governance: { status: "NONE", details: [] } };
+  }
+
+  it.each(ATTRIBUTE_ROUTES)("records the resolved fme_attribute.%s path and invokes its resolver once", async (operation, path) => {
+    const sink = collectingSink();
+    const auditManager = new AuditManager();
+    auditManager.addSink(sink);
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }) as any, { auditManager });
+    const spec = registry.getResource("fme_attribute").operations[operation]!;
+    const originalResolver = spec.routeResolver!;
+    const resolver = vi.fn(originalResolver);
+    spec.routeResolver = resolver;
+    const mockClient = { request: vi.fn().mockResolvedValue(attributeResponse(operation)), account: "acct1" };
+
+    try {
+      await registry.dispatch(mockClient as any, "fme_attribute", operation, attributeInput(operation), { tool: `harness_${operation}` });
+    } finally {
+      spec.routeResolver = originalResolver;
+    }
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(sink.events).toHaveLength(1);
+    expect(sink.events[0]).toMatchObject({ operation, resource_type: "fme_attribute", outcome: "success", http_path: path });
+  });
+
+  it("records the resolved route path on an fme_attribute API error without resolving twice", async () => {
+    const sink = collectingSink();
+    const auditManager = new AuditManager();
+    auditManager.addSink(sink);
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }) as any, { auditManager });
+    const spec = registry.getResource("fme_attribute").operations.get!;
+    const originalResolver = spec.routeResolver!;
+    const resolver = vi.fn(originalResolver);
+    spec.routeResolver = resolver;
+    const mockClient = { request: vi.fn().mockRejectedValue(new Error("API timeout")), account: "acct1" };
+
+    try {
+      await expect(
+        registry.dispatch(mockClient as any, "fme_attribute", "get", attributeInput("get"), { tool: "harness_get" }),
+      ).rejects.toThrow("API timeout");
+    } finally {
+      spec.routeResolver = originalResolver;
+    }
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(sink.events[0]).toMatchObject({
+      operation: "get",
+      outcome: "error",
+      http_path: "/fme/api/v4/attributes/plan",
+      error: expect.stringContaining("API timeout"),
+    });
+  });
+
+  it("records a blocked fme_attribute delete path with one best-effort route resolution", () => {
+    const sink = collectingSink();
+    const auditManager = new AuditManager();
+    auditManager.addSink(sink);
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }) as any, { auditManager });
+    const spec = registry.getResource("fme_attribute").operations.delete!;
+    const originalResolver = spec.routeResolver!;
+    const resolver = vi.fn(originalResolver);
+    spec.routeResolver = resolver;
+
+    try {
+      registry.auditBlockedAttempt(
+        "fme_attribute",
+        "delete",
+        attributeInput("delete"),
+        { tool: "harness_delete", confirmation: "blocked", resource_id: "plan" },
+        "Operation declined by user (blocked)",
+      );
+    } finally {
+      spec.routeResolver = originalResolver;
+    }
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(sink.events[0]).toMatchObject({
+      operation: "delete",
+      outcome: "blocked",
+      http_path: "/fme/api/v4/attributes/plan",
+    });
+  });
+
+  it("falls back to the static route path when blocked-attempt route resolution fails", () => {
+    const sink = collectingSink();
+    const auditManager = new AuditManager();
+    auditManager.addSink(sink);
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "feature-flags" }) as any, { auditManager });
+    const input = attributeInput("delete");
+    delete input.attribute_id;
+
+    expect(() => registry.auditBlockedAttempt(
+      "fme_attribute",
+      "delete",
+      input,
+      { tool: "harness_delete", confirmation: "blocked", resource_id: "plan" },
+      "Operation declined by user (blocked)",
+    )).not.toThrow();
+
+    expect(sink.events[0]).toMatchObject({ operation: "delete", outcome: "blocked", http_path: "" });
+  });
+
   it("backward compatible — dispatch still works with AbortSignal", async () => {
     const sink = collectingSink();
     const auditManager = new AuditManager();
