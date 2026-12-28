@@ -17,9 +17,11 @@ import {
   releaseExecutionPhaseInputPath,
   releaseExecutionPhaseOutputPath,
   releaseEnvironmentListExtract,
+  releaseExecutionActivityListExtract,
   releaseFillScopeFromConfig,
   releaseFreezeListExtract,
   releaseGetExtract,
+  releaseGroupedOutputExtract,
   releaseGroupDeleteExtract,
   releaseInputGetExtract,
   releaseListBody,
@@ -167,6 +169,55 @@ const releaseExecutionActivityOutputParamsSchema: ParamsSchema = {
       required: false,
       description: "Optional activity execution UUID to pin a specific runtime activity row",
     },
+  ],
+};
+
+const releaseExecutionActivityGetParamsSchema: ParamsSchema = {
+  fields: [
+    ...releaseExecutionActivityOutputParamsSchema.fields,
+    {
+      name: "retry_index",
+      required: false,
+      description: "Retry attempt to read when activity_execution_id is omitted; zero selects the original attempt",
+    },
+  ],
+};
+
+const releaseExecutionActivityPhaseParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "phase_identifier", required: true, description: "Phase identifier containing the activities" },
+    { name: "phase_execution_id", required: false, description: "Optional phase execution UUID to pin a specific runtime phase row" },
+    { name: "status", required: false, description: "Optional activity status or comma-separated statuses" },
+    { name: "parent_execution_id", required: false, description: "Parent loop-container activity execution ID; returns its child iterations" },
+  ],
+};
+
+const releaseExecutionPhaseRetryParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "phase_identifier", required: true, description: "Phase identifier whose retry history should be read" },
+    { name: "cursor", required: false, description: "Cursor from a previous retry-history response nextRequest.cursor" },
+    { name: "limit", required: false, description: "Maximum retry records to return (API maximum 500)" },
+  ],
+};
+
+const releaseExecutionActivityRetryParamsSchema: ParamsSchema = {
+  fields: [
+    ...releaseExecutionActivityOutputParamsSchema.fields,
+    { name: "cursor", required: false, description: "Cursor from a previous retry-history response nextRequest.cursor" },
+    { name: "limit", required: false, description: "Maximum retry records to return (API maximum 500)" },
+    { name: "max_retry_index", required: false, description: "Maximum retry index to include; zero selects only the original attempt" },
+  ],
+};
+
+const releaseExecutionActivityIdParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "activity_execution_id", required: true, description: "Runtime activityExecutionId from an activity list or retry-history item" },
+  ],
+};
+
+const releaseExecutionPhaseIdParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "phase_execution_id", required: true, description: "Runtime phase_execution_id from a phase list or retry-history item" },
   ],
 };
 
@@ -574,6 +625,120 @@ function releaseAutoExecuteBody(input: Record<string, unknown>): Record<string, 
   return { autoExecuteOnSchedule: body.autoExecuteOnSchedule };
 }
 
+const releaseActivityOutputBodySchema: BodySchema = {
+  description: "Outputs accepted for a manual activity execution waiting for output; an empty array submits no values.",
+  fields: [
+    {
+      name: "outputs",
+      type: "array",
+      required: true,
+      itemType: "{ name, value, type?, items?, description? }; value accepts any JSON value, including false, 0, and empty string",
+      description: "Execution output values to submit",
+    },
+  ],
+};
+
+const releaseOnHoldActivityBodySchema: BodySchema = {
+  description: "Retry or ignore an on-hold activity. inputs are retry-only; outputs are ignore-only.",
+  fields: [
+    { name: "action", type: "string", required: true, enum: ["retry", "ignore"], description: "Transition to perform" },
+    { name: "retryWith", type: "string", required: false, enum: ["SUBPROCESS"], description: "Retry through a subprocess; requires subprocessInfo" },
+    { name: "subprocessInfo", type: "object", required: false, description: "Subprocess process, input, release YAML, and output mapping for retryWith=SUBPROCESS" },
+    { name: "inputs", type: "array", required: false, itemType: "ActivityExecutionInputDTO", description: "Optional changed inputs for action=retry" },
+    { name: "outputs", type: "array", required: false, itemType: "ExecutionOutputDTO", description: "Optional outputs for action=ignore" },
+  ],
+};
+
+const releasePhaseActionBodySchema: BodySchema = {
+  description: "Resume a paused phase or restart it with optional changed inputs. inputs are restart-only.",
+  fields: [
+    { name: "action", type: "string", required: true, enum: ["resume", "restart"], description: "Phase transition to perform" },
+    { name: "inputs", type: "array", required: false, itemType: "{ name, type, value }; value accepts any JSON value", description: "Optional changed inputs for action=restart" },
+  ],
+};
+
+function releaseActivityOutputBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = releaseBody(input, ["outputs"]);
+  if (!Array.isArray(body.outputs)) throw new Error("body.outputs is required and must be an array");
+  return body;
+}
+
+function releaseOnHoldActivityBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = releaseBody(input, ["action", "retryWith", "subprocessInfo", "inputs", "outputs"]);
+  if (body.action !== "retry" && body.action !== "ignore") {
+    throw new Error("body.action is required and must be retry or ignore");
+  }
+  if (body.retryWith !== undefined && body.retryWith !== "SUBPROCESS") {
+    throw new Error("body.retryWith must be SUBPROCESS");
+  }
+  if (body.inputs !== undefined && !Array.isArray(body.inputs)) {
+    throw new Error("body.inputs must be an array");
+  }
+  if (body.outputs !== undefined && !Array.isArray(body.outputs)) {
+    throw new Error("body.outputs must be an array");
+  }
+  if (body.action === "retry") {
+    if (body.outputs !== undefined) throw new Error("body.outputs is only valid when body.action is ignore");
+    if (body.retryWith === "SUBPROCESS" && body.subprocessInfo === undefined) {
+      throw new Error("body.subprocessInfo is required when body.retryWith is SUBPROCESS");
+    }
+    if (body.retryWith === undefined && body.subprocessInfo !== undefined) {
+      throw new Error("body.retryWith=SUBPROCESS is required with body.subprocessInfo");
+    }
+  } else {
+    for (const field of ["retryWith", "subprocessInfo", "inputs"]) {
+      if (body[field] !== undefined) throw new Error(`body.${field} is only valid when body.action is retry`);
+    }
+  }
+  return body;
+}
+
+function releasePhaseActionBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = releaseBody(input, ["action", "inputs"]);
+  if (body.action !== "resume" && body.action !== "restart") {
+    throw new Error("body.action is required and must be resume or restart");
+  }
+  if (body.inputs !== undefined && !Array.isArray(body.inputs)) {
+    throw new Error("body.inputs must be an array");
+  }
+  if (body.action === "resume" && body.inputs !== undefined) {
+    throw new Error("body.inputs is only valid when body.action is restart");
+  }
+  return body;
+}
+
+function releaseConfirmJson(value: unknown): string {
+  const text = JSON.stringify(value) ?? "undefined";
+  return text.length <= 800 ? text : `${text.slice(0, 800)}… [truncated]`;
+}
+
+function releasePhaseActionConfirmNote(input: Record<string, unknown>): string {
+  const body = input.body as Record<string, unknown> | undefined;
+  const target = `paused phase execution "${String(input.phase_execution_id)}"`;
+  if (body?.action === "resume") return `Resumes ${target} with no changed inputs.`;
+  if (body?.action === "restart") {
+    return `Restarts ${target} with changed inputs ${releaseConfirmJson(body.inputs ?? [])}.`;
+  }
+  return `Performs ${String(body?.action)} on ${target}.`;
+}
+
+function releaseOnHoldActivityConfirmNote(input: Record<string, unknown>): string {
+  const body = input.body as Record<string, unknown> | undefined;
+  const target = `on-hold activity execution "${String(input.activity_execution_id)}"`;
+  if (body?.action === "ignore") {
+    return `Ignores ${target} with outputs ${releaseConfirmJson(body.outputs ?? [])}.`;
+  }
+  if (body?.action === "retry") {
+    const subprocess = body.subprocessInfo as Record<string, unknown> | undefined;
+    const retryWith = body.retryWith === "SUBPROCESS"
+      ? ` via SUBPROCESS (processIdentifier=${JSON.stringify(subprocess?.processIdentifier)}, ` +
+        `processInputIdentifier=${JSON.stringify(subprocess?.processInputIdentifier)})`
+      : "";
+    return `Retries ${target} with changed inputs ${releaseConfirmJson(body.inputs ?? [])}${retryWith}.`;
+  }
+  return `Performs ${String(body?.action)} on ${target}.`;
+}
+
 function releaseConflictUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
   const body = input.body as Record<string, unknown> | undefined;
   if (typeof body?.releaseId !== "string" || body.releaseId.length === 0) {
@@ -648,17 +813,31 @@ function releaseProcessInputValidateTarget(input: Record<string, unknown>): void
   if (input.input_id === undefined && typeof input.resource_id === "string") input.input_id = input.resource_id;
 }
 
+function releaseExecutionActivityDetailTarget(input: Record<string, unknown>): void {
+  if (
+    input.release_id === undefined &&
+    typeof input.resource_id === "string" &&
+    input.process_execution_id === input.resource_id
+  ) {
+    input.release_id = input.resource_id;
+    delete input.process_execution_id;
+  }
+}
+
 export const releaseManagementToolset: ToolsetDefinition = {
   name: "release-management",
   displayName: "Release Management",
   description:
     "Harness Release Management (RMG) — orchestration definitions (process/activity YAML) and release execution " +
-    "monitoring (search releases, get release details, list phases/tasks/activity executions, get outputs). " +
+    "monitoring and actions (search releases, get release/activity details, retry history, grouped outputs, " +
+    "output submission, on-hold retry/ignore, phase resume/restart, and artifact updates). " +
     "Definitions: list/get/create/update/delete. " +
-    "Execution: harness_list resource_type=release (org/project scoped), harness_get release by id/slug, " +
-    "harness_create release_process_execution for direct runs, harness_list release_execution_phase/release_execution_activity " +
-    "with exactly one release_id or process_execution_id (release_execution_task requires release_id), " +
-    "harness_get release_input with either parent ID, or release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
+    "Execution: harness_list resource_type=release (org/project scoped), harness_create release_process_execution for direct runs, " +
+    "harness_list release_execution_phase/release_execution_activity with exactly one release_id or process_execution_id " +
+    "(release_execution_task requires release_id), " +
+    "harness_get release|release_execution_activity by release ID; release_input accepts either parent ID; " +
+    "harness_get release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
+    "Task comments/status/metadata and Task events use release_execution_task_comment|release_execution_task|release_execution_event. " +
     "YAML JSON Schema: harness_schema(resource_type='release_process'|'release_activity'|'release_process_input'|'release_catalog') " +
     "or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY|PROCESS_INPUT|CATALOG.",
   optIn: false,
@@ -1783,8 +1962,41 @@ export const releaseManagementToolset: ToolsetDefinition = {
       supportedScopes: ["account", "org", "project"],
       scopeOptional: true,
       headerBasedScoping: true,
-      identifierFields: [],
+      identifierFields: ["release_id"],
       searchAliases: ["release phase", "execution phase", "rmg phase"],
+      compactItem: ({
+        name,
+        identifier,
+        description,
+        status,
+        start_ts,
+        end_ts,
+        phase_execution_id,
+        retry_index,
+        is_restartable,
+        completed_activities,
+        total_activities,
+        activityCounts,
+        failureInfo,
+        group_type,
+        parent_execution_id,
+      }) => ({
+        name,
+        identifier,
+        description,
+        status,
+        start_ts,
+        end_ts,
+        phase_execution_id,
+        retry_index,
+        is_restartable,
+        completed_activities,
+        total_activities,
+        activityCounts,
+        failureInfo,
+        group_type,
+        parent_execution_id,
+      }),
       listFilterFields: [
         {
           name: "release_id",
@@ -1834,6 +2046,40 @@ export const releaseManagementToolset: ToolsetDefinition = {
           },
           responseExtractor: releasePhaseListExtract,
           description: "List execution phases for exactly one release_id or process_execution_id",
+        },
+      },
+      executeActions: {
+        retry_history: {
+          method: "GET",
+          path: `${RMG}/orchestration/execution/release/{releaseId}/phase/{phaseIdentifier}/retry-history`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId", phase_identifier: "phaseIdentifier" },
+          queryParams: { cursor: "cursor", limit: "limit" },
+          paramsSchema: releaseExecutionPhaseRetryParamsSchema,
+          responseExtractor: passthrough,
+          actionDescription: "List retry attempts for a phase with cursor pagination. resource_id=release id/slug; params.phase_identifier is required.",
+        },
+        action: {
+          method: "POST",
+          path: `${RMG}/orchestration/execution/phase/{phaseExecutionId}/action`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { phase_execution_id: "phaseExecutionId" },
+          paramsSchema: releaseExecutionPhaseIdParamsSchema,
+          bodyBuilder: releasePhaseActionBody,
+          bodySchema: releasePhaseActionBodySchema,
+          confirmNote: releasePhaseActionConfirmNote,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Resume a paused phase or restart it with optional changed inputs. params.phase_execution_id is required; inputs are valid only for restart.",
+        },
+        list_artifact_updates: {
+          method: "GET",
+          path: `${RMG}/orchestration/execution/phase/{phaseExecutionId}/artifact-updates`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { phase_execution_id: "phaseExecutionId" },
+          paramsSchema: releaseExecutionPhaseIdParamsSchema,
+          responseExtractor: passthrough,
+          actionDescription: "List release-artifact inputs with newer tags available for a paused phase. params.phase_execution_id is required.",
         },
       },
     },
@@ -2122,6 +2368,61 @@ export const releaseManagementToolset: ToolsetDefinition = {
       headerBasedScoping: true,
       identifierFields: ["release_id", "process_execution_id"],
       searchAliases: ["release activity execution", "execution activity", "activity run", "process execution activity"],
+      compactItem: ({
+        identifier,
+        name,
+        description,
+        status,
+        type,
+        phaseIdentifier,
+        phaseName,
+        rootReleaseId,
+        startTs,
+        endTs,
+        start_ts,
+        end_ts,
+        processExecutionId,
+        phaseExecutionId,
+        activityExecutionId,
+        activity_execution_id,
+        retryIndex,
+        retry_index,
+        retryId,
+        failureInfo,
+        triggerInfo,
+        pipeline,
+        subprocess,
+        manual,
+        group_type,
+        depends_on,
+      }) => ({
+        identifier,
+        name,
+        description,
+        status,
+        type,
+        phaseIdentifier,
+        phaseName,
+        rootReleaseId,
+        startTs,
+        endTs,
+        start_ts,
+        end_ts,
+        processExecutionId,
+        phaseExecutionId,
+        activityExecutionId,
+        activity_execution_id,
+        retryIndex,
+        retry_index,
+        retryId,
+        failureInfo,
+        triggerInfo,
+        pipeline,
+        subprocess,
+        manual,
+        group_type,
+        depends_on,
+      }),
       listFilterFields: [
         {
           name: "release_id",
@@ -2230,6 +2531,23 @@ export const releaseManagementToolset: ToolsetDefinition = {
           description:
             "List paginated activities for exactly one release_id or process_execution_id. Default sort=start_ts desc.",
         },
+        get: {
+          method: "GET",
+          path: `${RMG}/orchestration/release/{releaseId}/phase/{phaseIdentifier}/activity/{activityIdentifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: {
+            release_id: "releaseId",
+            phase_identifier: "phaseIdentifier",
+            activity_identifier: "activityIdentifier",
+          },
+          queryParams: { activity_execution_id: "activityExecutionId", retry_index: "retryIndex" },
+          inputNormalizer: releaseExecutionActivityDetailTarget,
+          paramsSchema: releaseExecutionActivityGetParamsSchema,
+          responseExtractor: passthrough,
+          description:
+            "Get detailed activity execution information, including YAML and runtime details. resource_id=release id/slug; " +
+            "params.phase_identifier and params.activity_identifier are required. Pin params.activity_execution_id or params.retry_index (zero is the original attempt).",
+        },
       },
       executeActions: {
         list_for_process_phase: {
@@ -2249,6 +2567,74 @@ export const releaseManagementToolset: ToolsetDefinition = {
           responseExtractor: releaseActivityExecutionListExtract,
           skipDeepLink: true,
           actionDescription: "List graph activities for a direct process execution phase, with optional loop-parent, phase-execution, and status filters.",
+        },
+        list_for_phase: {
+          method: "GET",
+          path: `${RMG}/orchestration/execution/{releaseId}/phase/{phaseIdentifier}/activities`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId", phase_identifier: "phaseIdentifier" },
+          queryParams: {
+            phase_execution_id: "phaseExecutionId",
+            status: "status",
+            parent_execution_id: "parentExecutionId",
+          },
+          paramsSchema: releaseExecutionActivityPhaseParamsSchema,
+          preflight: async ({ input }) => {
+            normalizeReleasePhaseExecutionInput(input);
+          },
+          responseExtractor: releaseExecutionActivityListExtract,
+          actionDescription: "List activities in one phase without pagination, with optional phaseExecutionId, status, and loop-parent filters.",
+        },
+        retry_history: {
+          method: "GET",
+          path: `${RMG}/orchestration/execution/release/{releaseId}/phase/{phaseIdentifier}/activity/{activityIdentifier}/retry-history`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: {
+            release_id: "releaseId",
+            phase_identifier: "phaseIdentifier",
+            activity_identifier: "activityIdentifier",
+          },
+          queryParams: {
+            activity_execution_id: "activityExecutionId",
+            cursor: "cursor",
+            limit: "limit",
+            max_retry_index: "maxRetryIndex",
+          },
+          paramsSchema: releaseExecutionActivityRetryParamsSchema,
+          responseExtractor: passthrough,
+          actionDescription: "List activity retry attempts with cursor pagination and optional activityExecutionId/maxRetryIndex pins; zero is the original attempt.",
+        },
+        submit_output: {
+          method: "POST",
+          path: `${RMG}/orchestration/execution/activity/{activityId}/output`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          pathParams: { activity_execution_id: "activityId" },
+          paramsSchema: releaseExecutionActivityIdParamsSchema,
+          bodyBuilder: releaseActivityOutputBody,
+          bodySchema: releaseActivityOutputBodySchema,
+          confirmNote: (input) => {
+            const body = input.body as Record<string, unknown> | undefined;
+            const outputs = Array.isArray(body?.outputs) ? body.outputs : [];
+            return `Submits outputs ${releaseConfirmJson(outputs)} for activity execution ` +
+              `"${String(input.activity_execution_id)}" and completes its output-waiting transition` +
+              `${outputs.length === 0 ? " with no output values" : ""}.`;
+          },
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Submit outputs for a manual activity waiting for output. params.activity_execution_id and body.outputs are required; an empty outputs array is valid.",
+        },
+        resolve_on_hold: {
+          method: "POST",
+          path: `${RMG}/orchestration/activity/{activityExecutionId}/onhold/action`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { activity_execution_id: "activityExecutionId" },
+          paramsSchema: releaseExecutionActivityIdParamsSchema,
+          bodyBuilder: releaseOnHoldActivityBody,
+          bodySchema: releaseOnHoldActivityBodySchema,
+          confirmNote: releaseOnHoldActivityConfirmNote,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Retry or ignore an on-hold activity. params.activity_execution_id is required; retry accepts inputs/retryWith, ignore accepts outputs.",
         },
       },
     },
@@ -2289,6 +2675,18 @@ export const releaseManagementToolset: ToolsetDefinition = {
           description:
             "Get execution outputs for a phase. resource_id=release id/slug; params.phase_identifier required. " +
             "Optional params.phase_execution_id disambiguates multiple phase execution records.",
+        },
+      },
+      executeActions: {
+        grouped: {
+          method: "GET",
+          path: `${RMG}/orchestration/execution/release/{releaseId}/phase/{phaseIdentifier}/output/v2`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathBuilder: (input) => `${releaseExecutionPhaseOutputPath(input)}/v2`,
+          queryParams: { phase_execution_id: "phaseExecutionId" },
+          paramsSchema: releaseExecutionPhaseOutputParamsSchema,
+          responseExtractor: releaseGroupedOutputExtract,
+          actionDescription: "Get grouped phase outputs, one group per webhook signal or execution. Optional params.phase_execution_id pins a runtime phase row.",
         },
       },
     },
@@ -2372,6 +2770,18 @@ export const releaseManagementToolset: ToolsetDefinition = {
             "Get execution outputs for an activity. resource_id=release id/slug; " +
             "params.phase_identifier and params.activity_identifier required. " +
             "Optional params.activity_execution_id pins a specific runtime activity row.",
+        },
+      },
+      executeActions: {
+        grouped: {
+          method: "GET",
+          path: `${RMG}/orchestration/execution/release/{releaseId}/phase/{phaseIdentifier}/activity/{activityIdentifier}/output/v2`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathBuilder: (input) => `${releaseExecutionActivityOutputPath(input)}/v2`,
+          queryParams: { activity_execution_id: "activityExecutionId" },
+          paramsSchema: releaseExecutionActivityOutputParamsSchema,
+          responseExtractor: releaseGroupedOutputExtract,
+          actionDescription: "Get grouped activity outputs, one group per webhook signal or execution. Optional params.activity_execution_id pins a runtime activity row.",
         },
       },
     },
