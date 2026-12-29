@@ -911,7 +911,7 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
     expect(confirmationMessage(redeployPrompt)).toContain("current saved config");
     expect(confirmationMessage(redeployPrompt)).toContain("security and production approval gates");
     expect(confirmationMessage(redeployPrompt)).not.toContain(configWorkloadVersionId);
-    expect(fetchSpy.mock.calls.filter(call => String(call[0]).includes("/versions"))).toHaveLength(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
     fetchSpy.mockClear();
     const redeployed = await tools.call("harness_execute", redeployArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
@@ -985,6 +985,7 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
     });
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
     const prompt = await tools.call("harness_execute", redeployArgs);
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(versionUrls).toHaveLength(0);
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
     expect(confirmationMessage(prompt)).not.toContain(configWorkloadVersionId);

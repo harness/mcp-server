@@ -977,7 +977,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           validateInput: validateVibeRedeployInput,
           bodyBuilder: vibeDeploymentCreateBody,
           responseExtractor: vibeDeploymentGetExtract,
-          ...vibeAppConfirmation("redeploy"),
+          confirmNote: input => `Redeploys the current live version of Vibe app ${String(input.app_id)} using the current saved config at deployment creation; the run may require security and production approval gates.`,
           bodySchema: { description: "No user-supplied body; the current live workload version is discovered after confirmation and sent as workloadVersionId.", fields: [] },
         }, "high_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
