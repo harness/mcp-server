@@ -2575,6 +2575,34 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
   };
 }
 
+/** Pending RMG approval/task queues use content plus opaque forward/backward cursors. */
+export function releasePendingActionListExtract(
+  compactItem?: (item: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return (raw: unknown, input?: Record<string, unknown>): unknown => {
+    const r = rmgAsRecord(raw);
+    const rawItems = Array.isArray(r.content) ? r.content : [];
+    const items = compactItem
+      ? rawItems.map((item) => isRecord(item) ? compactItem(item) : item)
+      : rawItems;
+    const hasMore = typeof r.hasMore === "boolean" ? r.hasMore : undefined;
+    const cursor = typeof input?.next_cursor === "string"
+      ? input.next_cursor
+      : typeof input?.previous_cursor === "string" ? input.previous_cursor : undefined;
+    return {
+      items,
+      total: typeof r.currentSize === "number" ? r.currentSize : items.length,
+      total_scope: "current_page",
+      pagination: {
+        cursor,
+        next_cursor: hasMore === false || typeof r.nextCursor !== "string" ? undefined : r.nextCursor,
+        previous_cursor: typeof r.prevCursor === "string" ? r.prevCursor : undefined,
+        has_more: hasMore,
+      },
+    };
+  };
+}
+
 /** RMG cursor lists whose backend payload uses a named collection plus nextRequest/last. */
 export function rmgNextRequestListExtract(
   field: string,
