@@ -1296,6 +1296,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
       ],
       compactItem: ({
         id,
+        releaseId,
         artifactPath,
         registry,
         serviceRef,
@@ -1309,6 +1310,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
         lastUpdatedAt,
       }) => ({
         id,
+        releaseId,
         artifactPath,
         registry,
         serviceRef,

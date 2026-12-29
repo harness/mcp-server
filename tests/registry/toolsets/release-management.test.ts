@@ -4493,6 +4493,7 @@ describe("release-management artifact tracker resources", () => {
         artifactPath: "harness/payments",
         tag: "1.2.3",
         serviceRef: "payments",
+        serviceMappingId: "mapping-uuid",
         createdAt: 0,
         buildPipeline: {
           commitSha: "abc123",
@@ -4522,6 +4523,7 @@ describe("release-management artifact tracker resources", () => {
       artifactPath: "harness/payments",
       tag: "1.2.3",
       serviceRef: "payments",
+      serviceMappingId: "mapping-uuid",
       createdAt: 0,
       buildPipeline: {
         commitSha: "abc123",
@@ -4533,6 +4535,39 @@ describe("release-management artifact tracker resources", () => {
         buildPlanExecutionId: "execution-1",
       },
     }]);
+  });
+
+  it("preserves a changeset's parent release ID through compaction", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      content: [{
+        id: "changeset-1",
+        releaseId: "release-1",
+        artifactPath: "harness/payments",
+        registry: "dockerhub",
+        serviceRef: "payments",
+        fromArtifactTag: "1.2.2",
+        toArtifactTag: "1.2.3",
+        commitCount: 2,
+        status: "FAILED",
+        pipelineExecutionId: "execution-1",
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        internalDetail: "drop",
+      }],
+      totalElements: 1,
+    });
+
+    const result = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_changeset",
+      ...scope,
+    }));
+    expect(result.items[0]).toMatchObject({
+      id: "changeset-1",
+      releaseId: "release-1",
+      pipelineExecutionId: "execution-1",
+    });
+    expect(result.items[0]).not.toHaveProperty("internalDetail");
   });
 
   it("retains false configuration values in compacted settings and mapping lists", async () => {

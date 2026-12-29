@@ -349,13 +349,14 @@ function releaseArtifactBuildPipelineCompact(value: unknown): unknown {
 
 /** Compact an artifact version while retaining source provenance and dropping bulky relationship arrays. */
 export function releaseArtifactVersionCompact(item: Record<string, unknown>): Record<string, unknown> {
-  const { id, registry, artifactPath, tag, serviceRef, createdAt, buildPipeline } = item;
+  const { id, registry, artifactPath, tag, serviceRef, serviceMappingId, createdAt, buildPipeline } = item;
   return {
     id,
     registry,
     artifactPath,
     tag,
     serviceRef,
+    serviceMappingId,
     createdAt,
     buildPipeline: releaseArtifactBuildPipelineCompact(buildPipeline),
   };
