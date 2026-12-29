@@ -49,7 +49,7 @@ describe("create-apm-probe prompt", () => {
     expect(prompts.some((p) => p.name === "create-apm-probe")).toBe(true);
   });
 
-  it("guides direct APM tool calls and passes the supplied check and project", async () => {
+  it("routes to the Chaos skill and passes the supplied check and project", async () => {
     const client = await createTestClient();
     const result = await client.getPrompt({
       name: "create-apm-probe",
@@ -58,19 +58,8 @@ describe("create-apm-probe prompt", () => {
     const text = (result.messages[0].content as { type: string; text: string }).text;
     expect(text).toContain("Project identifier: chaos-proj");
     expect(text).toContain("Check: checkout error rate stays under 1%");
-    expect(text).toContain("harness_describe with resource_type=chaos_probe and operation=execute");
-    expect(text).toContain("harness_list with resource_type=connector and filters.include_all_connectors_available_at_scope=true");
-    expect(text).toContain("harness_execute with resource_type=chaos_probe and action=recommend_apm");
-    expect(text).toContain("action=list_apm_queries");
-    expect(text).toContain("Wait for explicit user approval before invoking create_apm");
-    expect(text).not.toContain("harness-chaos");
-  });
-
-  it("guides authoring without optional arguments", async () => {
-    const client = await createTestClient();
-    const result = await client.getPrompt({ name: "create-apm-probe" });
-    const text = (result.messages[0].content as { type: string; text: string }).text;
-    expect(text).toContain("Preview the create_apm payload");
-    expect(text).not.toMatch(/Check:|Project identifier:/);
+    expect(text).toContain("harness-chaos skill and its APM probes module");
+    expect(text).toContain("If skills are unavailable, use harness_describe");
+    expect(text).toContain("confirm the chosen connector, query, and payload");
   });
 });

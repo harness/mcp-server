@@ -24,10 +24,8 @@ export function registerCreateApmProbePrompt(server: McpServer): void {
             content: {
               type: "text" as const,
               text: [
-                "Create a Harness Chaos APM probe. Use harness_describe with resource_type=chaos_probe and operation=execute for the action schemas.",
-                "Find observability connectors using harness_list with resource_type=connector and filters.include_all_connectors_available_at_scope=true. Show the available connectors and let the user choose one.",
-                "Use harness_execute with resource_type=chaos_probe and action=recommend_apm for a natural-language check, or action=list_apm_queries to browse. Let the user choose a query, or use their exact vendor expression if supplied.",
-                "Preview the create_apm payload, including the chosen connector, query, probe name, and comparator choice. Wait for explicit user approval before invoking create_apm. Report the returned probe ID and comparator.",
+                "Create a Harness Chaos APM probe. Use the harness-chaos skill and its APM probes module.",
+                "If skills are unavailable, use harness_describe for chaos_probe and confirm the chosen connector, query, and payload before create_apm.",
                 ...(check ? [`Check: ${check}`] : []),
                 ...(projectId ? [`Project identifier: ${projectId}`] : []),
               ].join("\n"),
