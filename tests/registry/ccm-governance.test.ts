@@ -679,6 +679,39 @@ describe("governance extractors", () => {
     expect(ccmGovernanceRuleListExtract({ data: { rules: ["odd"] } })).toEqual({ items: ["odd"], total: 1 });
   });
 
+  it("truncates at whole code points within the existing limits", () => {
+    const prefix = "x".repeat(299);
+    const { items } = ccmGovernanceRuleListExtract({ data: { rules: [
+      { description: `${prefix}😀rest` },
+      { description: `${"x".repeat(298)}😀rest` },
+      { description: "x".repeat(300) },
+      { description: "x".repeat(10_000) },
+      { description: "short" },
+      { description: 999_999 },
+      { description: -1_000_001 },
+      { description: false },
+    ] } });
+    expect(items).toEqual([
+      { description: `${prefix}…` },
+      { description: `${"x".repeat(298)}😀…` },
+      { description: "x".repeat(300) },
+      { description: `${"x".repeat(300)}…` },
+      { description: "short" },
+      { description: 999_999 },
+      { description: -1_000_001 },
+      { description: false },
+    ]);
+
+    const evaluation = ccmGovernanceLastEvaluationExtract({ data: { ruleExecution: [
+      { errorMessage: `${"y".repeat(499)}😀rest` },
+      { errorMessage: `${"y".repeat(498)}😀rest` },
+    ] } });
+    expect(evaluation.items).toEqual([
+      { errorMessage: `${"y".repeat(499)}…` },
+      { errorMessage: `${"y".repeat(498)}😀…` },
+    ]);
+  });
+
   it("keeps falsy-but-meaningful values (0, false) in projections", () => {
     const { items } = ccmGovernanceLastEvaluationExtract({
       data: { ruleExecution: [{ uuid: "e", resourceCount: 0, cost: 0, isDryRun: false, executionStatus: "SUCCESS" }] },
