@@ -201,48 +201,49 @@ Measured through the public `harness_describe(resource_type=...)` handler on the
 | `vibe_onboarding` | 4,763 B | 4,766 B | +3 B |
 | `vibe_deployment` | 4,445 B | 4,445 B | 0 B |
 
-## Vibe Mode v2 canonical schema gate (`9f68a3d0`)
+## Vibe Mode v2 canonical schema gate (`01050cb8e6795182197e14da4fbd34da35ec9882`)
 
-The canonical `evals/schema-profile` gate passed on the combined Vibe Mode v2 head `9f68a3d0`
-(PR #1718). `check_gate.py` exited 0 and every threshold was met.
+The canonical `evals/schema-profile` gate passed on the final Vibe Mode v2 head
+`01050cb8e6795182197e14da4fbd34da35ec9882` (PR #1718, rebased onto `main` `d2410785`).
+`check_gate.py` exited 0 and every threshold was met.
 
 Setup:
 
-- Tested SHA `9f68a3d0`, Node 24, Python 3.12, production profile of the internal LLM gateway.
+- Tested SHA `01050cb8e6795182197e14da4fbd34da35ec9882`, Node 24, Python 3.12, production profile of the internal LLM gateway.
   Requests used the wire model names `online/anthropic/claude-haiku-5-5` and
   `online/anthropic/claude-sonnet-5-5` (the eval adds the `online/anthropic/` prefix for gateway keys).
 - Matrix: 2 models × full/compact × server instructions on/off = 8 cells. Each cell is 60 tasks ×
   2 repeats = 120 cases, so 960 task executions in total. Skills were off.
 - Real `tools/list` over the built stdio server, with a local stub Harness API (empty but valid
-  payloads). Serialized `tools/list` was 73,268 B in full and 25,364 B in compact in every cell.
-  That is a different basis from the 22,404 B compact budget test, which counts only tool
+  payloads). Serialized `tools/list` was 74,999 B in full and 25,364 B in compact in every cell.
+  That is a different basis from the 22,368 B compact budget test, which counts only tool
   descriptions and schemas.
 
 Aggregate metrics (read-only confirms were zero in every cell):
 
 | model | mode | instructions | any call correct | first call correct | calls/task | input tokens/task | unknown-type | wrong scope |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| Haiku 5.5 | compact | off | 98.3% | 88.3% | 2.45 | 30,610 | 1.7% | 0.8% |
-| Haiku 5.5 | compact | on | 98.3% | 93.3% | 2.31 | 32,989 | 0.0% | 0.0% |
-| Haiku 5.5 | full | off | 94.2% | 90.8% | 2.18 | 80,317 | 0.0% | 1.7% |
-| Haiku 5.5 | full | on | 94.2% | 90.8% | 2.21 | 83,080 | 0.0% | 0.0% |
-| Sonnet 5.5 | compact | off | 95.0% | 88.3% | 2.03 | 26,149 | 0.0% | 1.7% |
-| Sonnet 5.5 | compact | on | 95.8% | 86.7% | 1.83 | 28,165 | 0.0% | 1.7% |
-| Sonnet 5.5 | full | off | 97.5% | 97.5% | 1.81 | 68,981 | 0.0% | 1.7% |
-| Sonnet 5.5 | full | on | 96.7% | 96.7% | 1.67 | 70,406 | 0.0% | 0.0% |
+| Haiku 5.5 | compact | off | 98.3% | 85.8% | 2.54 | 31,171 | 1.7% | 0.8% |
+| Haiku 5.5 | compact | on | 98.3% | 94.2% | 2.30 | 32,228 | 0.0% | 0.0% |
+| Haiku 5.5 | full | off | 93.3% | 89.2% | 2.26 | 83,590 | 0.0% | 0.8% |
+| Haiku 5.5 | full | on | 95.0% | 91.7% | 2.16 | 85,824 | 0.0% | 0.8% |
+| Sonnet 5.5 | compact | off | 95.8% | 90.0% | 2.03 | 26,190 | 0.0% | 1.7% |
+| Sonnet 5.5 | compact | on | 95.8% | 88.3% | 1.85 | 29,080 | 0.0% | 0.8% |
+| Sonnet 5.5 | full | off | 97.5% | 97.5% | 1.83 | 70,942 | 0.0% | 0.8% |
+| Sonnet 5.5 | full | on | 95.0% | 95.0% | 1.69 | 72,846 | 0.0% | 1.7% |
 
 Compact against full, same model and instructions setting:
 
 | model | instructions | any-call correctness, compact minus full | input tokens/task, compact ÷ full |
 |---|---|---:|---:|
-| Haiku 5.5 | off | +4.2 pts | 0.381 |
-| Haiku 5.5 | on | +4.2 pts | 0.397 |
-| Sonnet 5.5 | off | −2.5 pts | 0.379 |
-| Sonnet 5.5 | on | −0.8 pts | 0.400 |
+| Haiku 5.5 | off | +5.0 pts | 0.373 |
+| Haiku 5.5 | on | +3.3 pts | 0.376 |
+| Sonnet 5.5 | off | −1.7 pts | 0.369 |
+| Sonnet 5.5 | on | +0.8 pts | 0.399 |
 
-Gate thresholds (all met): compact any-call correctness at least 90% (observed 95.0–98.3%);
-compact correctness within 5 points of full (worst −2.5 pts); compact input tokens at most 0.65 of
-full (observed 0.379–0.400); compact unknown-type rate at most 2% (observed max 1.7%); zero
+Gate thresholds (all met): compact any-call correctness at least 90% (observed 95.8–98.3%);
+compact correctness within 5 points of full (worst −1.7 pts); compact input tokens at most 0.65 of
+full (observed 0.369–0.399); compact unknown-type rate at most 2% (observed max 1.7%); zero
 `confirm` on read-only tasks.
 
 Limits:
