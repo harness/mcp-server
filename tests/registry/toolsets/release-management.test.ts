@@ -114,6 +114,8 @@ function resource(type: string) {
 const releaseResource = resource("release");
 const releaseEnvironmentResource = resource("release_environment");
 const releaseProcessResource = resource("release_process");
+const releaseProcessBlueprintResource = resource("release_process_blueprint");
+const releaseProcessBlueprintInputResource = resource("release_process_blueprint_input");
 const releaseProcessExecutionResource = resource("release_process_execution");
 const releaseProcessInputResource = resource("release_process_input");
 const releaseDefinitionActivityResource = resource("release_activity");
@@ -773,6 +775,641 @@ describe("release-management orchestration inputs and definition relationships",
         retryPolicy: "do_not_retry",
       });
     }
+  });
+});
+
+describe("release-management process blueprints and immutable inputs", () => {
+  const projectScope = {
+    resource_scope: "project",
+    org_id: "org1",
+    project_id: "proj1",
+  };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+  const blueprintYaml = (id: string, version: string) => [
+    "processBlueprint:",
+    `  id: ${id}`,
+    `  version: ${version}`,
+    "  enabled: false",
+    "  retries: 0",
+    "  empty: \"\"",
+    "",
+  ].join("\n");
+  const inputYaml = (id: string) => [
+    "processInput:",
+    `  id: ${id}`,
+    "  global:",
+    "    inputs:",
+    "      enabled: false",
+    "      retries: 0",
+    "      empty: \"\"",
+    "  phases: []",
+    "",
+  ].join("\n");
+
+  it("registers cohesive blueprint resources with exact immutable operation policies", () => {
+    expect(Object.keys(releaseProcessBlueprintResource.operations)).toEqual(["list", "get", "create", "delete"]);
+    expect(releaseProcessBlueprintResource.operations.update).toBeUndefined();
+    expect(Object.keys(releaseProcessBlueprintResource.executeActions ?? {})).toEqual(["list_versions", "add_version"]);
+    expect(Object.keys(releaseProcessBlueprintInputResource.operations)).toEqual([
+      "list", "get", "create", "update", "delete",
+    ]);
+    expect(releaseProcessBlueprintInputResource.executeActions).toBeUndefined();
+
+    for (const definition of [releaseProcessBlueprintResource, releaseProcessBlueprintInputResource]) {
+      expect(definition.supportedScopes).toEqual(["account", "org", "project"]);
+      expect(definition.scopeOptional).toBe(true);
+      expect(definition.headerBasedScoping).toBe(true);
+      for (const operation of ["list", "get"] as const) {
+        expect(definition.operations[operation]?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+      }
+      for (const operation of ["create", "update"] as const) {
+        if (!definition.operations[operation]) continue;
+        expect(definition.operations[operation]?.operationPolicy).toEqual({
+          risk: "medium_write",
+          retryPolicy: "do_not_retry",
+        });
+      }
+      expect(definition.operations.delete?.operationPolicy).toEqual({
+        risk: "destructive",
+        retryPolicy: "do_not_retry",
+      });
+    }
+    expect(releaseProcessBlueprintResource.executeActions?.list_versions.operationPolicy).toEqual({
+      risk: "read",
+      retryPolicy: "safe",
+    });
+    expect(releaseProcessBlueprintResource.executeActions?.add_version.operationPolicy).toEqual({
+      risk: "medium_write",
+      retryPolicy: "do_not_retry",
+    });
+  });
+
+  it("lists compact blueprint summaries and gets a required version through public tools", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValueOnce({
+      content: [{
+        identifier: "blue1",
+        name: "Blueprint 1",
+        description: "",
+        version: "v1",
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        createdBy: { name: "Creator" },
+        lastUpdatedBy: { name: "Editor" },
+        yaml: "large YAML must not be in summary rows",
+        internalField: "drop me",
+      }],
+      totalElements: 1,
+    });
+
+    const listed = await server.call("harness_list", {
+      resource_type: "release_process_blueprint",
+      ...projectScope,
+      filters: { search_term: "blue", page: 0, size: 20, sort: ["name", "asc"] },
+      compact: true,
+    });
+    expect(listed.isError, resultText(listed)).not.toBe(true);
+    expect(resultJson(listed)).toEqual({
+      items: [{
+        identifier: "blue1",
+        name: "Blueprint 1",
+        description: "",
+        version: "v1",
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        createdBy: { name: "Creator" },
+        lastUpdatedBy: { name: "Editor" },
+      }],
+      total: 1,
+    });
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/summary",
+      params: { ...scopeQuery, searchTerm: "blue", page: 0, size: 20, sort: ["name", "asc"] },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+
+    const yaml = blueprintYaml("blue/parent", "v1");
+    server.request.mockResolvedValueOnce({
+      identifier: "blue/parent",
+      name: "Blueprint parent",
+      version: "v1",
+      yaml,
+    });
+    const got = await server.call("harness_get", {
+      resource_type: "release_process_blueprint",
+      resource_id: "blue/parent",
+      ...projectScope,
+      params: { version: "v1/blue" },
+    });
+    expect(got.isError, resultText(got)).not.toBe(true);
+    expect(resultJson(got)).toEqual({ identifier: "blue/parent", name: "Blueprint parent", yaml });
+    expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue%2Fparent",
+      params: { ...scopeQuery, version: "v1/blue" },
+    }));
+
+    server.request.mockClear();
+    for (const version of [undefined, ""]) {
+      const missing = await server.call("harness_get", {
+        resource_type: "release_process_blueprint",
+        resource_id: "blue1",
+        params: version === undefined ? {} : { version },
+      });
+      expect(missing.isError).toBe(true);
+      expect(resultText(missing)).toContain("version");
+    }
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("creates the first version and appends immutable versions without rewriting YAML values", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ identifier: "blue1", name: "Blueprint 1", yaml: blueprintYaml("blue1", "v1") });
+    const createYaml = blueprintYaml("blue1", "v1");
+    const created = await server.call("harness_create", {
+      resource_type: "release_process_blueprint",
+      ...projectScope,
+      body: { yaml: createYaml },
+    });
+    expect(created.isError, resultText(created)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process-blueprint",
+      params: scopeQuery,
+      body: { yaml: createYaml },
+      retryPolicy: "do_not_retry",
+    }));
+
+    const addYaml = blueprintYaml("blue1", "v2");
+    const added = await server.call("harness_execute", {
+      resource_type: "release_process_blueprint",
+      action: "add_version",
+      resource_id: "blue1",
+      ...projectScope,
+      body: { yaml: addYaml },
+    });
+    expect(added.isError, resultText(added)).not.toBe(true);
+    expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue1/versions",
+      params: scopeQuery,
+      body: { yaml: addYaml },
+      retryPolicy: "do_not_retry",
+    }));
+    expect(server.request.mock.calls[1]?.[0].body.yaml).toContain("enabled: false");
+    expect(server.request.mock.calls[1]?.[0].body.yaml).toContain("retries: 0");
+    expect(server.request.mock.calls[1]?.[0].body.yaml).toContain('empty: ""');
+
+    server.request.mockClear();
+    const mismatch = await server.call("harness_execute", {
+      resource_type: "release_process_blueprint",
+      action: "add_version",
+      resource_id: "blue1",
+      body: { yaml: blueprintYaml("different-blueprint", "v2") },
+    });
+    expect(mismatch.isError).toBe(true);
+    expect(resultText(mismatch)).toContain("processBlueprint.id must match blueprint_id");
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("lists version metadata without YAML and preserves empty version lists", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValueOnce({
+      content: [{
+        identifier: "blue/parent",
+        name: "Blueprint",
+        description: "",
+        version: "v1",
+        createdAt: 0,
+        lastUpdatedAt: 10,
+        yaml: blueprintYaml("blue/parent", "v1"),
+        internalField: "drop me",
+      }],
+    });
+    const listed = await server.call("harness_execute", {
+      resource_type: "release_process_blueprint",
+      action: "list_versions",
+      resource_id: "blue/parent",
+      ...projectScope,
+    });
+    expect(listed.isError, resultText(listed)).not.toBe(true);
+    expect(resultJson(listed)).toEqual({
+      items: [{
+        identifier: "blue/parent",
+        name: "Blueprint",
+        description: "",
+        version: "v1",
+        createdAt: 0,
+        lastUpdatedAt: 10,
+      }],
+      total: 1,
+    });
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue%2Fparent/versions",
+      params: scopeQuery,
+    }));
+
+    server.request.mockResolvedValueOnce({ content: [] });
+    const empty = await server.call("harness_execute", {
+      resource_type: "release_process_blueprint",
+      action: "list_versions",
+      resource_id: "blue1",
+    });
+    expect(resultJson(empty)).toEqual({ items: [], total: 0 });
+  });
+
+  it("lists, gets, and deletes composite INLINE inputs with encoded path segments", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValueOnce({
+      content: [{
+        identifier: "input/child",
+        name: "Input",
+        description: "",
+        status: "Incomplete",
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        createdBy: { name: "Creator" },
+        lastUpdatedBy: { name: "Editor" },
+        yaml: "not returned by list",
+        internalField: "drop me",
+      }],
+    });
+    const target = { blueprint_id: "blue/parent", version: "v1/blue" };
+    const listed = await server.call("harness_list", {
+      resource_type: "release_process_blueprint_input",
+      ...projectScope,
+      filters: target,
+      compact: true,
+    });
+    expect(listed.isError, resultText(listed)).not.toBe(true);
+    expect(resultJson(listed)).toEqual({
+      items: [{
+        identifier: "input/child",
+        name: "Input",
+        description: "",
+        status: "Incomplete",
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        createdBy: { name: "Creator" },
+        lastUpdatedBy: { name: "Editor" },
+      }],
+      total: 1,
+    });
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue%2Fparent/versions/v1%2Fblue/input",
+      params: scopeQuery,
+    }));
+
+    server.request.mockResolvedValueOnce({ content: [] });
+    const empty = await server.call("harness_list", {
+      resource_type: "release_process_blueprint_input",
+      filters: target,
+    });
+    expect(resultJson(empty)).toEqual({ items: [], total: 0 });
+
+    const yaml = inputYaml("input/child");
+    server.request.mockResolvedValueOnce({ identifier: "input/child", name: "Input", yaml });
+    const got = await server.call("harness_get", {
+      resource_type: "release_process_blueprint_input",
+      resource_id: "input/child",
+      ...projectScope,
+      params: target,
+    });
+    expect(got.isError, resultText(got)).not.toBe(true);
+    expect(resultJson(got)).toEqual({ identifier: "input/child", name: "Input", yaml });
+    expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue%2Fparent/versions/v1%2Fblue/input/input%2Fchild",
+      params: scopeQuery,
+    }));
+
+    server.request.mockResolvedValueOnce(undefined);
+    const deleted = await server.call("harness_delete", {
+      resource_type: "release_process_blueprint_input",
+      resource_id: "input/child",
+      ...projectScope,
+      params: target,
+    });
+    expect(deleted.isError, resultText(deleted)).not.toBe(true);
+    expect(resultJson(deleted)).toEqual({
+      resource_type: "release_process_blueprint_input",
+      resource_id: "input/child",
+      deleted: true,
+      details: { deleted: true },
+    });
+    expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue%2Fparent/versions/v1%2Fblue/input/input%2Fchild",
+      params: scopeQuery,
+      body: undefined,
+      retryPolicy: "do_not_retry",
+    }));
+  });
+
+  it("creates and replaces INLINE inputs while preserving false, zero, and empty YAML values", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ identifier: "input1", name: "Input", yaml: inputYaml("input1") });
+    const target = { blueprint_id: "blue1", version: "v1" };
+    const yaml = inputYaml("input1");
+    const created = await server.call("harness_create", {
+      resource_type: "release_process_blueprint_input",
+      ...projectScope,
+      params: target,
+      body: { yaml },
+    });
+    expect(created.isError, resultText(created)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue1/versions/v1/input",
+      params: scopeQuery,
+      body: { yaml },
+      retryPolicy: "do_not_retry",
+    }));
+
+    const updated = await server.call("harness_update", {
+      resource_type: "release_process_blueprint_input",
+      resource_id: "input1",
+      ...projectScope,
+      params: target,
+      body: { yaml },
+    });
+    expect(updated.isError, resultText(updated)).not.toBe(true);
+    expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      method: "PUT",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue1/versions/v1/input/input1",
+      params: scopeQuery,
+      body: { yaml },
+      retryPolicy: "do_not_retry",
+    }));
+    expect(server.request.mock.calls[1]?.[0].body.yaml).toContain("enabled: false");
+    expect(server.request.mock.calls[1]?.[0].body.yaml).toContain("retries: 0");
+    expect(server.request.mock.calls[1]?.[0].body.yaml).toContain('empty: ""');
+  });
+
+  it("rejects Git request fields and input identifier mismatches before any write", async () => {
+    const server = makePublicServer();
+    const target = { blueprint_id: "blue1", version: "v1" };
+    const cases = [
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_process_blueprint",
+          body: { yaml: blueprintYaml("blue1", "v1"), git_details: { store_type: "REMOTE" } },
+        },
+      },
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release_process_blueprint",
+          action: "add_version",
+          resource_id: "blue1",
+          body: { yaml: blueprintYaml("blue1", "v2"), git_details: { store_type: "REMOTE" } },
+        },
+      },
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_process_blueprint_input",
+          params: target,
+          body: { yaml: inputYaml("input1"), git_details: { store_type: "REMOTE" } },
+        },
+      },
+      {
+        tool: "harness_update",
+        args: {
+          resource_type: "release_process_blueprint_input",
+          resource_id: "input1",
+          params: target,
+          body: { yaml: inputYaml("input1"), git_details: { store_type: "REMOTE" } },
+        },
+      },
+    ];
+    for (const testCase of cases) {
+      const result = await server.call(testCase.tool, testCase.args);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain("body.git_details is not supported");
+    }
+
+    const mismatch = await server.call("harness_update", {
+      resource_type: "release_process_blueprint_input",
+      resource_id: "input1",
+      params: target,
+      body: { yaml: inputYaml("different-input") },
+    });
+    expect(mismatch.isError).toBe(true);
+    expect(resultText(mismatch)).toContain("processInput.id must match input_id");
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("requires version on nested input calls and does not leak ambient scope", async () => {
+    const server = makePublicServer();
+    const missingVersion = await server.call("harness_list", {
+      resource_type: "release_process_blueprint_input",
+      filters: { blueprint_id: "blue1" },
+    });
+    expect(missingVersion.isError).toBe(true);
+    expect(resultText(missingVersion)).toContain("version");
+
+    server.request.mockResolvedValue({ content: [] });
+    const accountList = await server.call("harness_list", {
+      resource_type: "release_process_blueprint",
+    });
+    expect(accountList.isError, resultText(accountList)).not.toBe(true);
+    expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({ params: {} }));
+
+    server.request.mockResolvedValue({ identifier: "blue1", yaml: blueprintYaml("blue1", "v1") });
+    const accountCreate = await server.call("harness_create", {
+      resource_type: "release_process_blueprint",
+      body: { yaml: blueprintYaml("blue1", "v1") },
+    });
+    expect(accountCreate.isError, resultText(accountCreate)).not.toBe(true);
+    expect(server.request).toHaveBeenLastCalledWith(expect.objectContaining({ params: {} }));
+  });
+
+  it("rejects create param/YAML identity conflicts before approval and keeps add-version notes YAML-authoritative", async () => {
+    const server = makePublicServer();
+    const cases = [
+      {
+        args: {
+          resource_type: "release_process_blueprint",
+          params: { blueprint_id: "param-blueprint" },
+          body: { yaml: blueprintYaml("blue1", "v1") },
+        },
+        expected: "params.blueprint_id must match body.yaml processBlueprint.id for create",
+      },
+      {
+        args: {
+          resource_type: "release_process_blueprint",
+          params: { version: "param-version" },
+          body: { yaml: blueprintYaml("blue1", "v1") },
+        },
+        expected: "params.version must match body.yaml processBlueprint.version for create",
+      },
+      {
+        args: {
+          resource_type: "release_process_blueprint_input",
+          params: { blueprint_id: "blue1", version: "v1", input_id: "param-input" },
+          body: { yaml: inputYaml("input1") },
+        },
+        expected: "params.input_id must match body.yaml processInput.id for create",
+      },
+    ];
+    for (const testCase of cases) {
+      const result = await server.call("harness_create", testCase.args, false);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain(testCase.expected);
+    }
+
+    const added = await server.call("harness_execute", {
+      resource_type: "release_process_blueprint",
+      action: "add_version",
+      resource_id: "blue1",
+      params: { version: "param-version" },
+      body: { yaml: blueprintYaml("blue1", "v2") },
+    }, false);
+    const message = confirmationMessage(added);
+    expect(message).toContain('process blueprint "blue1" version "v2"');
+    expect(message).not.toContain("param-version");
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("gates every mutation with its effective target, scope, and stored YAML values", async () => {
+    const server = makePublicServer();
+    const target = { blueprint_id: "blue1", version: "v1" };
+    const prompts = [
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_process_blueprint",
+          ...projectScope,
+          body: { yaml: blueprintYaml("blue1", "v1") },
+        },
+        expected: ["process blueprint \"blue1\"", "version \"v1\"", "first immutable version"],
+        preview: true,
+      },
+      {
+        tool: "harness_execute",
+        args: {
+          resource_type: "release_process_blueprint",
+          action: "add_version",
+          resource_id: "blue1",
+          ...projectScope,
+          body: { yaml: blueprintYaml("blue1", "v2") },
+        },
+        expected: ["process blueprint \"blue1\"", "version \"v2\"", "Existing versions cannot be updated"],
+        preview: true,
+      },
+      {
+        tool: "harness_delete",
+        args: {
+          resource_type: "release_process_blueprint",
+          resource_id: "blue1",
+          ...projectScope,
+          params: { version: "v1" },
+        },
+        expected: ["Delete immutable process blueprint \"blue1\" version \"v1\"", "This cannot be undone"],
+        preview: false,
+      },
+      {
+        tool: "harness_create",
+        args: {
+          resource_type: "release_process_blueprint_input",
+          ...projectScope,
+          params: target,
+          body: { yaml: inputYaml("input1") },
+        },
+        expected: ["Create INLINE input \"input1\"", "process blueprint \"blue1\"", "version \"v1\""],
+        preview: true,
+      },
+      {
+        tool: "harness_update",
+        args: {
+          resource_type: "release_process_blueprint_input",
+          resource_id: "input1",
+          ...projectScope,
+          params: target,
+          body: { yaml: inputYaml("input1") },
+        },
+        expected: ["Replace INLINE input \"input1\"", "process blueprint \"blue1\"", "version \"v1\""],
+        preview: true,
+      },
+      {
+        tool: "harness_delete",
+        args: {
+          resource_type: "release_process_blueprint_input",
+          resource_id: "input1",
+          ...projectScope,
+          params: target,
+        },
+        expected: ["Delete INLINE input \"input1\"", "process blueprint \"blue1\"", "version \"v1\""],
+        preview: false,
+      },
+    ];
+    for (const prompt of prompts) {
+      const result = await server.call(prompt.tool, prompt.args, false);
+      const message = confirmationMessage(result);
+      for (const expected of [...prompt.expected, 'org "org1"', 'project "proj1"']) {
+        expect(message).toContain(expected);
+      }
+      if (prompt.preview) {
+        expect(message).toContain("YAML preview:");
+        expect(message).toContain("enabled: false");
+        expect(message).toContain("retries: 0");
+        expect(message).toContain('empty: ""');
+      }
+    }
+    expect(server.request).not.toHaveBeenCalled();
+
+    server.request.mockResolvedValue(undefined);
+    const confirmed = await server.call("harness_delete", {
+      resource_type: "release_process_blueprint",
+      resource_id: "blue/parent",
+      ...projectScope,
+      params: { version: "v1/blue" },
+    });
+    expect(confirmed.isError, resultText(confirmed)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "DELETE",
+      path: "/gateway/rmg/api/orchestration/process-blueprint/blue%2Fparent/versions/v1%2Fblue",
+      params: scopeQuery,
+      body: undefined,
+      retryPolicy: "do_not_retry",
+    }));
+  });
+
+  it("publishes required version and INLINE-only discovery metadata through harness_describe", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "release-management" }));
+    const server = makeDefinitionPublicServer();
+    registerDescribeTool(server, registry);
+
+    const blueprintResult = await server.callParsed("harness_describe", {
+      resource_type: "release_process_blueprint",
+    });
+    const blueprint = resultJson(blueprintResult);
+    expect(blueprint.operations.find((op: any) => op.operation === "get").paramsSchema.fields)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ name: "version", required: true })]));
+    expect(blueprint.operations.some((op: any) => op.operation === "update")).toBe(false);
+    const addVersion = blueprint.executeActions.find((action: any) => action.action === "add_version");
+    expect(addVersion.bodySchema.fields.map((field: any) => field.name)).toEqual(["yaml"]);
+    expect(addVersion.description).toContain("immutable");
+
+    const inputResult = await server.callParsed("harness_describe", {
+      resource_type: "release_process_blueprint_input",
+    });
+    const input = resultJson(inputResult);
+    for (const operation of input.operations) {
+      expect(operation.paramsSchema.fields).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "blueprint_id", required: true }),
+        expect.objectContaining({ name: "version", required: true }),
+      ]));
+    }
+    const update = input.operations.find((op: any) => op.operation === "update");
+    expect(update.bodySchema.description).toContain("INLINE");
+    expect(update.bodySchema.fields.map((field: any) => field.name)).toEqual(["yaml"]);
   });
 });
 

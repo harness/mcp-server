@@ -13,6 +13,13 @@ import {
   releaseActivityExecutionListExtract,
   releaseActivityInputGetExtract,
   releaseActivityOutputGetExtract,
+  releaseBlueprintAddVersionBody,
+  releaseBlueprintConfirmNote,
+  releaseBlueprintContentListExtract,
+  releaseBlueprintCreateBody,
+  releaseBlueprintInputConfirmNote,
+  releaseBlueprintInputCreateBody,
+  releaseBlueprintInputUpdateBody,
   releaseExecutionActivityOutputPath,
   releaseExecutionPhaseInputPath,
   releaseExecutionPhaseOutputPath,
@@ -33,6 +40,9 @@ import {
   releaseProcessExecutionPageExtract,
   releaseProcessListPreflight,
   releaseTaskListExtract,
+  validateReleaseBlueprintCreateInput,
+  validateReleaseBlueprintInputCreateInput,
+  validateReleaseBlueprintVersion,
   rmgNextRequestListExtract,
   rmgYamlEntityDeleteExtract,
   rmgYamlEntityExtract,
@@ -250,6 +260,51 @@ const gitBranchGetParams: ParamsSchema = {
       description:
         "Optional git branch for remote/git-backed YAML. Pass via params on harness_get or harness_execute.",
     },
+  ],
+};
+
+const releaseBlueprintBodySchema: BodySchema = {
+  description: "Process blueprint YAML. Create makes the first immutable version; add_version appends another.",
+  fields: [
+    {
+      name: "yaml",
+      type: "yaml",
+      required: true,
+      description: "Complete processBlueprint YAML; processBlueprint.id must match blueprint_id for add_version",
+    },
+  ],
+};
+
+const releaseBlueprintInputBodySchema: BodySchema = {
+  description: "INLINE process input YAML for one immutable blueprint version; Git request fields are not supported.",
+  fields: [
+    {
+      name: "yaml",
+      type: "yaml",
+      required: true,
+      description: "Complete processInput YAML; processInput.id must match input_id for update",
+    },
+  ],
+};
+
+const releaseBlueprintIdentifierParams: ParamsSchema = {
+  fields: [
+    { name: "blueprint_id", required: true, description: "Process blueprint identifier" },
+  ],
+};
+
+const releaseBlueprintVersionParams: ParamsSchema = {
+  fields: [
+    { name: "blueprint_id", required: true, description: "Process blueprint identifier" },
+    { name: "version", required: true, description: "Immutable process blueprint version label" },
+  ],
+};
+
+const releaseBlueprintInputTargetParams: ParamsSchema = {
+  fields: [
+    { name: "blueprint_id", required: true, description: "Parent process blueprint identifier" },
+    { name: "version", required: true, description: "Parent immutable blueprint version label" },
+    { name: "input_id", required: true, description: "INLINE process input identifier" },
   ],
 };
 
@@ -831,10 +886,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
     "Harness Release Management (RMG) — orchestration definitions (process/activity YAML) and release execution " +
     "monitoring and actions (search releases, get release/activity details, retry history, grouped outputs, " +
     "output submission, on-hold retry/ignore, phase resume/restart, and artifact updates). " +
-    "Definitions: list/get/create/update/delete. " +
-    "Execution: harness_list resource_type=release (org/project scoped), harness_create release_process_execution for direct runs, " +
-    "harness_list release_execution_phase/release_execution_activity with exactly one release_id or process_execution_id " +
-    "(release_execution_task requires release_id), " +
+    "Definitions: list/get/create/update/delete. Process blueprints use immutable versions and nested INLINE inputs. " +
+    "Execution: harness_list resource_type=release (org/project scoped), harness_get release by id/slug, " +
+    "harness_create release_process_execution for direct runs, harness_list release_execution_phase/release_execution_activity " +
+    "with exactly one release_id or process_execution_id (release_execution_task requires release_id), " +
     "harness_get release|release_execution_activity by release ID; release_input accepts either parent ID; " +
     "harness_get release_execution_phase_input|release_execution_phase_output|release_execution_activity_output|release_execution_activity_input. " +
     "Task comments/status/metadata and Task events use release_execution_task_comment|release_execution_task|release_execution_event. " +
@@ -842,6 +897,211 @@ export const releaseManagementToolset: ToolsetDefinition = {
     "or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY|PROCESS_INPUT|CATALOG.",
   optIn: false,
   resources: [
+    {
+      resourceType: "release_process_blueprint",
+      displayName: "Release Process Blueprint",
+      description:
+        "Versioned orchestration process blueprint. Get and delete target one immutable version; use list_versions and add_version for version history. Blueprint YAML has no full-blueprint update operation.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["blueprint_id"],
+      searchAliases: ["orchestration process blueprint", "process template", "blueprint versions"],
+      listFilterFields: [
+        { name: "search_term", description: "Filter blueprint versions by name or identifier substring" },
+        { name: "sort", description: "Sort expression (API sort query param)" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release_process_blueprint_input",
+          relationship: "composed_of",
+          description: "Each immutable blueprint version can have INLINE input sets",
+        },
+      ],
+      compactItem: ({ identifier, name, description, version, createdAt, lastUpdatedAt, createdBy, lastUpdatedBy }) =>
+        ({ identifier, name, description, version, createdAt, lastUpdatedAt, createdBy, lastUpdatedBy }),
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/orchestration/process-blueprint/summary`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          queryParams: {
+            search_term: "searchTerm",
+            sort: "sort",
+            page: "page",
+            size: "size",
+          },
+          responseExtractor: springPageExtract,
+          description: "List process blueprint versions as paginated summary metadata",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseBlueprintVersion,
+          pathParams: { blueprint_id: "identifier" },
+          queryParams: { version: "version" },
+          paramsSchema: releaseBlueprintVersionParams,
+          responseExtractor: rmgYamlEntityExtract,
+          description: "Get one immutable process blueprint version; version is required",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/orchestration/process-blueprint`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseBlueprintCreateInput,
+          bodyBuilder: releaseBlueprintCreateBody,
+          bodySchema: releaseBlueprintBodySchema,
+          responseExtractor: rmgYamlEntityExtract,
+          confirmNote: releaseBlueprintConfirmNote("create"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          description: "Create a process blueprint identity with its first immutable version",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}/versions/{version}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseBlueprintVersion,
+          pathParams: { blueprint_id: "identifier", version: "version" },
+          paramsSchema: releaseBlueprintVersionParams,
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          confirmNote: releaseBlueprintConfirmNote("delete"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          description: "Delete one immutable process blueprint version; blueprint_id and version are required",
+        },
+      },
+      executeActions: {
+        list_versions: {
+          method: "GET",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}/versions`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { blueprint_id: "identifier" },
+          paramsSchema: releaseBlueprintIdentifierParams,
+          responseExtractor: releaseBlueprintContentListExtract,
+          actionDescription: "List immutable versions without their full YAML; use harness_get with version for YAML",
+        },
+        add_version: {
+          method: "POST",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}/versions`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { blueprint_id: "identifier" },
+          paramsSchema: releaseBlueprintIdentifierParams,
+          bodyBuilder: releaseBlueprintAddVersionBody,
+          bodySchema: releaseBlueprintBodySchema,
+          responseExtractor: rmgYamlEntityExtract,
+          confirmNote: releaseBlueprintConfirmNote("add_version"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          actionDescription: "Append an immutable version from processBlueprint YAML; processBlueprint.id must match blueprint_id",
+        },
+      },
+    },
+    {
+      resourceType: "release_process_blueprint_input",
+      displayName: "Release Process Blueprint Input",
+      description:
+        "INLINE YAML input set attached to one immutable process blueprint version. Every operation requires blueprint_id and version; get, update, and delete also require input_id.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["blueprint_id", "input_id"],
+      searchAliases: ["process blueprint input", "blueprint input set", "immutable version input"],
+      listFilterFields: [
+        { name: "blueprint_id", required: true, description: "Parent process blueprint identifier" },
+        { name: "version", required: true, description: "Parent immutable blueprint version label" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release_process_blueprint",
+          relationship: "belongs_to",
+          description: "Each INLINE input set belongs to one immutable blueprint version",
+        },
+      ],
+      compactItem: ({ identifier, name, description, status, createdAt, lastUpdatedAt, createdBy, lastUpdatedBy }) =>
+        ({ identifier, name, description, status, createdAt, lastUpdatedAt, createdBy, lastUpdatedBy }),
+      codeSpec: {
+        format: "yaml",
+        sourcePaths: ["yaml"],
+        writeShape: { field: "yaml", carryFields: [] },
+        dynamicExpressions: ["harness_jexl", "v1_expr", "idp_param"],
+      },
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}/versions/{version}/input`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseBlueprintVersion,
+          pathParams: { blueprint_id: "identifier", version: "version" },
+          paramsSchema: releaseBlueprintVersionParams,
+          responseExtractor: releaseBlueprintContentListExtract,
+          description: "List INLINE input metadata for one immutable blueprint version (not paginated)",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}/versions/{version}/input/{inputIdentifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseBlueprintVersion,
+          pathParams: { blueprint_id: "identifier", version: "version", input_id: "inputIdentifier" },
+          paramsSchema: releaseBlueprintInputTargetParams,
+          responseExtractor: rmgYamlEntityExtract,
+          description: "Get one INLINE input set by blueprint_id, version, and input_id",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}/versions/{version}/input`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseBlueprintInputCreateInput,
+          pathParams: { blueprint_id: "identifier", version: "version" },
+          paramsSchema: releaseBlueprintVersionParams,
+          bodyBuilder: releaseBlueprintInputCreateBody,
+          bodySchema: releaseBlueprintInputBodySchema,
+          responseExtractor: rmgYamlEntityExtract,
+          confirmNote: releaseBlueprintInputConfirmNote("create"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          description: "Create an INLINE input set from processInput YAML",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}/versions/{version}/input/{inputIdentifier}`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseBlueprintVersion,
+          pathParams: { blueprint_id: "identifier", version: "version", input_id: "inputIdentifier" },
+          paramsSchema: releaseBlueprintInputTargetParams,
+          bodyBuilder: releaseBlueprintInputUpdateBody,
+          bodySchema: releaseBlueprintInputBodySchema,
+          responseExtractor: rmgYamlEntityExtract,
+          confirmNote: releaseBlueprintInputConfirmNote("update"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          description: "Replace an INLINE input set; processInput.id must match input_id",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/orchestration/process-blueprint/{identifier}/versions/{version}/input/{inputIdentifier}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseBlueprintVersion,
+          pathParams: { blueprint_id: "identifier", version: "version", input_id: "inputIdentifier" },
+          paramsSchema: releaseBlueprintInputTargetParams,
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          confirmNote: releaseBlueprintInputConfirmNote("delete"),
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          description: "Delete an INLINE input set by blueprint_id, version, and input_id",
+        },
+      },
+    },
     {
       resourceType: "release_process",
       displayName: "Release Process",
