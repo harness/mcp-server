@@ -15,7 +15,7 @@
 | Files per skill manifest | `<= 50` | `tests/coding-standards/skills-contract.test.ts` (`L1_BUDGET`) |
 | `tools/list` compact schema overhead | `0 B` | `tests/tools/schema-profile.test.ts` |
 
-Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The three skills have 15 files (`18,120 B`) and `2,062 B` of serialized frontmatter (`harness-platform-conventions` `1,646 B`, `harness-pipelines` `9,803 B`, `harness-fme` `6,671 B`). The previous integration measured `27,912 B` and `2,953 B` respectively (`harness-fme` `11,297 B`). These are bundle sizes, not model token counts.
+Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The current four skills have 17 files (`21,076 B`) and `2,580 B` of serialized frontmatter (`harness-platform-conventions` `1,646 B`, `harness-pipelines` `9,803 B`, `harness-fme` `6,671 B`, `harness-chaos` `2,956 B`). The previous integration measured `27,912 B` and `2,953 B` respectively (`harness-fme` `11,297 B`). These are bundle sizes, not model token counts.
 
 ## Paired A/B Evaluation Results
 
