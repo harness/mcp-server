@@ -3098,6 +3098,109 @@ export function releaseBlueprintInputConfirmNote(operation: "create" | "update" 
   };
 }
 
+function releaseCatalogYamlId(yaml: string): unknown {
+  let document: unknown;
+  try {
+    document = YAML.parse(yaml);
+  } catch (err) {
+    throw new Error(`body.yaml must be valid YAML: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isRecord(document) || !isRecord(document.catalog)) return undefined;
+  return document.catalog.id;
+}
+
+/** Catalog create/update accepts only inline YAML and requires its identity before confirmation or dispatch. */
+export function releaseCatalogWriteBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body as Record<string, unknown> | undefined;
+  if (body?.git_details !== undefined) {
+    throw new Error("body.git_details is not supported; catalogs accept inline YAML only");
+  }
+  const out = yamlWriteBody(input);
+  const yamlId = releaseCatalogYamlId(out.yaml as string);
+  if (typeof yamlId !== "string" || yamlId.trim().length === 0) {
+    throw new Error("body.yaml catalog.id is required and must be a non-empty string");
+  }
+  if (input.catalog_id !== undefined && yamlId !== input.catalog_id) {
+    throw new Error("body.yaml catalog.id must match catalog_id");
+  }
+  return out;
+}
+
+/** Validate and project one versionId pick per component without special-casing object keys. */
+export function releaseCatalogBundleBody(input: Record<string, unknown>): Record<string, unknown> {
+  const body = input.body;
+  if (!isRecord(body)) throw new Error("body is required and must be an object with items");
+  const items = body.items;
+  if (!isRecord(items)) {
+    throw new Error("body.items is required and must be an object keyed by component identifier");
+  }
+  const picks: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const [componentId, value] of Object.entries(items)) {
+    if (!isRecord(value)) throw new Error(`body.items.${componentId} must be an object with versionId`);
+    if (typeof value.versionId !== "string" || value.versionId.length === 0) {
+      throw new Error(`body.items.${componentId}.versionId must be a non-empty string`);
+    }
+    picks[componentId] = { versionId: value.versionId };
+  }
+  return { items: picks };
+}
+
+export function validateReleaseCatalogBundleVersion(input: Readonly<Record<string, unknown>>): void {
+  const version = input.version;
+  const validNumber = typeof version === "number" && Number.isSafeInteger(version) && version >= 1;
+  const validString = typeof version === "string" && /^[1-9]\d*$/.test(version) && Number.isSafeInteger(Number(version));
+  if (!validNumber && !validString) throw new Error("version must be a positive integer");
+}
+
+export function validateReleaseCatalogBundleCompare(input: Readonly<Record<string, unknown>>): void {
+  validateReleaseCatalogBundleVersion(input);
+  if (typeof input.environment_id !== "string" || input.environment_id.trim().length === 0) {
+    throw new Error("environment_id is required and must be a non-empty string");
+  }
+}
+
+/** Preserve RMG Spring pagination so callers can request every remaining catalog/bundle page. */
+export function releaseCatalogPageExtract(raw: unknown): Record<string, unknown> {
+  const result: Record<string, unknown> = springPageExtract(raw);
+  if (!isRecord(raw)) return result;
+  if (typeof raw.pageNumber === "number") result.page = raw.pageNumber;
+  if (typeof raw.pageSize === "number") result.pageSize = raw.pageSize;
+  if (typeof raw.totalPages === "number") result.totalPages = raw.totalPages;
+  if (typeof result.page === "number" && typeof result.totalPages === "number") {
+    const hasMore = result.page + 1 < result.totalPages;
+    result.hasMore = hasMore;
+    if (hasMore) result.nextPage = result.page + 1;
+  }
+  return result;
+}
+
+export function releaseCatalogConfirmNote(operation: "create" | "update" | "delete") {
+  return (input: Record<string, unknown>): string => {
+    let yamlId: unknown;
+    const body = input.body as Record<string, unknown> | undefined;
+    if (typeof body?.yaml === "string") {
+      try {
+        yamlId = releaseCatalogYamlId(body.yaml);
+      } catch {
+        yamlId = undefined;
+      }
+    }
+    const catalogId = operation === "create" ? yamlId ?? input.catalog_id : input.catalog_id ?? yamlId;
+    const target = `catalog ${releaseBlueprintNoteValue(catalogId)}`;
+    const scope = releaseBlueprintNoteScope(input);
+    if (operation === "create") return `Create ${target}${scope}.`;
+    if (operation === "update") {
+      return `Fully replace ${target}${scope}; components omitted from the YAML are removed, and FAILED components are retried.`;
+    }
+    return `Delete ${target}${scope} together with its components and bundles. This is destructive and cannot be undone.`;
+  };
+}
+
+export function releaseCatalogBundleConfirmNote(input: Record<string, unknown>): string {
+  return `Create an immutable bundle in catalog ${releaseBlueprintNoteValue(input.catalog_id)}` +
+    `${releaseBlueprintNoteScope(input)}; an identical existing bundle is returned without creating a duplicate.`;
+}
+
 // ---------------------------------------------------------------------------
 // GitOps — AppProject mapping / Argo discovery / import / autocreate logs
 // ---------------------------------------------------------------------------

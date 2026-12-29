@@ -20,6 +20,11 @@ import {
   releaseBlueprintInputConfirmNote,
   releaseBlueprintInputCreateBody,
   releaseBlueprintInputUpdateBody,
+  releaseCatalogBundleBody,
+  releaseCatalogBundleConfirmNote,
+  releaseCatalogConfirmNote,
+  releaseCatalogPageExtract,
+  releaseCatalogWriteBody,
   releaseExecutionActivityOutputPath,
   releaseExecutionPhaseInputPath,
   releaseExecutionPhaseOutputPath,
@@ -44,6 +49,8 @@ import {
   validateReleaseBlueprintCreateInput,
   validateReleaseBlueprintInputCreateInput,
   validateReleaseBlueprintVersion,
+  validateReleaseCatalogBundleCompare,
+  validateReleaseCatalogBundleVersion,
   rmgNextRequestListExtract,
   rmgYamlEntityDeleteExtract,
   rmgYamlEntityExtract,
@@ -1009,6 +1016,140 @@ function releaseExecutionActivityDetailTarget(input: Record<string, unknown>): v
     input.release_id = input.resource_id;
     delete input.process_execution_id;
   }
+}
+
+const releaseCatalogBodySchema: BodySchema = {
+  description:
+    "Complete catalog YAML. Git blocks under catalog.components[].git are opaque YAML only; Git components are not supported yet and no successful Git activation is advertised.",
+  fields: [
+    {
+      name: "yaml",
+      type: "yaml",
+      required: true,
+      description:
+        "Catalog YAML with catalog.id, name, and components. Opaque git.provider/connector/repo/branch/include-paths/exclude-paths values are preserved; use harness_schema(resource_type='release_catalog') for the live schema.",
+    },
+  ],
+};
+
+const releaseCatalogBundleBodySchema: BodySchema = {
+  description:
+    "One version pick per catalog component, keyed by component identifier. Every catalog component requires exactly one pick.",
+  fields: [
+    {
+      name: "items",
+      type: "object",
+      required: true,
+      description: "Map of component identifier to { versionId }, using IDs from list_component_versions",
+    },
+  ],
+};
+
+const releaseCatalogParams: ParamsSchema = {
+  fields: [{ name: "catalog_id", required: true, description: "Catalog identifier" }],
+};
+
+const releaseCatalogListParams: ParamsSchema = {
+  fields: [
+    ...releaseCatalogParams.fields,
+    { name: "page", required: false, description: "Zero-based page number" },
+    { name: "size", required: false, description: "Page size" },
+  ],
+};
+
+const releaseCatalogComponentParams: ParamsSchema = {
+  fields: [
+    { name: "catalog_id", required: true, description: "Catalog identifier" },
+    { name: "component_id", required: true, description: "Component identifier within the catalog" },
+    { name: "page", required: false, description: "Zero-based page number" },
+    { name: "size", required: false, description: "Page size" },
+  ],
+};
+
+const releaseCatalogBundleParams: ParamsSchema = {
+  fields: [
+    { name: "catalog_id", required: true, description: "Catalog identifier" },
+    { name: "version", required: true, description: "Positive bundle version number within the catalog" },
+  ],
+};
+
+const releaseCatalogBundleCompareParams: ParamsSchema = {
+  fields: [
+    ...releaseCatalogBundleParams.fields,
+    { name: "environment_id", required: true, description: "Environment identifier whose running component versions are compared" },
+  ],
+};
+
+const releaseServiceArtifactSourceParams: ParamsSchema = {
+  fields: [
+    {
+      name: "service_ref",
+      required: true,
+      description: "CD service identifier, optionally scope-qualified as org.<id> or account.<id>",
+    },
+  ],
+};
+
+function releaseCatalogCompactItem({
+  id,
+  identifier,
+  name,
+  componentCount,
+  componentCountByKind,
+  latestBundleVersion,
+  lastUpdatedByUserName,
+  lastUpdatedByEmail,
+  createdAt,
+  lastUpdatedAt,
+}: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id,
+    identifier,
+    name,
+    componentCount,
+    componentCountByKind,
+    latestBundleVersion,
+    lastUpdatedByUserName,
+    lastUpdatedByEmail,
+    createdAt,
+    lastUpdatedAt,
+  };
+}
+
+function compactPromotionVersion(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const { id, kind, location, name, key, repoRef, commitSha, discoveredAt } = value as Record<string, unknown>;
+  return { id, kind, location, name, key, repoRef, commitSha, discoveredAt };
+}
+
+function releaseCatalogBundleCompactItem(item: Record<string, unknown>): Record<string, unknown> {
+  const catalog = item.catalog !== null && typeof item.catalog === "object" && !Array.isArray(item.catalog)
+    ? {
+        identifier: (item.catalog as Record<string, unknown>).identifier,
+        name: (item.catalog as Record<string, unknown>).name,
+      }
+    : item.catalog;
+  const items = Array.isArray(item.items)
+    ? item.items.map((entry) => {
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return entry;
+        const bundleItem = entry as Record<string, unknown>;
+        return {
+          componentIdentifier: bundleItem.componentIdentifier,
+          version: compactPromotionVersion(bundleItem.version),
+        };
+      })
+    : item.items;
+  return {
+    id: item.id,
+    version: item.version,
+    fingerprint: item.fingerprint,
+    automatic: item.automatic,
+    createdByUserName: item.createdByUserName,
+    createdByEmail: item.createdByEmail,
+    items,
+    createdAt: item.createdAt,
+    catalog,
+  };
 }
 
 const releasePendingFilterQueryParams = {
@@ -1979,6 +2120,229 @@ export const releaseManagementToolset: ToolsetDefinition = {
           },
           responseExtractor: passthrough,
           actionDescription: "List activity definitions referenced by a process, optionally filtered by phase and paginated by cursor.",
+        },
+      },
+    },
+    {
+      resourceType: "release_catalog",
+      displayName: "Release Catalog",
+      description:
+        "Promotion catalog YAML and component discovery. Update fully replaces components and requires catalog.id to match catalog_id. " +
+        "Git components are not supported yet; Git YAML is opaque and no successful Git activation is advertised.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["catalog_id"],
+      searchAliases: ["promotion catalog", "release promotion catalog", "catalog components"],
+      compactItem: releaseCatalogCompactItem,
+      relatedResources: [
+        {
+          resourceType: "release_catalog_bundle",
+          relationship: "has_bundles",
+          description: "Immutable version snapshots created from catalog components",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          description: "List catalog summaries without YAML; use harness_get for the full catalog definition",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogParams,
+          responseExtractor: passthrough,
+          description: "Get one catalog with its complete YAML and component counts",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/v1/catalogs`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          confirmNote: releaseCatalogConfirmNote("create"),
+          validateInput: releaseCatalogWriteBody,
+          bodyBuilder: releaseCatalogWriteBody,
+          bodySchema: releaseCatalogBodySchema,
+          responseExtractor: passthrough,
+          userFixableStatuses: [409],
+          description:
+            "Create a catalog from body.yaml. Supported new components start PENDING and activate in the background; " +
+            "the response preserves per-component PENDING/FAILED status. Git components are not supported yet.",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/v1/catalogs/{identifier}`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          validateInput: releaseCatalogWriteBody,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogParams,
+          bodyBuilder: releaseCatalogWriteBody,
+          bodySchema: releaseCatalogBodySchema,
+          confirmNote: releaseCatalogConfirmNote("update"),
+          responseExtractor: passthrough,
+          description:
+            "Fully replace catalog YAML; omitted components are removed, new/moved components start PENDING, and FAILED components are retried. " +
+            "catalog.id must match catalog_id. Git components are not supported yet.",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/v1/catalogs/{identifier}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogParams,
+          confirmNote: releaseCatalogConfirmNote("delete"),
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          description: "Delete a catalog together with its components and bundles",
+        },
+      },
+      executeActions: {
+        list_components: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/components`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogListParams,
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          skipDeepLink: true,
+          actionDescription:
+            "List components by identifier, including stored PENDING/FAILED activation status and response-only Git data; Git components remain unsupported.",
+        },
+        list_component_versions: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/components/{componentIdentifier}/versions`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier", component_id: "componentIdentifier" },
+          paramsSchema: releaseCatalogComponentParams,
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          skipDeepLink: true,
+          actionDescription:
+            "List source versions newest first for one component; the component selection rule is not applied. Use version.id in bundle picks.",
+        },
+        list_service_artifact_sources: {
+          method: "GET",
+          path: `${RMG}/v1/services/{serviceRef}/artifact-sources`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { service_ref: "serviceRef" },
+          paramsSchema: releaseServiceArtifactSourceParams,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription:
+            "List a CD service's primary artifact sources. Non-discoverable sources are returned with discoverable=false and a reason.",
+        },
+      },
+    },
+    {
+      resourceType: "release_catalog_bundle",
+      displayName: "Release Catalog Bundle",
+      description:
+        "Immutable snapshot of one version per catalog component. List spans catalogs; create requires catalog_id and body.items. " +
+        "Get and compare require a positive numeric version, and compare also requires environment_id.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["catalog_id", "version"],
+      searchAliases: ["promotion bundle", "catalog bundle", "pinned component versions"],
+      listFilterFields: [
+        {
+          name: "catalog_id",
+          description: "Optional catalog identifier or identifier array; unmatched catalogs return no bundles",
+        },
+      ],
+      compactItem: releaseCatalogBundleCompactItem,
+      relatedResources: [
+        {
+          resourceType: "release_catalog",
+          relationship: "belongs_to",
+          description: "Catalog whose component versions are pinned by the bundle",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/bundles`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          queryParams: { catalog_id: "catalogIdentifier", page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          description: "List bundles across every catalog in scope, newest first, optionally filtered by catalog_id array",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/v1/catalogs/{identifier}/bundles`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          confirmNote: releaseCatalogBundleConfirmNote,
+          validateInput: releaseCatalogBundleBody,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogParams,
+          bodyBuilder: releaseCatalogBundleBody,
+          bodySchema: releaseCatalogBundleBodySchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          description:
+            "Pin one version per catalog component. HTTP 201 returns created:true; an identical existing bundle returns HTTP 200 with created:false.",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/bundles/{version}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseCatalogBundleVersion,
+          pathParams: { catalog_id: "identifier", version: "version" },
+          paramsSchema: releaseCatalogBundleParams,
+          responseExtractor: passthrough,
+          description: "Get one immutable bundle by catalog_id and positive version number",
+        },
+      },
+      executeActions: {
+        list_for_catalog: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/bundles`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogListParams,
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          skipDeepLink: true,
+          actionDescription: "List one catalog's bundles newest first with Spring pagination",
+        },
+        compare: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/bundles/{version}/compare`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseCatalogBundleCompare,
+          pathParams: { catalog_id: "identifier", version: "version" },
+          paramsSchema: releaseCatalogBundleCompareParams,
+          queryParams: { environment_id: "environmentId" },
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription:
+            "Compare one bundle with an environment's running versions, one row per component; environment_id is required.",
         },
       },
     },
