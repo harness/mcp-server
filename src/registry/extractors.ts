@@ -969,6 +969,25 @@ export const v1ListExtract = (wrapperKey?: string) => (raw: unknown): { items: u
   return { items, total: items.length };
 };
 
+/**
+ * IDP tech-docs semantic search: normalize to `{ items, total }` (bare array or
+ * `{ items | documents | results | data: [...] }`), keeping every document field.
+ * Always returns an object so the `skipCompact` marker can be attached; the generic
+ * compact whitelist would otherwise drop `content`, the field agents need.
+ */
+export const idpTechDocListExtract = (raw: unknown): unknown => {
+  if (Array.isArray(raw)) return { items: raw, total: raw.length };
+  if (isRecord(raw)) {
+    for (const key of ["items", "documents", "results", "data"] as const) {
+      const arr = raw[key];
+      if (Array.isArray(arr)) {
+        return { ...raw, items: arr, total: typeof raw.total === "number" ? raw.total : arr.length };
+      }
+    }
+  }
+  return raw;
+};
+
 /** Factory for v1 single-item responses that may be wrapped: `{ org: {...} }` → `{...}`. */
 export const v1Unwrap = (wrapperKey: string) => (raw: unknown): unknown => {
   if (isRecord(raw) && wrapperKey in raw) {
@@ -2572,6 +2591,34 @@ export function releaseTaskListExtract(raw: unknown, input?: Record<string, unkn
       next_cursor: r.nextRequest?.cursor,
       last: r.last,
     },
+  };
+}
+
+/** Pending RMG approval/task queues use content plus opaque forward/backward cursors. */
+export function releasePendingActionListExtract(
+  compactItem?: (item: Record<string, unknown>) => Record<string, unknown>,
+) {
+  return (raw: unknown, input?: Record<string, unknown>): unknown => {
+    const r = rmgAsRecord(raw);
+    const rawItems = Array.isArray(r.content) ? r.content : [];
+    const items = compactItem
+      ? rawItems.map((item) => isRecord(item) ? compactItem(item) : item)
+      : rawItems;
+    const hasMore = typeof r.hasMore === "boolean" ? r.hasMore : undefined;
+    const cursor = typeof input?.next_cursor === "string" && input.next_cursor !== ""
+      ? input.next_cursor
+      : typeof input?.previous_cursor === "string" && input.previous_cursor !== "" ? input.previous_cursor : undefined;
+    return {
+      items,
+      total: typeof r.currentSize === "number" ? r.currentSize : items.length,
+      total_scope: "current_page",
+      pagination: {
+        cursor,
+        next_cursor: hasMore === false || typeof r.nextCursor !== "string" ? undefined : r.nextCursor,
+        previous_cursor: typeof r.prevCursor === "string" ? r.prevCursor : undefined,
+        has_more: hasMore,
+      },
+    };
   };
 }
 

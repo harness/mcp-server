@@ -23,6 +23,7 @@ import {
   releaseGroupDeleteExtract,
   rmgYamlEntityExtract,
   rmgYamlEntityDeleteExtract,
+  passthrough,
   springPageExtract,
   yamlWriteBody,
 } from "../../../src/registry/extractors.js";
@@ -113,11 +114,15 @@ function resource(type: string) {
 }
 
 const releaseResource = resource("release");
+const releaseApprovalResource = resource("release_approval");
+const releaseReportResource = resource("release_report");
 const releaseEnvironmentResource = resource("release_environment");
 const releaseProcessResource = resource("release_process");
 const releaseProcessBlueprintResource = resource("release_process_blueprint");
 const releaseProcessBlueprintInputResource = resource("release_process_blueprint_input");
 const releaseProcessExecutionResource = resource("release_process_execution");
+const releasePromotionResource = resource("release_promotion");
+const releasePromotionEnvironmentResource = resource("release_promotion_environment");
 const releaseProcessInputResource = resource("release_process_input");
 const releaseDefinitionActivityResource = resource("release_activity");
 const releasePhaseResource = resource("release_execution_phase");
@@ -4413,6 +4418,439 @@ describe("release-management governance public tools", () => {
   });
 });
 
+describe("release-management pending work queues and report jobs", () => {
+  const projectScope = { resource_scope: "project", org_id: "org1", project_id: "proj1" };
+  const projectQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+
+  it("registers only the packet endpoints with explicit read/generation policies", () => {
+    expect(releaseApprovalResource.operations.list?.path).toBe("/gateway/rmg/api/release/{releaseId}/approvals");
+    expect(releaseApprovalResource.operations.list?.responseExtractor).toBe(springPageExtract);
+    expect(releaseApprovalResource.executeActions?.pending.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releaseTaskResource.executeActions?.pending.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releaseReportResource.operations.get?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(Object.keys(releaseReportResource.executeActions ?? {})).toEqual([
+      "generate_release",
+      "generate_release_group",
+      "generate_pending_actions",
+    ]);
+    for (const action of Object.values(releaseReportResource.executeActions ?? {})) {
+      expect(action.operationPolicy).toEqual({ risk: "low_write", retryPolicy: "do_not_retry" });
+    }
+    for (const definition of [releaseApprovalResource, releaseTaskResource, releaseReportResource]) {
+      expect(definition.supportedScopes).toEqual(["account", "org", "project"]);
+      expect(definition.scopeOptional).toBe(true);
+      expect(definition.headerBasedScoping).toBe(true);
+      for (const endpoint of [...Object.values(definition.operations), ...Object.values(definition.executeActions ?? {})]) {
+        expect(endpoint.path).not.toContain("/download");
+      }
+    }
+  });
+
+  it("dispatches pending approvals through public execute with false filters and both cursor directions", async () => {
+    const server = makePublicServer({ HARNESS_READ_ONLY: true });
+    server.request
+      .mockResolvedValueOnce({
+        content: [{
+          approvalId: "approval-1",
+          type: "HARNESS_APPROVAL",
+          status: "WAITING",
+          deadline: 0,
+          approvalMessage: "",
+          planExecutionId: "plan-1",
+          executionContext: { releaseId: "release-1", activityExecutionId: "activity-1" },
+          bulkyPipelineGraph: { steps: ["drop"] },
+        }],
+        currentSize: 1,
+        nextCursor: "approvals-next",
+        prevCursor: "",
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({ content: [], currentSize: 0, prevCursor: "approvals-prev", hasMore: false });
+
+    const forward = await server.call("harness_execute", {
+      resource_type: "release_approval",
+      action: "pending",
+      params: {
+        my_approvals: false,
+        pending_on_me: false,
+        pending_on_others: false,
+        requested_by: "requester-1",
+        pending_on_user_id: "approver-1",
+        next_cursor: "approvals-current",
+        size: 1,
+      },
+    });
+    expect(forward.isError, resultText(forward)).not.toBe(true);
+    expect(resultJson(forward)).toEqual({
+      items: [{
+        approvalId: "approval-1",
+        type: "HARNESS_APPROVAL",
+        status: "WAITING",
+        deadline: 0,
+        approvalMessage: "",
+        planExecutionId: "plan-1",
+        executionContext: { releaseId: "release-1", activityExecutionId: "activity-1" },
+      }],
+      total: 1,
+      total_scope: "current_page",
+      pagination: {
+        cursor: "approvals-current",
+        next_cursor: "approvals-next",
+        previous_cursor: "",
+        has_more: true,
+      },
+    });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/approvals/pending",
+      params: {
+        myApprovals: false,
+        pendingOnMe: false,
+        pendingOnOthers: false,
+        requestedBy: "requester-1",
+        pendingOnUserId: "approver-1",
+        nextCursor: "approvals-current",
+        size: 1,
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    });
+    expect(server.request.mock.calls[0]?.[0].params).not.toHaveProperty("orgIdentifier");
+    expect(server.request.mock.calls[0]?.[0].params).not.toHaveProperty("projectIdentifier");
+
+    const backward = await server.call("harness_execute", {
+      resource_type: "release_approval",
+      action: "pending",
+      resource_scope: "org",
+      org_id: "org1",
+      project_id: "must-not-leak",
+      params: { next_cursor: "", previous_cursor: "approvals-current", my_approvals: false },
+    });
+    expect(backward.isError, resultText(backward)).not.toBe(true);
+    expect(resultJson(backward)).toEqual({
+      items: [],
+      total: 0,
+      total_scope: "current_page",
+      pagination: { cursor: "approvals-current", previous_cursor: "approvals-prev", has_more: false },
+    });
+    expect(server.request.mock.calls[1]?.[0].params).toEqual({
+      orgIdentifier: "org1",
+      previousCursor: "approvals-current",
+      myApprovals: false,
+    });
+  });
+
+  it("dispatches pending tasks at exact project scope and compacts without dropping falsy values", async () => {
+    const server = makePublicServer({ HARNESS_READ_ONLY: true });
+    server.request.mockResolvedValue({
+      content: [{
+        identifier: "task-1",
+        name: "Manual task",
+        description: "",
+        status: "TODO",
+        required: false,
+        userGroups: [],
+        createdAt: 0,
+        taskExecutionId: "task-execution-1",
+        userReferenceId: "assignee-1",
+        executionContext: { releaseId: "release-1", activityExecutionId: "activity-1" },
+        bulkyTaskConfiguration: { script: "drop" },
+      }],
+      currentSize: 1,
+      nextCursor: "tasks-next",
+      hasMore: false,
+    });
+
+    const result = await server.call("harness_execute", {
+      resource_type: "release_execution_task",
+      action: "pending",
+      ...projectScope,
+      params: {
+        my_tasks: false,
+        pending_on_me: false,
+        pending_on_others: false,
+        requested_by: "requester-1",
+        pending_on_user_id: "assignee-1",
+        next_cursor: "tasks-current",
+        sort: "CREATED_AT,ASC",
+      },
+    });
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(resultJson(result)).toEqual({
+      items: [{
+        identifier: "task-1",
+        name: "Manual task",
+        description: "",
+        status: "TODO",
+        required: false,
+        userGroups: [],
+        createdAt: 0,
+        taskExecutionId: "task-execution-1",
+        userReferenceId: "assignee-1",
+        executionContext: { releaseId: "release-1", activityExecutionId: "activity-1" },
+      }],
+      total: 1,
+      total_scope: "current_page",
+      pagination: { cursor: "tasks-current", has_more: false },
+    });
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/tasks/pending",
+      params: {
+        ...projectQuery,
+        myTasks: false,
+        pendingOnMe: false,
+        pendingOnOthers: false,
+        requestedBy: "requester-1",
+        pendingOnUserId: "assignee-1",
+        nextCursor: "tasks-current",
+        sort: "CREATED_AT,ASC",
+      },
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("lists compact release approval history through public list with Spring pagination", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      content: [{
+        name: "",
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        pipelineIdentifier: "pipeline-1",
+        planExecutionId: "plan-1",
+        runSequenceId: 0,
+        status: "WAITING",
+        type: "HARNESS_APPROVAL",
+        approvalInfo: {},
+        bulkyApprovalGraph: { drop: true },
+      }],
+      totalElements: 4,
+    });
+
+    const result = await server.call("harness_list", {
+      resource_type: "release_approval",
+      ...projectScope,
+      filters: { release_id: "release/1", status: ["WAITING"], sort: ["created_at", "desc"] },
+      page: 0,
+      size: 1,
+      search_term: "",
+    });
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(resultJson(result)).toEqual({
+      items: [{
+        name: "",
+        orgIdentifier: "org1",
+        projectIdentifier: "proj1",
+        pipelineIdentifier: "pipeline-1",
+        planExecutionId: "plan-1",
+        runSequenceId: 0,
+        status: "WAITING",
+        type: "HARNESS_APPROVAL",
+        approvalInfo: {},
+      }],
+      total: 4,
+    });
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/release/release%2F1/approvals",
+      params: {
+        ...projectQuery,
+        page: 0,
+        size: 1,
+        status: ["WAITING"],
+        sort: ["created_at", "desc"],
+      },
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("generates all report variants without retry and passes through completed/failed statuses", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({ reportId: "report-release", status: "PENDING" })
+      .mockResolvedValueOnce({ reportId: "report-group", status: "IN_PROGRESS" })
+      .mockResolvedValueOnce({ reportId: "report-actions", status: "PENDING" })
+      .mockResolvedValueOnce({ reportId: "report-complete", status: "COMPLETED", createdAt: 0, completedAt: 0, totalReleases: 0 })
+      .mockResolvedValueOnce({ reportId: "report-failed", status: "FAILED", errorMessage: "" });
+
+    const release = await server.call("harness_execute", {
+      resource_type: "release_report",
+      action: "generate_release",
+      resource_id: "  release/1  ",
+      ...projectScope,
+      body: { startTs: 0, endTs: 0 },
+    }, false);
+    expect(release.isError, resultText(release)).not.toBe(true);
+    expect(resultJson(release)).toEqual({ reportId: "report-release", status: "PENDING" });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "POST",
+      path: "/gateway/rmg/api/release/release%2F1/report/generate",
+      params: projectQuery,
+      body: { startTs: 0, endTs: 0 },
+      retryPolicy: "do_not_retry",
+    });
+
+    const group = await server.call("harness_execute", {
+      resource_type: "release_report",
+      action: "generate_release_group",
+      resource_id: "  group-1  ",
+      resource_scope: "org",
+      org_id: "org1",
+      project_id: "must-not-leak",
+      body: { startTs: 0, endTs: 1000 },
+    }, false);
+    expect(group.isError, resultText(group)).not.toBe(true);
+    expect(server.request.mock.calls[1]?.[0]).toMatchObject({
+      method: "POST",
+      path: "/gateway/rmg/api/releaseGroup/group-1/report/generate",
+      params: { orgIdentifier: "org1" },
+      body: { startTs: 0, endTs: 1000 },
+      retryPolicy: "do_not_retry",
+    });
+
+    const actions = await server.call("harness_execute", {
+      resource_type: "release_report",
+      action: "generate_pending_actions",
+      params: {
+        my_actions: false,
+        pending_on_me: false,
+        pending_on_others: false,
+        requested_by: "requester-1",
+        pending_on_user_id: "assignee-1",
+      },
+    }, false);
+    expect(actions.isError, resultText(actions)).not.toBe(true);
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "POST",
+      path: "/gateway/rmg/api/report/pending-actions/generate",
+      params: {
+        myActions: false,
+        pendingOnMe: false,
+        pendingOnOthers: false,
+        requestedBy: "requester-1",
+        pendingOnUserId: "assignee-1",
+      },
+      body: undefined,
+      retryPolicy: "do_not_retry",
+    });
+
+    for (const [index, reportId, expected] of [
+      [3, "report-complete", { reportId: "report-complete", status: "COMPLETED", createdAt: 0, completedAt: 0, totalReleases: 0 }],
+      [4, "report-failed", { reportId: "report-failed", status: "FAILED", errorMessage: "" }],
+    ] as const) {
+      const status = await server.call("harness_get", { resource_type: "release_report", resource_id: reportId });
+      expect(status.isError, resultText(status)).not.toBe(true);
+      expect(resultJson(status)).toEqual(expected);
+      expect(server.request.mock.calls[index]?.[0]).toMatchObject({
+        method: "GET",
+        path: `/gateway/rmg/api/release/report/${reportId}/status`,
+        params: {},
+        retryPolicy: "safe",
+      });
+    }
+  });
+
+  it("publishes actionable discovery metadata through harness_describe", async () => {
+    const server = makePublicToolServer();
+    registerDescribeTool(server, makeRegistry());
+
+    const approval = parseToolResult(await server.call("harness_describe", { resource_type: "release_approval" }));
+    const approvalPending = approval.executeActions.find((entry: { action: string }) => entry.action === "pending");
+    expect(approvalPending.paramsSchema.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "next_cursor" }),
+      expect.objectContaining({ name: "previous_cursor" }),
+      expect.objectContaining({ name: "size" }),
+    ]));
+
+    const task = parseToolResult(await server.call("harness_describe", { resource_type: "release_execution_task" }));
+    expect(task.executeActions.find((entry: { action: string }) => entry.action === "pending").paramsSchema.fields)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ name: "my_tasks" })]));
+
+    const report = parseToolResult(await server.call("harness_describe", { resource_type: "release_report" }));
+    expect(report.description).toContain("reportId");
+    expect(report.executeActions.map((entry: { action: string }) => entry.action)).toEqual([
+      "generate_release",
+      "generate_release_group",
+      "generate_pending_actions",
+    ]);
+    for (const action of report.executeActions) {
+      expect(action.description).toContain("reportId");
+    }
+    expect(JSON.stringify(report)).not.toContain("/download");
+  });
+
+  it("rejects invalid queue filters and report epoch ranges before request I/O", async () => {
+    const server = makePublicServer();
+    const invalidCalls = [
+      {
+        resource_type: "release_approval",
+        action: "pending",
+        params: { my_approvals: "false" },
+      },
+      {
+        resource_type: "release_approval",
+        action: "pending",
+        params: { size: 0 },
+      },
+      {
+        resource_type: "release_execution_task",
+        action: "pending",
+        params: { pending_on_me: 0 },
+      },
+      {
+        resource_type: "release_execution_task",
+        action: "pending",
+        params: { size: 1.5 },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_pending_actions",
+        params: { my_actions: true, requested_by: "requester-1" },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_pending_actions",
+        params: { pending_on_user_id: "" },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_release",
+        resource_id: "release-1",
+        body: { startTs: 0 },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_release",
+        resource_id: "release-1",
+        body: { startTs: 1.5, endTs: 2 },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_release_group",
+        resource_id: "group-1",
+        body: { startTs: 2, endTs: 1 },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_release",
+        body: { startTs: 0, endTs: 1 },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_release_group",
+        body: { startTs: 0, endTs: 1 },
+      },
+    ];
+    for (const args of invalidCalls) {
+      const result = await server.call("harness_execute", args);
+      expect(result.isError, resultText(result)).toBe(true);
+    }
+    expect(server.request).not.toHaveBeenCalled();
+  });
+});
+
 describe("release-management task collaboration public tools", () => {
   const scope = { org_id: "org1", project_id: "proj1" };
   const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
@@ -4746,6 +5184,432 @@ describe("release-management task collaboration public tools", () => {
       body: undefined,
       retryPolicy: "do_not_retry",
     }));
+  });
+});
+
+describe("release-management promotion execution and history", () => {
+  const scope = { resource_scope: "project", org_id: "org1", project_id: "proj1" };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+  const target = { process_execution_id: "exec/1", phase_identifier: "phase/1" };
+
+  it("registers cohesive resources with exact operation risk and retry policies", () => {
+    expect(Object.keys(releasePromotionResource.operations)).toEqual(["list", "get", "create"]);
+    expect(Object.keys(releasePromotionResource.executeActions ?? {})).toEqual([
+      "preview", "process_candidates", "phase_candidates",
+    ]);
+    expect(Object.keys(releasePromotionEnvironmentResource.operations)).toEqual(["get"]);
+    expect(releasePromotionResource.operations.list?.responseExtractor).toBe(springPageExtract);
+    for (const definition of [releasePromotionResource, releasePromotionEnvironmentResource]) {
+      expect(definition.supportedScopes).toEqual(["account", "org", "project"]);
+      expect(definition.scopeOptional).toBe(true);
+      expect(definition.headerBasedScoping).toBe(true);
+    }
+    for (const operation of ["list", "get"] as const) {
+      expect(releasePromotionResource.operations[operation]?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    }
+    expect(releasePromotionEnvironmentResource.operations.get?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+    expect(releasePromotionResource.operations.create?.operationPolicy).toEqual({
+      risk: "high_write",
+      retryPolicy: "do_not_retry",
+    });
+    for (const action of Object.values(releasePromotionResource.executeActions ?? {})) {
+      expect(action.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
+      expect(action.responseExtractor).toBe(passthrough);
+    }
+    expect(releasePromotionResource.operations.create?.bodySchema?.fields.map((field) => field.name)).toEqual([
+      "catalogIdentifier", "bundleNumber",
+    ]);
+    expect(JSON.stringify(releasePromotionResource.operations.create?.bodySchema)).not.toContain("git");
+  });
+
+  it("dispatches every list filter and compacts history rows without dropping falsy values", async () => {
+    const server = makePublicServer();
+    const item = {
+      id: "promotion/1",
+      catalog: "catalog1",
+      bundle: 2,
+      environment: { id: "env1", type: "HarnessEnvironment", ref: "staging", name: "" },
+      processExecutionId: "exec1",
+      phaseIdentifier: "phase1",
+      phaseExecutionId: "phase-exec1",
+      releaseId: "",
+      status: "RUNNING",
+      deploymentStatus: "",
+      createdBy: { name: "", email: "<REDACTED_EMAIL>", identifier: "" },
+      createdAt: 0,
+      finishedAt: 0,
+      components: [{ identifier: "bulky-detail", snapshot: "x".repeat(2_000) }],
+      internalDetail: "drop",
+    };
+    server.request.mockResolvedValueOnce({ content: [item], totalElements: 1 }).mockResolvedValueOnce({
+      content: [],
+      totalElements: 0,
+    });
+
+    const result = await server.call("harness_list", {
+      resource_type: "release_promotion",
+      ...scope,
+      filters: {
+        process_execution_id: "exec1",
+        release_id: "release1",
+        phase_identifier: "phase1",
+        catalog_identifier: "catalog1",
+        bundle_number: 2,
+        environment_id: "env1",
+        status: "RUNNING",
+      },
+      page: 0,
+      size: 1,
+      compact: true,
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/promotions",
+      params: {
+        ...scopeQuery,
+        processExecutionId: "exec1",
+        releaseId: "release1",
+        phaseIdentifier: "phase1",
+        catalogIdentifier: "catalog1",
+        bundleNumber: 2,
+        environmentId: "env1",
+        status: "RUNNING",
+        page: 0,
+        size: 1,
+      },
+      body: undefined,
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    const payload = resultJson(result);
+    expect(payload).toEqual({
+      items: [{
+        id: "promotion/1",
+        catalog: "catalog1",
+        bundle: 2,
+        environment: { id: "env1", type: "HarnessEnvironment", ref: "staging", name: "" },
+        processExecutionId: "exec1",
+        phaseIdentifier: "phase1",
+        phaseExecutionId: "phase-exec1",
+        releaseId: "",
+        status: "RUNNING",
+        deploymentStatus: "",
+        createdBy: { name: "", email: "<REDACTED_EMAIL>", identifier: "" },
+        createdAt: 0,
+        finishedAt: 0,
+      }],
+      total: 1,
+    });
+    expect(JSON.stringify(payload.items[0]).length).toBeLessThan(JSON.stringify(item).length / 2);
+
+    const empty = await server.call("harness_list", { resource_type: "release_promotion", page: 0, size: 20 });
+    expect(resultJson(empty)).toEqual({ items: [], total: 0 });
+    expect(server.request.mock.calls[1]?.[0].params).toEqual({ page: 0, size: 20 });
+  });
+
+  it("rejects bundle_number zero, invalid numbers, and a missing catalog before list I/O", async () => {
+    const server = makePublicServer();
+    const invalidFilters = [
+      { catalog_identifier: "catalog1", bundle_number: 0 },
+      { catalog_identifier: "catalog1", bundle_number: -1 },
+      { catalog_identifier: "catalog1", bundle_number: 1.5 },
+      { bundle_number: 1 },
+      { catalog_identifier: "", bundle_number: 1 },
+    ];
+
+    for (const filters of invalidFilters) {
+      const result = await server.call("harness_list", { resource_type: "release_promotion", filters });
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toMatch(/bundle_number|catalog_identifier/);
+    }
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it("gets promotion and environment snapshots through public IDs with exact passthrough shapes", async () => {
+    const server = makePublicServer();
+    const promotion = {
+      id: "promotion/1",
+      catalog: "catalog1",
+      bundle: 2,
+      processExecutionId: "exec1",
+      phaseIdentifier: "phase1",
+      status: "SUCCEEDED",
+      createdAt: 0,
+      bundleDetail: { createdAt: 0, automatic: false },
+      componentsChanged: 0,
+      components: [{ identifier: "component1", version: "", previousVersion: "", change: "UNCHANGED" }],
+      infrastructures: [],
+    };
+    const environment = {
+      id: "environment/1",
+      type: "HarnessEnvironment",
+      identifier: "staging",
+      orgIdentifier: "",
+      projectIdentifier: "",
+      name: "",
+      catalogs: [{ catalog: "catalog1", bundle: 0, promotionId: "", promotedAt: 0 }],
+      components: [{ catalog: "catalog1", component: "component1", version: "", promotionId: "", promotedAt: 0 }],
+    };
+    server.request.mockResolvedValueOnce(promotion).mockResolvedValueOnce(environment);
+
+    const gotPromotion = await server.call("harness_get", {
+      resource_type: "release_promotion",
+      resource_id: "promotion/1",
+      ...scope,
+      params: { process_execution_id: "exec-context-is-not-the-promotion-id" },
+    });
+    expect(gotPromotion.isError, resultText(gotPromotion)).not.toBe(true);
+    expect(resultJson(gotPromotion)).toEqual(promotion);
+    expect(server.request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/promotions/promotion%2F1",
+      params: scopeQuery,
+      retryPolicy: "safe",
+    }));
+
+    const gotEnvironment = await server.call("harness_get", {
+      resource_type: "release_promotion_environment",
+      resource_id: "environment/1",
+    });
+    expect(gotEnvironment.isError, resultText(gotEnvironment)).not.toBe(true);
+    expect(resultJson(gotEnvironment)).toEqual(environment);
+    expect(server.request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/promotion-environments/environment%2F1",
+      params: {},
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+  });
+
+  it("disambiguates process and phase candidate paths and preserves complete component versions", async () => {
+    const server = makePublicServer({ HARNESS_READ_ONLY: true });
+    const version = {
+      id: "version/1",
+      kind: "GIT",
+      location: "https://example.com/repository",
+      name: "",
+      key: "commit-key",
+      repoRef: "account.repository",
+      commitSha: "abc123",
+      metadata: { enabled: false, retries: 0, empty: "" },
+      discoveredAt: 0,
+    };
+    const processCandidates = {
+      catalogs: [{
+        catalogIdentifier: "catalog1",
+        name: "Catalog",
+        phases: ["phase1"],
+        bundles: [{
+          bundleNumber: 0,
+          createdAt: 0,
+          createdBy: { name: "", email: "" },
+          promotedTo: [],
+          items: [{ componentIdentifier: "component1", version }],
+        }],
+        totalBundles: 0,
+      }],
+    };
+    const phaseCandidates = {
+      phaseIdentifier: "phase1",
+      environment: { type: "HarnessEnvironment", ref: "staging", name: "" },
+      catalogs: [{ catalogIdentifier: "catalog1", name: "", runningBundleNumber: 0, bundles: [], totalBundles: 0 }],
+      allowed: false,
+      problems: ["Another promotion is running"],
+    };
+    server.request.mockResolvedValueOnce(processCandidates).mockResolvedValueOnce(phaseCandidates);
+
+    const processResult = await server.call("harness_execute", {
+      resource_type: "release_promotion",
+      action: "process_candidates",
+      resource_id: "exec/1",
+      ...scope,
+    });
+    expect(processResult.isError, resultText(processResult)).not.toBe(true);
+    expect(resultJson(processResult)).toEqual(processCandidates);
+    expect(resultJson(processResult).catalogs[0].bundles[0].items[0].version).toMatchObject({
+      kind: "GIT",
+      location: "https://example.com/repository",
+      key: "commit-key",
+      repoRef: "account.repository",
+      commitSha: "abc123",
+    });
+    expect(server.request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/process-executions/exec%2F1/promotion-candidates",
+      params: scopeQuery,
+      retryPolicy: "safe",
+    }));
+
+    const phaseResult = await server.call("harness_execute", {
+      resource_type: "release_promotion",
+      action: "phase_candidates",
+      resource_id: "exec/1",
+      ...scope,
+      params: { phase_identifier: "phase/1" },
+    });
+    expect(phaseResult.isError, resultText(phaseResult)).not.toBe(true);
+    expect(resultJson(phaseResult)).toEqual(phaseCandidates);
+    expect(server.request).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/process-executions/exec%2F1/phases/phase%2F1/promotion-candidates",
+      params: scopeQuery,
+      retryPolicy: "safe",
+    }));
+
+    const missingPhase = await server.call("harness_execute", {
+      resource_type: "release_promotion",
+      action: "phase_candidates",
+      resource_id: "exec1",
+    });
+    expect(missingPhase.isError).toBe(true);
+    expect(resultText(missingPhase)).toContain("phase_identifier");
+    expect(server.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns allowed=false with problems as a successful read-only preview", async () => {
+    const server = makePublicServer({ HARNESS_READ_ONLY: true });
+    const preview = {
+      allowed: false,
+      problems: ["The phase is not paused"],
+      environment: { type: "HarnessEnvironment", ref: "staging", name: "" },
+      components: [{ component: "component1", type: "HarnessCDService", kind: "ARTIFACT", current: "", promoting: "", state: "UNCHANGED" }],
+      componentsChanged: 0,
+    };
+    server.request.mockResolvedValue(preview);
+
+    const result = await server.call("harness_execute", {
+      resource_type: "release_promotion",
+      action: "preview",
+      resource_id: "exec/1",
+      ...scope,
+      params: { phase_identifier: "phase/1" },
+      body: { catalogIdentifier: "catalog1", bundleNumber: 2, ignored: true },
+    });
+
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(resultJson(result)).toEqual(preview);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/v1/process-executions/exec%2F1/phases/phase%2F1/promotions/preview",
+      params: scopeQuery,
+      body: { catalogIdentifier: "catalog1", bundleNumber: 2 },
+      headerBasedScoping: true,
+      retryPolicy: "safe",
+    }));
+    expect(server.request.mock.calls[0]?.[0].path).not.toMatch(/promotions$/);
+
+    for (const body of [{ catalogIdentifier: "catalog1" }, { catalogIdentifier: "catalog1", bundleNumber: 0 }]) {
+      const invalid = await server.call("harness_execute", {
+        resource_type: "release_promotion",
+        action: "preview",
+        params: target,
+        body,
+      });
+      expect(invalid.isError).toBe(true);
+      expect(resultText(invalid)).toContain("body.");
+    }
+    expect(server.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires both body fields and high-write confirmation for creation without retry", async () => {
+    const server = makePublicServer();
+    const invalidBodies = [
+      {},
+      { catalogIdentifier: "catalog1" },
+      { bundleNumber: 1 },
+      { catalogIdentifier: "", bundleNumber: 1 },
+      { catalogIdentifier: "catalog1", bundleNumber: 0 },
+      { catalogIdentifier: "catalog1", bundleNumber: -1 },
+      { catalogIdentifier: "catalog1", bundleNumber: 1.5 },
+    ];
+    for (const body of invalidBodies) {
+      const invalid = await server.call("harness_create", {
+        resource_type: "release_promotion",
+        params: target,
+        body,
+      });
+      expect(invalid.isError).toBe(true);
+      expect(resultText(invalid)).toContain("body.");
+    }
+    expect(server.request).not.toHaveBeenCalled();
+
+    for (const params of [{ process_execution_id: "exec1" }, { phase_identifier: "phase1" }]) {
+      const missingTarget = await server.call("harness_create", {
+        resource_type: "release_promotion",
+        params,
+        body: { catalogIdentifier: "catalog1", bundleNumber: 2 },
+      }, false);
+      expect(missingTarget.isError).toBe(true);
+      expect(resultText(missingTarget)).toMatch(/process_execution_id|phase_identifier/);
+      expect(confirmationMessage(missingTarget)).toBe("");
+    }
+    expect(server.request).not.toHaveBeenCalled();
+
+    const args = {
+      resource_type: "release_promotion",
+      ...scope,
+      params: target,
+      body: { catalogIdentifier: "catalog1", bundleNumber: 2, git_details: { repo: "not-supported" } },
+    };
+    const prompt = await server.call("harness_create", args, false);
+    expect(confirmationMessage(prompt)).toContain("bundle 2");
+    expect(confirmationMessage(prompt)).toContain("paused in a running execution");
+    expect(confirmationMessage(prompt)).toContain('org "org1", project "proj1"');
+    expect(confirmationMessage(prompt)).not.toContain("undefined");
+
+    const configuredScopePrompt = await server.call("harness_create", {
+      ...args,
+      org_id: undefined,
+      project_id: undefined,
+    }, false);
+    expect(confirmationMessage(configuredScopePrompt)).toContain('org "default", project "test-project"');
+    expect(server.request).not.toHaveBeenCalled();
+
+    const response = { id: "promotion1", catalog: "catalog1", bundle: 2, status: "RUNNING", createdAt: 0 };
+    server.request.mockResolvedValue(response);
+    const created = await server.call("harness_create", args);
+    expect(created.isError, resultText(created)).not.toBe(true);
+    expect(resultJson(created)).toEqual(response);
+    expect(server.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/gateway/rmg/api/v1/process-executions/exec%2F1/phases/phase%2F1/promotions",
+      params: scopeQuery,
+      body: { catalogIdentifier: "catalog1", bundleNumber: 2 },
+      headerBasedScoping: true,
+      retryPolicy: "do_not_retry",
+    }));
+    expect(server.request.mock.calls[0]?.[0].path).not.toContain("preview");
+
+    const readOnly = makePublicServer({ HARNESS_READ_ONLY: true });
+    const blocked = await readOnly.call("harness_create", args);
+    expect(blocked.isError).toBe(true);
+    expect(resultText(blocked)).toContain("Read-only mode");
+    expect(readOnly.request).not.toHaveBeenCalled();
+  });
+
+  it("documents required target/body fields and the paused running-phase prerequisite", async () => {
+    const server = makePublicToolServer();
+    registerDescribeTool(server, makeRegistry());
+    const described = parseToolResult(await server.call("harness_describe", { resource_type: "release_promotion" }));
+    const create = described.operations.find((entry: any) => entry.operation === "create");
+    const preview = described.executeActions.find((entry: any) => entry.action === "preview");
+
+    for (const operation of [create, preview]) {
+      expect(operation.paramsSchema.fields).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "process_execution_id", required: true }),
+        expect.objectContaining({ name: "phase_identifier", required: true }),
+      ]));
+      expect(operation.bodySchema.fields).toEqual([
+        expect.objectContaining({ name: "catalogIdentifier", required: true }),
+        expect.objectContaining({ name: "bundleNumber", required: true }),
+      ]);
+    }
+    expect(create.description).toContain("paused Promote phase");
+    expect(preview.description).toContain("paused in a running execution");
+    expect(preview.description).toContain("allowed=false and problems are a successful preview result");
   });
 });
 

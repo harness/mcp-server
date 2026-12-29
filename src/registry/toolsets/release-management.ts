@@ -39,6 +39,7 @@ import {
   releaseListBody,
   releaseListExtract,
   releaseListPreflight,
+  releasePendingActionListExtract,
   releasePhaseInputGetExtract,
   releasePhaseListExtract,
   releasePhaseOutputGetExtract,
@@ -140,6 +141,7 @@ const ACTIVITY_EXECUTION_STATUSES = [
 
 const ACTIVITY_EXECUTION_TYPES = ["PIPELINE", "SUBPROCESS", "MANUAL"] as const;
 const PROCESS_EXECUTION_TYPES = ["PROCESS", "RELEASE"] as const;
+const PROMOTION_STATUSES = ["RUNNING", "SUCCEEDED", "FAILED"] as const;
 
 const ACTIVITY_SORT_FIELDS = [
   "start_ts",
@@ -407,6 +409,9 @@ function releaseExecutionTaskCompactItem({
   lastUpdatedAt,
   taskExecutionId,
   failureInfo,
+  userReferenceId,
+  triggeredBy,
+  executionContext,
 }: Record<string, unknown>): Record<string, unknown> {
   return {
     identifier,
@@ -421,6 +426,61 @@ function releaseExecutionTaskCompactItem({
     lastUpdatedAt,
     taskExecutionId,
     failureInfo,
+    userReferenceId,
+    triggeredBy,
+    executionContext,
+  };
+}
+
+function releaseApprovalCompactItem({
+  approvalId,
+  name,
+  orgIdentifier,
+  projectIdentifier,
+  pipelineIdentifier,
+  pipelineName,
+  planExecutionId,
+  runSequenceId,
+  runSequence,
+  status,
+  type,
+  approvalInfo,
+  nodeExecutionId,
+  stageIdentifier,
+  stepIdentifier,
+  deadline,
+  createdAt,
+  lastModifiedAt,
+  approvalMessage,
+  errorMessage,
+  userGroups,
+  triggeredBy,
+  executionContext,
+}: Record<string, unknown>): Record<string, unknown> {
+  return {
+    approvalId,
+    name,
+    orgIdentifier,
+    projectIdentifier,
+    pipelineIdentifier,
+    pipelineName,
+    planExecutionId,
+    runSequenceId,
+    runSequence,
+    status,
+    type,
+    approvalInfo,
+    nodeExecutionId,
+    stageIdentifier,
+    stepIdentifier,
+    deadline,
+    createdAt,
+    lastModifiedAt,
+    approvalMessage,
+    errorMessage,
+    userGroups,
+    triggeredBy,
+    executionContext,
   };
 }
 
@@ -518,6 +578,78 @@ const releaseProcessExecutionCreateBodySchema: BodySchema = {
     { name: "gitBranch", type: "string", required: false, description: "Remote process/activity branch; omit to use the default branch" },
   ],
 };
+
+const releasePromotionTargetParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "process_execution_id", required: true, description: "Running process execution containing the Promote phase" },
+    { name: "phase_identifier", required: true, description: "Promote phase identifier; the phase must be paused in the running execution" },
+  ],
+};
+
+const releasePromotionPhaseParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "process_execution_id", required: true, description: "Process execution containing the Promote phase" },
+    { name: "phase_identifier", required: true, description: "Promote phase identifier" },
+  ],
+};
+
+const releasePromotionBodySchema: BodySchema = {
+  description: "Catalog bundle to promote. Both fields are required; Git request fields are not accepted.",
+  fields: [
+    { name: "catalogIdentifier", type: "string", required: true, description: "Catalog identifier accepted by the Promote phase" },
+    { name: "bundleNumber", type: "number", required: true, description: "Positive bundle number within the catalog" },
+  ],
+};
+
+function validateReleasePromotionInput(input: Readonly<Record<string, unknown>>): void {
+  for (const field of ["process_execution_id", "phase_identifier"] as const) {
+    if (typeof input[field] !== "string" || input[field].trim().length === 0) {
+      throw new Error(`${field} is required and must be a non-empty string`);
+    }
+  }
+  const body = releaseBody(input, ["catalogIdentifier", "bundleNumber"]);
+  if (typeof body.catalogIdentifier !== "string" || body.catalogIdentifier.trim().length === 0) {
+    throw new Error("body.catalogIdentifier is required and must be a non-empty string");
+  }
+  if (typeof body.bundleNumber !== "number" || !Number.isSafeInteger(body.bundleNumber) || body.bundleNumber < 1) {
+    throw new Error("body.bundleNumber is required and must be a positive integer");
+  }
+}
+
+function releasePromotionBody(input: Record<string, unknown>): Record<string, unknown> {
+  return releaseBody(input, ["catalogIdentifier", "bundleNumber"]);
+}
+
+function validateReleasePromotionListInput(input: Readonly<Record<string, unknown>>): void {
+  if (input.bundle_number === undefined) return;
+  if (typeof input.catalog_identifier !== "string" || input.catalog_identifier.trim().length === 0) {
+    throw new Error("catalog_identifier is required when bundle_number is set");
+  }
+  if (typeof input.bundle_number !== "number" || !Number.isSafeInteger(input.bundle_number) || input.bundle_number < 1) {
+    throw new Error("bundle_number must be a positive integer");
+  }
+}
+
+function releasePromotionDetailTarget(input: Record<string, unknown>): void {
+  if (input.promotion_id === undefined && typeof input.resource_id === "string") {
+    input.promotion_id = input.resource_id;
+  }
+}
+
+function releasePromotionConfirmNote(input: Record<string, unknown>): string {
+  const body = input.body as Record<string, unknown> | undefined;
+  const org = input.resource_scope === "account" ? undefined : input.org_id;
+  const project = input.resource_scope === "account" || input.resource_scope === "org" ? undefined : input.project_id;
+  const location = [
+    typeof org === "string" && org ? `org ${JSON.stringify(org)}` : undefined,
+    typeof project === "string" && project ? `project ${JSON.stringify(project)}` : undefined,
+  ].filter(Boolean).join(", ");
+  const scope = location
+    ? ` in ${location}`
+    : ` at ${typeof input.resource_scope === "string" ? input.resource_scope : "account"} scope`;
+  return `Runs Promote phase "${String(input.phase_identifier)}" once in process execution "${String(input.process_execution_id)}"${scope} ` +
+    `with catalog "${String(body?.catalogIdentifier)}" bundle ${String(body?.bundleNumber)}. The phase must be paused in a running execution.`;
+}
 
 const releaseProcessPhaseActivitiesParamsSchema: ParamsSchema = {
   fields: [
@@ -1020,6 +1152,93 @@ function releaseCatalogBundleCompactItem(item: Record<string, unknown>): Record<
   };
 }
 
+const releasePendingFilterQueryParams = {
+  pending_on_me: "pendingOnMe",
+  requested_by: "requestedBy",
+  pending_on_user_id: "pendingOnUserId",
+  pending_on_others: "pendingOnOthers",
+};
+
+const releasePendingQueueQueryParams = {
+  ...releasePendingFilterQueryParams,
+  next_cursor: "nextCursor",
+  previous_cursor: "previousCursor",
+  sort: "sort",
+  size: "size",
+};
+
+const releasePendingFilterParams: ParamsSchema["fields"] = [
+  { name: "pending_on_me", required: false, description: "When true, include only actions pending on the calling user" },
+  { name: "requested_by", required: false, description: "Include only actions for activities triggered by this user identifier" },
+  { name: "pending_on_user_id", required: false, description: "Include only actions pending on this specific user identifier" },
+  { name: "pending_on_others", required: false, description: "When true, exclude actions pending on pending_on_user_id or the calling user" },
+];
+
+const releasePendingQueueParams: ParamsSchema["fields"] = [
+  ...releasePendingFilterParams,
+  { name: "next_cursor", required: false, description: "Opaque forward cursor from a previous response pagination.next_cursor" },
+  { name: "previous_cursor", required: false, description: "Opaque backward cursor from a previous response pagination.previous_cursor" },
+  { name: "sort", required: false, description: "Sort criteria FIELD,DIRECTION; approvals allow DEADLINE or CREATED_AT, tasks allow CREATED_AT" },
+  { name: "size", required: false, description: "Maximum actions to return per page (API default 20)" },
+];
+
+const releaseReportGenerationBodySchema: BodySchema = {
+  description: "Report time range in Unix epoch milliseconds.",
+  fields: [
+    { name: "startTs", type: "number", required: true, description: "Range start in Unix epoch milliseconds" },
+    { name: "endTs", type: "number", required: true, description: "Range end in Unix epoch milliseconds" },
+  ],
+};
+
+function validateReleasePendingFilters(
+  input: Readonly<Record<string, unknown>>,
+  ownFilter: "my_approvals" | "my_tasks" | "my_actions",
+): void {
+  for (const field of [ownFilter, "pending_on_me", "pending_on_others"] as const) {
+    if (input[field] !== undefined && typeof input[field] !== "boolean") {
+      throw new Error(`${field} must be a boolean`);
+    }
+  }
+  for (const field of ["requested_by", "pending_on_user_id"] as const) {
+    const value = input[field];
+    if (value !== undefined && (typeof value !== "string" || value.trim().length === 0)) {
+      throw new Error(`${field} must be a non-empty string`);
+    }
+  }
+  if (ownFilter !== "my_actions" && input.size !== undefined && (
+    typeof input.size !== "number" || !Number.isSafeInteger(input.size) || input.size < 1
+  )) {
+    throw new Error("size must be a positive integer");
+  }
+  if (ownFilter === "my_actions" && input.my_actions === true && input.requested_by !== undefined) {
+    throw new Error("my_actions and requested_by are mutually exclusive");
+  }
+}
+
+function releaseReportGenerationBody(input: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const body = releaseBody(input, ["startTs", "endTs"]);
+  for (const field of ["startTs", "endTs"] as const) {
+    if (typeof body[field] !== "number" || !Number.isSafeInteger(body[field])) {
+      throw new Error(`body.${field} is required and must be a Unix epoch timestamp in milliseconds`);
+    }
+  }
+  if (Number(body.startTs) > Number(body.endTs)) {
+    throw new Error("body.startTs must be less than or equal to body.endTs");
+  }
+  return body;
+}
+
+function validateReleaseReportGenerationInput(input: Readonly<Record<string, unknown>>): void {
+  if (typeof input.report_id !== "string" || input.report_id.trim().length === 0) {
+    throw new Error("resource_id is required and must identify the release or release group");
+  }
+  releaseReportGenerationBody(input);
+}
+
+function normalizeReleaseReportGenerationInput(input: Record<string, unknown>): void {
+  if (typeof input.report_id === "string") input.report_id = input.report_id.trim();
+}
+
 export const releaseManagementToolset: ToolsetDefinition = {
   name: "release-management",
   displayName: "Release Management",
@@ -1496,6 +1715,183 @@ export const releaseManagementToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription: "Trigger a subprocess from a manual task in a direct process execution; params.task_id and body.subprocessInfo are required.",
+        },
+      },
+    },
+    {
+      resourceType: "release_promotion",
+      displayName: "Release Promotion",
+      description:
+        "Promotion history and execution for a catalog bundle. Get uses a promotion ID; create, preview, and candidate " +
+        "discovery use process_execution_id, with phase_identifier for phase-specific operations. Creation requires a paused phase in a running execution.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["promotion_id", "process_execution_id"],
+      searchAliases: ["release promotion", "promotion history", "bundle promotion", "promotion candidates"],
+      listFilterFields: [
+        { name: "process_execution_id", description: "Execution ID returned by the process execution APIs" },
+        { name: "release_id", description: "Release ID or slug returned by the release APIs" },
+        { name: "phase_identifier", description: "Promote phase identifier" },
+        { name: "catalog_identifier", description: "Catalog identifier; required with bundle_number" },
+        { name: "bundle_number", type: "number", description: "Positive bundle number; requires catalog_identifier" },
+        { name: "environment_id", description: "Environment identifier" },
+        { name: "status", description: "Promotion status", enum: [...PROMOTION_STATUSES] },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release_process_execution",
+          relationship: "belongs_to_execution",
+          description: "Process execution whose paused Promote phase runs the promotion",
+        },
+        {
+          resourceType: "release_promotion_environment",
+          relationship: "promotes_into",
+          description: "Environment snapshot of the catalog bundles and component versions it runs",
+        },
+      ],
+      compactItem: ({
+        id,
+        catalog,
+        bundle,
+        environment,
+        processExecutionId,
+        phaseIdentifier,
+        phaseExecutionId,
+        releaseId,
+        status,
+        deploymentStatus,
+        createdBy,
+        createdAt,
+        finishedAt,
+      }) => ({
+        id,
+        catalog,
+        bundle,
+        environment,
+        processExecutionId,
+        phaseIdentifier,
+        phaseExecutionId,
+        releaseId,
+        status,
+        deploymentStatus,
+        createdBy,
+        createdAt,
+        finishedAt,
+      }),
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/promotions`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            process_execution_id: "processExecutionId",
+            release_id: "releaseId",
+            phase_identifier: "phaseIdentifier",
+            catalog_identifier: "catalogIdentifier",
+            bundle_number: "bundleNumber",
+            environment_id: "environmentId",
+            status: "status",
+            page: "page",
+            size: "size",
+          },
+          validateInput: validateReleasePromotionListInput,
+          responseExtractor: springPageExtract,
+          description: "List promotions newest first with execution, release, phase, catalog/bundle, environment, and status filters",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/promotions/{id}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { promotion_id: "id" },
+          inputNormalizer: releasePromotionDetailTarget,
+          responseExtractor: passthrough,
+          description: "Get one promotion with its bundle, environment, process, infrastructure, and component snapshots",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/v1/process-executions/{processExecutionId}/phases/{phaseIdentifier}/promotions`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { process_execution_id: "processExecutionId", phase_identifier: "phaseIdentifier" },
+          paramsSchema: releasePromotionTargetParamsSchema,
+          bodyBuilder: releasePromotionBody,
+          bodySchema: releasePromotionBodySchema,
+          validateInput: validateReleasePromotionInput,
+          confirmNote: releasePromotionConfirmNote,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          responseExtractor: passthrough,
+          description: "Run a paused Promote phase once with the required catalogIdentifier and positive bundleNumber; writes execution state",
+        },
+      },
+      executeActions: {
+        preview: {
+          method: "POST",
+          path: `${RMG}/v1/process-executions/{processExecutionId}/phases/{phaseIdentifier}/promotions/preview`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_execution_id: "processExecutionId", phase_identifier: "phaseIdentifier" },
+          paramsSchema: releasePromotionTargetParamsSchema,
+          bodyBuilder: releasePromotionBody,
+          bodySchema: releasePromotionBodySchema,
+          validateInput: validateReleasePromotionInput,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription:
+            "Preview a promotion without writes; the phase must be paused in a running execution. allowed=false and problems are a successful preview result, not an API error.",
+        },
+        process_candidates: {
+          method: "GET",
+          path: `${RMG}/v1/process-executions/{processExecutionId}/promotion-candidates`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_execution_id: "processExecutionId" },
+          paramsSchema: {
+            fields: [{ name: "process_execution_id", required: true, description: "Process execution whose own process snapshot defines the Promote phases" }],
+          },
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "List each promotable catalog once with its phases and newest bundles; use phase_candidates for current per-phase promotability.",
+        },
+        phase_candidates: {
+          method: "GET",
+          path: `${RMG}/v1/process-executions/{processExecutionId}/phases/{phaseIdentifier}/promotion-candidates`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_execution_id: "processExecutionId", phase_identifier: "phaseIdentifier" },
+          paramsSchema: releasePromotionPhaseParamsSchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Get one Promote phase's catalogs, running and newest bundles, and current allowed/problems state.",
+        },
+      },
+    },
+    {
+      resourceType: "release_promotion_environment",
+      displayName: "Release Promotion Environment",
+      description:
+        "Read-only snapshot of the catalog bundles and component versions an environment runs, limited to the caller's catalogs. " +
+        "Use harness_get with the promotion environment ID.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["environment_id"],
+      searchAliases: ["promotion environment", "environment catalog snapshot", "environment component versions"],
+      relatedResources: [
+        {
+          resourceType: "release_promotion",
+          relationship: "tracks_promotions",
+          description: "Promotion history for catalogs and bundles running in this environment",
+        },
+      ],
+      operations: {
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/promotion-environments/{id}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { environment_id: "id" },
+          responseExtractor: passthrough,
+          description: "Get the environment's catalog and component version snapshots, including empty snapshots and zero timestamps",
         },
       },
     },
@@ -2531,6 +2927,141 @@ export const releaseManagementToolset: ToolsetDefinition = {
       },
     },
     {
+      resourceType: "release_approval",
+      displayName: "Release Approval",
+      description:
+        "Approval history for one release and the account/org/project pending-approval work queue. " +
+        "List requires release_id; use execute action pending for cross-release work queues with exact scope and cursor filters.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["release_id"],
+      searchAliases: ["release approval", "pending approval", "approval queue"],
+      compactItem: releaseApprovalCompactItem,
+      listFilterFields: [
+        { name: "release_id", required: true, description: "Release UUID or UI slug whose approval history should be listed" },
+        { name: "status", description: "Optional approval status or status array" },
+        { name: "sort", description: "Spring sort field and direction" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release",
+          relationship: "belongs_to",
+          description: "Release whose approval history is listed",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/approvals`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            page: "page",
+            size: "size",
+            search_term: "searchTerm",
+            status: "status",
+            sort: "sort",
+          },
+          responseExtractor: springPageExtract,
+          description: "List approval history for a release with Spring pagination and optional status/search/sort filters.",
+        },
+      },
+      executeActions: {
+        pending: {
+          method: "GET",
+          path: `${RMG}/approvals/pending`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            my_approvals: "myApprovals",
+            ...releasePendingQueueQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_approvals", required: false, description: "When true, include only approvals for activities triggered by the calling user" },
+              ...releasePendingQueueParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_approvals"),
+          responseExtractor: releasePendingActionListExtract(releaseApprovalCompactItem),
+          skipDeepLink: true,
+          actionDescription: "List pending approvals in the exact requested scope with requester/assignee filters and forward/backward cursors.",
+        },
+      },
+    },
+    {
+      resourceType: "release_report",
+      displayName: "Release Report Job",
+      description:
+        "Asynchronous release, release-group, and pending-actions report jobs. Get returns job status; generate actions return reportId for polling. Binary report download is not exposed.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["report_id"],
+      searchAliases: ["release report", "report job", "pending actions report"],
+      operations: {
+        get: {
+          method: "GET",
+          path: `${RMG}/release/report/{reportId}/status`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { report_id: "reportId" },
+          responseExtractor: passthrough,
+          description: "Get a report job's PENDING, IN_PROGRESS, COMPLETED, or FAILED status, timestamps, and failure details.",
+        },
+      },
+      executeActions: {
+        generate_release: {
+          method: "POST",
+          path: `${RMG}/release/{releaseId}/report/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { report_id: "releaseId" },
+          inputNormalizer: normalizeReleaseReportGenerationInput,
+          bodyBuilder: releaseReportGenerationBody,
+          bodySchema: releaseReportGenerationBodySchema,
+          validateInput: validateReleaseReportGenerationInput,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a release report for body.startTs/body.endTs epoch milliseconds; resource_id is the release ID. Poll with the returned reportId.",
+        },
+        generate_release_group: {
+          method: "POST",
+          path: `${RMG}/releaseGroup/{releaseGroupId}/report/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { report_id: "releaseGroupId" },
+          inputNormalizer: normalizeReleaseReportGenerationInput,
+          bodyBuilder: releaseReportGenerationBody,
+          bodySchema: releaseReportGenerationBodySchema,
+          validateInput: validateReleaseReportGenerationInput,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a release-group report for body.startTs/body.endTs epoch milliseconds; resource_id is the release-group ID. Poll with the returned reportId.",
+        },
+        generate_pending_actions: {
+          method: "POST",
+          path: `${RMG}/report/pending-actions/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          queryParams: {
+            my_actions: "myActions",
+            ...releasePendingFilterQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_actions", required: false, description: "When true, include only approvals/tasks for activities triggered by the calling user; exclusive with requested_by" },
+              ...releasePendingFilterParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_actions"),
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a pending-actions workbook in the exact requested scope with optional requester/assignee filters. Poll with the returned reportId.",
+        },
+      },
+    },
+    {
       resourceType: "release_environment",
       displayName: "Release Environment",
       description:
@@ -2778,6 +3309,25 @@ export const releaseManagementToolset: ToolsetDefinition = {
         },
       },
       executeActions: {
+        pending: {
+          method: "GET",
+          path: `${RMG}/tasks/pending`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            my_tasks: "myTasks",
+            ...releasePendingQueueQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_tasks", required: false, description: "When true, include only tasks for activities triggered by the calling user" },
+              ...releasePendingQueueParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_tasks"),
+          responseExtractor: releasePendingActionListExtract(releaseExecutionTaskCompactItem),
+          skipDeepLink: true,
+          actionDescription: "List pending manual tasks in the exact requested scope with requester/assignee filters and forward/backward cursors.",
+        },
         list_for_activity: {
           method: "GET",
           path: `${RMG}/orchestration/execution/{releaseId}/phase/{phaseIdentifier}/activity/{activityIdentifier}/tasks`,
