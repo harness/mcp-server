@@ -991,6 +991,11 @@ function validateReleasePendingFilters(
       throw new Error(`${field} must be a non-empty string`);
     }
   }
+  if (ownFilter !== "my_actions" && input.size !== undefined && (
+    typeof input.size !== "number" || !Number.isSafeInteger(input.size) || input.size < 1
+  )) {
+    throw new Error("size must be a positive integer");
+  }
   if (ownFilter === "my_actions" && input.my_actions === true && input.requested_by !== undefined) {
     throw new Error("my_actions and requested_by are mutually exclusive");
   }
@@ -1007,6 +1012,13 @@ function releaseReportGenerationBody(input: Readonly<Record<string, unknown>>): 
     throw new Error("body.startTs must be less than or equal to body.endTs");
   }
   return body;
+}
+
+function validateReleaseReportGenerationInput(input: Readonly<Record<string, unknown>>): void {
+  if (typeof input.report_id !== "string" || input.report_id.trim().length === 0) {
+    throw new Error("resource_id is required and must identify the release or release group");
+  }
+  releaseReportGenerationBody(input);
 }
 
 export const releaseManagementToolset: ToolsetDefinition = {
@@ -2365,7 +2377,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
       resourceType: "release_report",
       displayName: "Release Report Job",
       description:
-        "Asynchronous release, release-group, and pending-actions report jobs. Get returns job status; generate actions return report_id for polling. Binary report download is not exposed.",
+        "Asynchronous release, release-group, and pending-actions report jobs. Get returns job status; generate actions return reportId for polling. Binary report download is not exposed.",
       toolset: "release-management",
       scope: "project",
       supportedScopes: RMG_SCOPES,
@@ -2391,10 +2403,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
           pathParams: { report_id: "releaseId" },
           bodyBuilder: releaseReportGenerationBody,
           bodySchema: releaseReportGenerationBodySchema,
-          validateInput: releaseReportGenerationBody,
+          validateInput: validateReleaseReportGenerationInput,
           responseExtractor: passthrough,
           skipDeepLink: true,
-          actionDescription: "Generate a release report for body.startTs/body.endTs epoch milliseconds; resource_id is the release ID.",
+          actionDescription: "Generate a release report for body.startTs/body.endTs epoch milliseconds; resource_id is the release ID. Poll with the returned reportId.",
         },
         generate_release_group: {
           method: "POST",
@@ -2403,10 +2415,10 @@ export const releaseManagementToolset: ToolsetDefinition = {
           pathParams: { report_id: "releaseGroupId" },
           bodyBuilder: releaseReportGenerationBody,
           bodySchema: releaseReportGenerationBodySchema,
-          validateInput: releaseReportGenerationBody,
+          validateInput: validateReleaseReportGenerationInput,
           responseExtractor: passthrough,
           skipDeepLink: true,
-          actionDescription: "Generate a release-group report for body.startTs/body.endTs epoch milliseconds; resource_id is the release-group ID.",
+          actionDescription: "Generate a release-group report for body.startTs/body.endTs epoch milliseconds; resource_id is the release-group ID. Poll with the returned reportId.",
         },
         generate_pending_actions: {
           method: "POST",
@@ -2425,7 +2437,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           validateInput: (input) => validateReleasePendingFilters(input, "my_actions"),
           responseExtractor: passthrough,
           skipDeepLink: true,
-          actionDescription: "Generate a pending-actions workbook in the exact requested scope with optional requester/assignee filters.",
+          actionDescription: "Generate a pending-actions workbook in the exact requested scope with optional requester/assignee filters. Poll with the returned reportId.",
         },
       },
     },

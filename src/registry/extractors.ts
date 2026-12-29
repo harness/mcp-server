@@ -2586,9 +2586,9 @@ export function releasePendingActionListExtract(
       ? rawItems.map((item) => isRecord(item) ? compactItem(item) : item)
       : rawItems;
     const hasMore = typeof r.hasMore === "boolean" ? r.hasMore : undefined;
-    const cursor = typeof input?.next_cursor === "string"
+    const cursor = typeof input?.next_cursor === "string" && input.next_cursor !== ""
       ? input.next_cursor
-      : typeof input?.previous_cursor === "string" ? input.previous_cursor : undefined;
+      : typeof input?.previous_cursor === "string" && input.previous_cursor !== "" ? input.previous_cursor : undefined;
     return {
       items,
       total: typeof r.currentSize === "number" ? r.currentSize : items.length,

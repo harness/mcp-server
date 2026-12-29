@@ -4521,7 +4521,7 @@ describe("release-management pending work queues and report jobs", () => {
       resource_scope: "org",
       org_id: "org1",
       project_id: "must-not-leak",
-      params: { previous_cursor: "approvals-current", my_approvals: false },
+      params: { next_cursor: "", previous_cursor: "approvals-current", my_approvals: false },
     });
     expect(backward.isError, resultText(backward)).not.toBe(true);
     expect(resultJson(backward)).toEqual({
@@ -4677,7 +4677,7 @@ describe("release-management pending work queues and report jobs", () => {
       resource_id: "release/1",
       ...projectScope,
       body: { startTs: 0, endTs: 0 },
-    });
+    }, false);
     expect(release.isError, resultText(release)).not.toBe(true);
     expect(resultJson(release)).toEqual({ reportId: "report-release", status: "PENDING" });
     expect(server.request.mock.calls[0]?.[0]).toMatchObject({
@@ -4696,7 +4696,7 @@ describe("release-management pending work queues and report jobs", () => {
       org_id: "org1",
       project_id: "must-not-leak",
       body: { startTs: 0, endTs: 1000 },
-    });
+    }, false);
     expect(group.isError, resultText(group)).not.toBe(true);
     expect(server.request.mock.calls[1]?.[0]).toMatchObject({
       method: "POST",
@@ -4716,7 +4716,7 @@ describe("release-management pending work queues and report jobs", () => {
         requested_by: "requester-1",
         pending_on_user_id: "assignee-1",
       },
-    });
+    }, false);
     expect(actions.isError, resultText(actions)).not.toBe(true);
     expect(server.request.mock.calls[2]?.[0]).toMatchObject({
       method: "POST",
@@ -4748,6 +4748,35 @@ describe("release-management pending work queues and report jobs", () => {
     }
   });
 
+  it("publishes actionable discovery metadata through harness_describe", async () => {
+    const server = makePublicToolServer();
+    registerDescribeTool(server, makeRegistry());
+
+    const approval = parseToolResult(await server.call("harness_describe", { resource_type: "release_approval" }));
+    const approvalPending = approval.executeActions.find((entry: { action: string }) => entry.action === "pending");
+    expect(approvalPending.paramsSchema.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "next_cursor" }),
+      expect.objectContaining({ name: "previous_cursor" }),
+      expect.objectContaining({ name: "size" }),
+    ]));
+
+    const task = parseToolResult(await server.call("harness_describe", { resource_type: "release_execution_task" }));
+    expect(task.executeActions.find((entry: { action: string }) => entry.action === "pending").paramsSchema.fields)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ name: "my_tasks" })]));
+
+    const report = parseToolResult(await server.call("harness_describe", { resource_type: "release_report" }));
+    expect(report.description).toContain("reportId");
+    expect(report.executeActions.map((entry: { action: string }) => entry.action)).toEqual([
+      "generate_release",
+      "generate_release_group",
+      "generate_pending_actions",
+    ]);
+    for (const action of report.executeActions) {
+      expect(action.description).toContain("reportId");
+    }
+    expect(JSON.stringify(report)).not.toContain("/download");
+  });
+
   it("rejects invalid queue filters and report epoch ranges before request I/O", async () => {
     const server = makePublicServer();
     const invalidCalls = [
@@ -4757,9 +4786,19 @@ describe("release-management pending work queues and report jobs", () => {
         params: { my_approvals: "false" },
       },
       {
+        resource_type: "release_approval",
+        action: "pending",
+        params: { size: 0 },
+      },
+      {
         resource_type: "release_execution_task",
         action: "pending",
         params: { pending_on_me: 0 },
+      },
+      {
+        resource_type: "release_execution_task",
+        action: "pending",
+        params: { size: 1.5 },
       },
       {
         resource_type: "release_report",
@@ -4788,6 +4827,16 @@ describe("release-management pending work queues and report jobs", () => {
         action: "generate_release_group",
         resource_id: "group-1",
         body: { startTs: 2, endTs: 1 },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_release",
+        body: { startTs: 0, endTs: 1 },
+      },
+      {
+        resource_type: "release_report",
+        action: "generate_release_group",
+        body: { startTs: 0, endTs: 1 },
       },
     ];
     for (const args of invalidCalls) {
