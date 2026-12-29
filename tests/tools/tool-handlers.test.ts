@@ -5600,6 +5600,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "release_process_blueprint_input.create", "release_process_blueprint_input.delete", "release_process_blueprint_input.update",
       "release_process_execution.abort", "release_process_execution.create", "release_process_execution.trigger_subprocess",
       "release_process_input.create", "release_process_input.delete", "release_process_input.update",
+      "release_promotion.create",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
     ]);
   });
