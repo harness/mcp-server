@@ -535,7 +535,12 @@ const releasePromotionBodySchema: BodySchema = {
   ],
 };
 
-function validateReleasePromotionBody(input: Readonly<Record<string, unknown>>): void {
+function validateReleasePromotionInput(input: Readonly<Record<string, unknown>>): void {
+  for (const field of ["process_execution_id", "phase_identifier"] as const) {
+    if (typeof input[field] !== "string" || input[field].trim().length === 0) {
+      throw new Error(`${field} is required and must be a non-empty string`);
+    }
+  }
   const body = releaseBody(input, ["catalogIdentifier", "bundleNumber"]);
   if (typeof body.catalogIdentifier !== "string" || body.catalogIdentifier.trim().length === 0) {
     throw new Error("body.catalogIdentifier is required and must be a non-empty string");
@@ -560,14 +565,24 @@ function validateReleasePromotionListInput(input: Readonly<Record<string, unknow
 }
 
 function releasePromotionDetailTarget(input: Record<string, unknown>): void {
-  if (
-    input.promotion_id === undefined &&
-    typeof input.resource_id === "string" &&
-    input.process_execution_id === input.resource_id
-  ) {
+  if (input.promotion_id === undefined && typeof input.resource_id === "string") {
     input.promotion_id = input.resource_id;
-    delete input.process_execution_id;
   }
+}
+
+function releasePromotionConfirmNote(input: Record<string, unknown>): string {
+  const body = input.body as Record<string, unknown> | undefined;
+  const org = input.resource_scope === "account" ? undefined : input.org_id;
+  const project = input.resource_scope === "account" || input.resource_scope === "org" ? undefined : input.project_id;
+  const location = [
+    typeof org === "string" && org ? `org ${JSON.stringify(org)}` : undefined,
+    typeof project === "string" && project ? `project ${JSON.stringify(project)}` : undefined,
+  ].filter(Boolean).join(", ");
+  const scope = location
+    ? ` in ${location}`
+    : ` at ${typeof input.resource_scope === "string" ? input.resource_scope : "account"} scope`;
+  return `Runs Promote phase "${String(input.phase_identifier)}" once in process execution "${String(input.process_execution_id)}"${scope} ` +
+    `with catalog "${String(body?.catalogIdentifier)}" bundle ${String(body?.bundleNumber)}. The phase must be paused in a running execution.`;
 }
 
 const releaseProcessPhaseActivitiesParamsSchema: ParamsSchema = {
@@ -1516,12 +1531,9 @@ export const releaseManagementToolset: ToolsetDefinition = {
           paramsSchema: releasePromotionTargetParamsSchema,
           bodyBuilder: releasePromotionBody,
           bodySchema: releasePromotionBodySchema,
-          validateInput: validateReleasePromotionBody,
-          confirmNote: (input) => {
-            const body = input.body as Record<string, unknown> | undefined;
-            return `Runs Promote phase "${String(input.phase_identifier)}" once in process execution "${String(input.process_execution_id)}" ` +
-              `with catalog "${String(body?.catalogIdentifier)}" bundle ${String(body?.bundleNumber)}. The phase must be paused in a running execution.`;
-          },
+          validateInput: validateReleasePromotionInput,
+          confirmNote: releasePromotionConfirmNote,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
           responseExtractor: passthrough,
           description: "Run a paused Promote phase once with the required catalogIdentifier and positive bundleNumber; writes execution state",
         },
@@ -1535,7 +1547,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           paramsSchema: releasePromotionTargetParamsSchema,
           bodyBuilder: releasePromotionBody,
           bodySchema: releasePromotionBodySchema,
-          validateInput: validateReleasePromotionBody,
+          validateInput: validateReleasePromotionInput,
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription:

@@ -4922,6 +4922,7 @@ describe("release-management promotion execution and history", () => {
       resource_type: "release_promotion",
       resource_id: "promotion/1",
       ...scope,
+      params: { process_execution_id: "exec-context-is-not-the-promotion-id" },
     });
     expect(gotPromotion.isError, resultText(gotPromotion)).not.toBe(true);
     expect(resultJson(gotPromotion)).toEqual(promotion);
@@ -5099,6 +5100,18 @@ describe("release-management promotion execution and history", () => {
     }
     expect(server.request).not.toHaveBeenCalled();
 
+    for (const params of [{ process_execution_id: "exec1" }, { phase_identifier: "phase1" }]) {
+      const missingTarget = await server.call("harness_create", {
+        resource_type: "release_promotion",
+        params,
+        body: { catalogIdentifier: "catalog1", bundleNumber: 2 },
+      }, false);
+      expect(missingTarget.isError).toBe(true);
+      expect(resultText(missingTarget)).toMatch(/process_execution_id|phase_identifier/);
+      expect(confirmationMessage(missingTarget)).toBe("");
+    }
+    expect(server.request).not.toHaveBeenCalled();
+
     const args = {
       resource_type: "release_promotion",
       ...scope,
@@ -5108,6 +5121,15 @@ describe("release-management promotion execution and history", () => {
     const prompt = await server.call("harness_create", args, false);
     expect(confirmationMessage(prompt)).toContain("bundle 2");
     expect(confirmationMessage(prompt)).toContain("paused in a running execution");
+    expect(confirmationMessage(prompt)).toContain('org "org1", project "proj1"');
+    expect(confirmationMessage(prompt)).not.toContain("undefined");
+
+    const configuredScopePrompt = await server.call("harness_create", {
+      ...args,
+      org_id: undefined,
+      project_id: undefined,
+    }, false);
+    expect(confirmationMessage(configuredScopePrompt)).toContain('org "default", project "test-project"');
     expect(server.request).not.toHaveBeenCalled();
 
     const response = { id: "promotion1", catalog: "catalog1", bundle: 2, status: "RUNNING", createdAt: 0 };
