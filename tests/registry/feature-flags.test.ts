@@ -2569,6 +2569,100 @@ describe("fme_segment_definition", () => {
     expect(resource.executeActions).toHaveProperty("add_keys");
     expect(resource.executeActions).toHaveProperty("remove_keys");
   });
+
+  describe("segment_type (RULE_BASED)", () => {
+    const base = { org_id: "o1", project_id: "p1", environment_id: "e1", segment_name: "seg1" };
+
+    async function run(op: "get" | "create" | "update" | "delete", extra: Record<string, unknown> = {}) {
+      const mockRequest = vi.fn().mockResolvedValue({});
+      await registry.dispatch(makeClient(mockRequest), "fme_segment_definition", op, { ...base, ...extra });
+      return firstRequest(mockRequest);
+    }
+
+    it("omits segment_type from the query when not provided", async () => {
+      for (const op of ["get", "create", "update", "delete"] as const) {
+        const req = await run(op);
+        expect(req.params).not.toHaveProperty("segment_type");
+      }
+    });
+
+    it.each(["get", "create", "update", "delete"] as const)("%s sends segment_type=RULE_BASED (case-insensitive)", async (op) => {
+      const req = await run(op, { segment_type: "rule_based" });
+      expect(req.path).toBe("/fme/api/v4/segment-definitions/seg1");
+      expect(req.params).toMatchObject({ segment_type: "RULE_BASED", environment_id: "e1" });
+    });
+
+    it("update passes rules, excludedKeys, excludedSegments, title and comment as merge-patch", async () => {
+      const rules = [{ combiner: "AND", matchers: [{ type: "IN_SEGMENT", string: "eligible" }] }];
+      const excludedSegments = [{ name: "holdout", type: "STANDARD" }];
+      const req = await run("update", {
+        segment_type: "RULE_BASED",
+        body: { rules, excludedKeys: ["k1"], excludedSegments, title: "t", comment: "c" },
+      });
+      expect(req.method).toBe("PATCH");
+      expect(req.headers).toMatchObject({ "Content-Type": "application/merge-patch+json" });
+      expect(req.body).toEqual({ rules, excludedKeys: ["k1"], excludedSegments, title: "t", comment: "c" });
+    });
+
+    it("update forwards [] to clear a list and omits unset fields", async () => {
+      const req = await run("update", { segment_type: "RULE_BASED", body: { excludedKeys: [] } });
+      expect(req.body).toEqual({ excludedKeys: [] });
+    });
+
+    it("update on STANDARD still sends description plus title/comment", async () => {
+      const req = await run("update", { body: { description: null, title: "t", comment: "c" } });
+      expect(req.body).toEqual({ description: null, title: "t", comment: "c" });
+    });
+
+    it("create RULE_BASED sends only title/comment", async () => {
+      const req = await run("create", { segment_type: "RULE_BASED", body: { title: "t", comment: "c" } });
+      expect(req.body).toEqual({ title: "t", comment: "c" });
+    });
+
+    it("delete RULE_BASED still sends title/comment", async () => {
+      const req = await run("delete", { segment_type: "RULE_BASED", body: { title: "t", comment: "c" } });
+      expect(req.body).toEqual({ title: "t", comment: "c" });
+    });
+
+    it.each(["LARGE", "bogus"])("rejects segment_type %s", async (segment_type) => {
+      await expect(run("get", { segment_type })).rejects.toThrow(/invalid segment_type/);
+    });
+
+    it("rejects null arrays", async () => {
+      await expect(run("update", { segment_type: "RULE_BASED", body: { rules: null } })).rejects.toThrow(/must be an array/);
+    });
+
+    it("rejects an IN_SPLIT matcher", async () => {
+      await expect(
+        run("update", {
+          segment_type: "RULE_BASED",
+          body: { rules: [{ matchers: [{ type: "IN_SPLIT", string: "f", treatments: ["on"] }] }] },
+        }),
+      ).rejects.toThrow(/IN_SPLIT/);
+    });
+
+    it("rejects a rule without matchers", async () => {
+      await expect(
+        run("update", { segment_type: "RULE_BASED", body: { rules: [{ combiner: "AND" }] } }),
+      ).rejects.toThrow(/matchers/);
+    });
+
+    it("rejects a malformed excludedSegments entry", async () => {
+      await expect(
+        run("update", { segment_type: "RULE_BASED", body: { excludedSegments: [{ name: "x" }] } }),
+      ).rejects.toThrow(/excludedSegments/);
+    });
+
+    it("rejects rule-based fields on a STANDARD update", async () => {
+      await expect(run("update", { body: { rules: [] } })).rejects.toThrow(/segment_type=RULE_BASED/);
+      await expect(run("update", { segment_type: "STANDARD", body: { excludedKeys: ["k"] } })).rejects.toThrow(/segment_type=RULE_BASED/);
+    });
+
+    it("rejects description on RULE_BASED update and create", async () => {
+      await expect(run("update", { segment_type: "RULE_BASED", body: { description: "x" } })).rejects.toThrow(/description is not supported/);
+      await expect(run("create", { segment_type: "RULE_BASED", body: { description: "x" } })).rejects.toThrow(/description is not supported/);
+    });
+  });
 });
 
 describe("FME title/comment on v4 writes", () => {
