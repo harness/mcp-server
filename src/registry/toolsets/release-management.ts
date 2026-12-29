@@ -13,6 +13,9 @@ import {
   releaseActivityExecutionListExtract,
   releaseActivityInputGetExtract,
   releaseActivityOutputGetExtract,
+  releaseArtifactServiceGroupListExtract,
+  releaseArtifactTrackerEntityExtract,
+  releaseArtifactVersionCompact,
   releaseBlueprintAddVersionBody,
   releaseBlueprintConfirmNote,
   releaseBlueprintContentListExtract,
@@ -991,11 +994,33 @@ const artifactTrackerPageParams: ParamsSchema["fields"] = [
   { name: "size", required: false, description: "Page size" },
 ];
 
-function releaseArtifactBuildPipelineCompact(value: unknown): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
-  const { commitSha, repoName, branch, pipelineIdentifier, orgId, projectId, buildPlanExecutionId } =
-    value as Record<string, unknown>;
-  return { commitSha, repoName, branch, pipelineIdentifier, orgId, projectId, buildPlanExecutionId };
+function validateArtifactTrackerUpdateIdentifier(input: Readonly<Record<string, unknown>>): void {
+  const body = input.body;
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return;
+  const identifier = (body as Record<string, unknown>).identifier;
+  if (identifier === undefined) return;
+  const target = input.settings_id ?? input.mapping_id ?? input.resource_id;
+  if (identifier !== target) {
+    throw new Error(`body.identifier must match resource_id ${JSON.stringify(target)}; artifact tracker identifiers cannot be changed`);
+  }
+}
+
+function artifactTrackerSettingsUpdateConfirmNote(input: Record<string, unknown>): string {
+  return `Create or fully replace settings "${String(input.settings_id ?? input.resource_id)}". ` +
+    "Existing connector, ticket, Kubernetes, Docker, and semantic-versioning defaults omitted from this body are cleared; " +
+    "call harness_get first and resupply every value to preserve.";
+}
+
+function artifactTrackerMappingUpdateConfirmNote(input: Record<string, unknown>): string {
+  return `Fully replace service mapping "${String(input.mapping_id ?? input.resource_id)}". ` +
+    "Existing fields and overrides omitted from this body are cleared; call harness_get first and resupply every value to preserve.";
+}
+
+function validateChangesetRetryBody(input: Readonly<Record<string, unknown>>): void {
+  const body = input.body;
+  if (body !== null && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length > 0) {
+    throw new Error("release_changeset.retry does not accept a request body");
+  }
 }
 
 export const releaseManagementToolset: ToolsetDefinition = {
@@ -1079,8 +1104,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/v1/artifact-tracker/settings/{identifier}`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { settings_id: "identifier" },
-          responseExtractor: passthrough,
-          description: "Get artifact tracker settings by identifier",
+          responseExtractor: releaseArtifactTrackerEntityExtract(["identifier", ...ARTIFACT_TRACKER_SETTINGS_WRITE_FIELDS]),
+          description: "Get artifact tracker settings by identifier; returns the writable document used for JSON patches and PUT replacement",
         },
         create: {
           method: "POST",
@@ -1097,9 +1122,11 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/v1/artifact-tracker/settings/{identifier}`,
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
           pathParams: { settings_id: "identifier" },
+          validateInput: validateArtifactTrackerUpdateIdentifier,
           bodyBuilder: (input) => releaseBody(input, ARTIFACT_TRACKER_SETTINGS_WRITE_FIELDS),
           bodySchema: artifactTrackerSettingsUpsertSchema,
           responseExtractor: passthrough,
+          confirmNote: artifactTrackerSettingsUpdateConfirmNote,
           description: "Create or replace settings by identifier using the PUT upsert contract",
         },
         delete: {
@@ -1192,8 +1219,8 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/v1/artifact-tracker/service-mappings/{identifier}`,
           operationPolicy: { risk: "read", retryPolicy: "safe" },
           pathParams: { mapping_id: "identifier" },
-          responseExtractor: passthrough,
-          description: "Get a service mapping and its overrides by identifier",
+          responseExtractor: releaseArtifactTrackerEntityExtract(["identifier", ...ARTIFACT_TRACKER_SERVICE_MAPPING_WRITE_FIELDS]),
+          description: "Get a service mapping and its overrides by identifier; returns the writable document used for JSON patches and PUT replacement",
         },
         create: {
           method: "POST",
@@ -1210,9 +1237,11 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/v1/artifact-tracker/service-mappings/{identifier}`,
           operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
           pathParams: { mapping_id: "identifier" },
+          validateInput: validateArtifactTrackerUpdateIdentifier,
           bodyBuilder: (input) => releaseBody(input, ARTIFACT_TRACKER_SERVICE_MAPPING_WRITE_FIELDS),
           bodySchema: artifactTrackerServiceMappingUpdateSchema,
           responseExtractor: passthrough,
+          confirmNote: artifactTrackerMappingUpdateConfirmNote,
           description: "Replace a service mapping and its overrides; false boolean values are preserved",
         },
         delete: {
@@ -1345,7 +1374,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
               { name: "release_id", required: false, description: "Release ID for parent-scope changeset lookup" },
             ],
           },
-          bodyBuilder: (input) => input.body ?? {},
+          validateInput: validateChangesetRetryBody,
           bodySchema: { description: "No request body; the retry targets the changeset path.", fields: [] },
           responseExtractor: passthrough,
           userFixableStatuses: [409],
@@ -1395,15 +1424,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
         { name: "commit_sha", description: "Filter by source commit SHA" },
         { name: "service_mapping_id", description: "Filter by service mapping ID" },
       ],
-      compactItem: ({ id, registry, artifactPath, tag, serviceRef, createdAt, buildPipeline }) => ({
-        id,
-        registry,
-        artifactPath,
-        tag,
-        serviceRef,
-        createdAt,
-        buildPipeline: releaseArtifactBuildPipelineCompact(buildPipeline),
-      }),
+      compactItem: releaseArtifactVersionCompact,
       relatedResources: [
         {
           resourceType: "release_artifact_tracker_service_mapping",
@@ -1458,7 +1479,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
               ...artifactTrackerPageParams,
             ],
           },
-          responseExtractor: springPageExtract,
+          responseExtractor: releaseArtifactServiceGroupListExtract,
           skipDeepLink: true,
           actionDescription: "List service mappings with their latest artifact; latestArtifact is absent when no artifact has been ingested",
         },

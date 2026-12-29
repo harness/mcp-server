@@ -4,6 +4,7 @@ import { releaseManagementToolset } from "../../../src/registry/toolsets/release
 import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
 import { HarnessClient } from "../../../src/client/harness-client.js";
+import { HarnessApiError } from "../../../src/utils/errors.js";
 import { registerListTool } from "../../../src/tools/harness-list.js";
 import type { ToolResult } from "../../../src/utils/response-formatter.js";
 import { compactItems } from "../../../src/utils/compact.js";
@@ -14,6 +15,7 @@ import { registerUpdateTool } from "../../../src/tools/harness-update.js";
 import { registerDeleteTool } from "../../../src/tools/harness-delete.js";
 import { registerExecuteTool } from "../../../src/tools/harness-execute.js";
 import {
+  releaseArtifactServiceGroupListExtract,
   releaseEnvironmentListExtract,
   releaseExecutionActivityListExtract,
   releaseFreezeListExtract,
@@ -3866,7 +3868,7 @@ describe("release-management artifact tracker resources", () => {
     expect(settingsResource.operations.list?.responseExtractor).toBe(springPageExtract);
     expect(mappingResource.executeActions?.list_tags.responseExtractor).toBe(springPageExtract);
     expect(changesetResource.executeActions?.list_commits.responseExtractor).toBe(springPageExtract);
-    expect(artifactResource.executeActions?.latest_per_service.responseExtractor).toBe(springPageExtract);
+    expect(artifactResource.executeActions?.latest_per_service.responseExtractor).toBe(releaseArtifactServiceGroupListExtract);
   });
 
   it("dispatches settings CRUD with exact Git serialization and PUT upsert semantics", async () => {
@@ -3910,7 +3912,7 @@ describe("release-management artifact tracker resources", () => {
       defaultDockerConnectorRef: "project.docker",
       defaultK8sNamespace: "release-tracking",
       defaultUseSemanticVersion: false,
-      identifier: "must-not-be-in-upsert-body",
+      identifier: "tracker-third-party",
     };
     expect((await server.call("harness_update", {
       resource_type: "release_artifact_tracker_settings",
@@ -4080,6 +4082,126 @@ describe("release-management artifact tracker resources", () => {
     });
   });
 
+  it("applies writable JSON patches and rejects identifier edits without silently dropping changes", async () => {
+    const settingsServer = makePublicServer();
+    const currentSettings = {
+      identifier: "tracker-hc",
+      name: "Before",
+      defaultGitProviderType: "HARNESS_CODE",
+      defaultUseSemanticVersion: false,
+      builtInDefaultDockerConnectorRef: "account.builtin",
+      createdAt: 10,
+      lastUpdatedAt: 20,
+    };
+    settingsServer.request
+      .mockResolvedValueOnce(currentSettings)
+      .mockResolvedValueOnce({ ...currentSettings, name: "After" })
+      .mockResolvedValueOnce(currentSettings);
+
+    const applied = await settingsServer.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker-hc",
+      ...scope,
+      patches: [{ op: "set", target: "root", field: "name", value: "After" }],
+    });
+    expect(applied.isError, resultText(applied)).not.toBe(true);
+    expect(resultJson(applied).status).toBe("applied");
+    expect(settingsServer.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-hc",
+    });
+    expect(settingsServer.request.mock.calls[1]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-hc",
+      body: {
+        name: "After",
+        defaultGitProviderType: "HARNESS_CODE",
+        defaultUseSemanticVersion: false,
+      },
+    });
+    expect(settingsServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("identifier");
+    expect(settingsServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("builtInDefaultDockerConnectorRef");
+    expect(settingsServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("createdAt");
+
+    const identifierEdit = await settingsServer.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker-hc",
+      ...scope,
+      patches: [{ op: "set", target: "root", field: "identifier", value: "renamed" }],
+    });
+    expect(identifierEdit.isError).toBe(true);
+    expect(resultText(identifierEdit)).toContain("artifact tracker identifiers cannot be changed");
+    expect(settingsServer.request).toHaveBeenCalledTimes(3);
+    expect(settingsServer.request.mock.calls[2]?.[0].method).toBe("GET");
+
+    const mappingServer = makePublicServer();
+    const currentMapping = {
+      identifier: "mapping-1",
+      artifactPath: "harness/payments",
+      settingsIdentifier: "tracker-hc",
+      useSemanticVersionOverride: true,
+      createdAt: 10,
+      lastUpdatedAt: 20,
+    };
+    mappingServer.request
+      .mockResolvedValueOnce(currentMapping)
+      .mockResolvedValueOnce({ ...currentMapping, useSemanticVersionOverride: false })
+      .mockResolvedValueOnce(currentMapping);
+    const mappingApplied = await mappingServer.call("harness_update", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "mapping-1",
+      ...scope,
+      patches: [{ op: "set", target: "root", field: "useSemanticVersionOverride", value: false }],
+    });
+    expect(mappingApplied.isError, resultText(mappingApplied)).not.toBe(true);
+    expect(mappingServer.request.mock.calls[1]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/mapping-1",
+      body: {
+        artifactPath: "harness/payments",
+        settingsIdentifier: "tracker-hc",
+        useSemanticVersionOverride: false,
+      },
+    });
+    expect(mappingServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("identifier");
+    expect(mappingServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("createdAt");
+
+    const mappingIdentifierEdit = await mappingServer.call("harness_update", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "mapping-1",
+      ...scope,
+      patches: [{ op: "set", target: "root", field: "identifier", value: "renamed" }],
+    });
+    expect(mappingIdentifierEdit.isError).toBe(true);
+    expect(resultText(mappingIdentifierEdit)).toContain("artifact tracker identifiers cannot be changed");
+    expect(mappingServer.request).toHaveBeenCalledTimes(3);
+    expect(mappingServer.request.mock.calls[2]?.[0].method).toBe("GET");
+  });
+
+  it("warns that settings and mapping PUT replacements clear omitted existing values", async () => {
+    const server = makePublicServer();
+    const settingsPrompt = await server.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker-hc",
+      ...scope,
+      body: { name: "Name only" },
+    }, false);
+    expect(confirmationMessage(settingsPrompt)).toContain("Create or fully replace settings");
+    expect(confirmationMessage(settingsPrompt)).toContain("are cleared");
+    expect(confirmationMessage(settingsPrompt)).toContain("harness_get");
+
+    const mappingPrompt = await server.call("harness_update", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "mapping-1",
+      ...scope,
+      body: { settingsIdentifier: "tracker-hc" },
+    }, false);
+    expect(confirmationMessage(mappingPrompt)).toContain("Fully replace service mapping");
+    expect(confirmationMessage(mappingPrompt)).toContain("are cleared");
+    expect(confirmationMessage(mappingPrompt)).toContain("harness_get");
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
   it("forwards every changeset and artifact list filter without ambient scope leakage", async () => {
     const server = makePublicServer();
     server.request.mockResolvedValue({ content: [], totalElements: 0 });
@@ -4217,7 +4339,12 @@ describe("release-management artifact tracker resources", () => {
             serviceRef: "payments",
             artifactPath: "harness/payments",
             artifactRegistry: "dockerhub",
-            latestArtifact,
+            latestArtifact: {
+              ...latestArtifact,
+              releases: [{ id: "release-1", name: "Bulky release relationship" }],
+              changesets: [{ id: "changeset-1", fromArtifactTag: "1.2.2", toArtifactTag: "1.2.3" }],
+              internalDetail: "drop",
+            },
           },
           {
             serviceMappingId: "mapping-2",
@@ -4337,10 +4464,24 @@ describe("release-management artifact tracker resources", () => {
       method: "POST",
       path: "/gateway/rmg/api/v1/changesets/changeset-1/retry",
       params: { ...scopeQuery, releaseId: "release-1" },
-      body: {},
+      body: undefined,
       retryPolicy: "do_not_retry",
       headerBasedScoping: true,
     });
+
+    const invalidBody = await server.call("harness_execute", {
+      ...retryArgs,
+      body: { unexpected: "reject" },
+    });
+    expect(invalidBody.isError).toBe(true);
+    expect(resultText(invalidBody)).toContain("does not accept a request body");
+    expect(server.request).toHaveBeenCalledTimes(2);
+
+    server.request.mockRejectedValueOnce(new HarnessApiError("Changeset pipeline is already running", 409));
+    const conflict = await server.call("harness_execute", retryArgs);
+    expect(conflict.isError).toBe(true);
+    expect(resultText(conflict)).toContain("Changeset pipeline is already running");
+    expect(server.request).toHaveBeenCalledTimes(3);
   });
 
   it("compacts bulky artifact relationships while preserving exact Git build provenance", async () => {

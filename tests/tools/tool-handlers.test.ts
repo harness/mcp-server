@@ -5592,6 +5592,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "registry.rebuild_index", "registry.rebuild_metadata",
       "registry_metadata.create", "registry_metadata.delete", "registry_metadata.replace",
       "release.action", "release.delete", "release.start", "release.trigger_subprocess",
+      "release_artifact_tracker_service_mapping.update", "release_artifact_tracker_settings.update",
       "release_changeset.retry",
       "release_execution_activity.resolve_on_hold", "release_execution_activity.submit_output",
       "release_execution_phase.action",

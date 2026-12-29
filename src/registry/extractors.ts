@@ -331,6 +331,53 @@ export const springPageExtract = (raw: unknown): { items: unknown[]; total: numb
   };
 };
 
+/** Project an RMG entity to the identifier and fields accepted by its JSON write contract. */
+export const releaseArtifactTrackerEntityExtract = (fields: readonly string[]) => (raw: unknown): unknown => {
+  if (!isRecord(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (raw[field] !== undefined) out[field] = raw[field];
+  }
+  return out;
+};
+
+function releaseArtifactBuildPipelineCompact(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const { commitSha, repoName, branch, pipelineIdentifier, orgId, projectId, buildPlanExecutionId } = value;
+  return { commitSha, repoName, branch, pipelineIdentifier, orgId, projectId, buildPlanExecutionId };
+}
+
+/** Compact an artifact version while retaining source provenance and dropping bulky relationship arrays. */
+export function releaseArtifactVersionCompact(item: Record<string, unknown>): Record<string, unknown> {
+  const { id, registry, artifactPath, tag, serviceRef, createdAt, buildPipeline } = item;
+  return {
+    id,
+    registry,
+    artifactPath,
+    tag,
+    serviceRef,
+    createdAt,
+    buildPipeline: releaseArtifactBuildPipelineCompact(buildPipeline),
+  };
+}
+
+/** Apply the artifact-version projection to latest-per-service without inventing latestArtifact when absent. */
+export function releaseArtifactServiceGroupListExtract(raw: unknown): { items: unknown[]; total: number } {
+  const page = springPageExtract(raw);
+  return {
+    ...page,
+    items: page.items.map((item) => {
+      if (!isRecord(item) || item.latestArtifact === undefined) return item;
+      return {
+        ...item,
+        latestArtifact: isRecord(item.latestArtifact)
+          ? releaseArtifactVersionCompact(item.latestArtifact)
+          : item.latestArtifact,
+      };
+    }),
+  };
+}
+
 const RELEASE_BLUEPRINT_CONTENT_FIELDS = [
   "identifier",
   "name",

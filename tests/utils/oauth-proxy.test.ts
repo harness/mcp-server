@@ -469,7 +469,13 @@ describe("OAuth proxy mode", () => {
         method: "POST",
         headers: { Authorization: `Bearer ${upstreamToken()}` },
       });
-      await firstTokenCall;
+      const firstResponseOrTokenCall = await Promise.race([
+        firstTokenCall.then(() => true as const),
+        firstResponsePromise,
+      ]);
+      if (firstResponseOrTokenCall !== true) {
+        expect(firstResponseOrTokenCall.status).toBe(200);
+      }
       const secondResponsePromise = fetch(`${baseB}/mcp`, {
         method: "POST",
         headers: { Authorization: `Bearer ${upstreamToken()}` },
