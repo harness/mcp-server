@@ -201,7 +201,16 @@ Measured through the public `harness_describe(resource_type=...)` handler on the
 | `vibe_onboarding` | 4,763 B | 4,766 B | +3 B |
 | `vibe_deployment` | 4,445 B | 4,445 B | 0 B |
 
-Live redeploy simplification: `vibe_app_config` now exposes only get/update, while `vibe_deployment` also exposes `redeploy`. The public describe/handler and `schema-profile` suites cover the revised action catalogs and confirmation copy. The full-mode schema hash remains `f8281689e4bf4f8ad7527675c979fa2d116d9b76c18cfd5cf99d3cac269e1508`, and compact-mode output remains within the established budget.
+## Vibe live redeploy simplification describe cost
+
+Measured through the public `harness_describe(resource_type=...)` handler on pre-simplification head `eb9dd8ff` and this PR head. The before values are the final Vibe config/operations measurements above; the after values are produced by `tests/tools/vibe-schema-budget.test.ts` through the same public handler and UTF-8 byte-count basis.
+
+| resource | pre-simplification | this PR | delta |
+| --- | ---: | ---: | ---: |
+| `vibe_app_config` | 2,619 B | 2,192 B | -427 B |
+| `vibe_deployment` | 4,445 B | 4,935 B | +490 B |
+
+Reproduce the after measurements with `VIBE_MEASURE_DESCRIBE=1 pnpm exec vitest run tests/tools/vibe-schema-budget.test.ts`. The test also pins these revised byte counts. The public describe/handler and `schema-profile` suites cover the revised action catalogs and confirmation copy. The full-mode schema hash remains `f8281689e4bf4f8ad7527675c979fa2d116d9b76c18cfd5cf99d3cac269e1508`, and compact-mode output remains within the established budget.
 
 ## Vibe Mode v2 canonical schema gate (`01050cb8e6795182197e14da4fbd34da35ec9882`)
 

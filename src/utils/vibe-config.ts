@@ -286,6 +286,8 @@ export async function redeployVibeLiveVersionPreflight(ctx: PreflightContext): P
   const base = `${VIBE_SPACE_PATH}/apps/{app_id}/versions`
     .replace("{space_id}", encodePathSegment(String(ctx.input.space_id)))
     .replace("{app_id}", encodePathSegment(String(ctx.input.app_id)));
+  let lastTotalPages: number | undefined;
+  let lastPageSize = 0;
   for (let pageNumber = 0; pageNumber < VIBE_LIVE_VERSION_PAGE_CAP; pageNumber += 1) {
     const page = await vibePreflightRequest<unknown>(ctx, {
       method: "GET",
@@ -304,10 +306,14 @@ export async function redeployVibeLiveVersionPreflight(ctx: PreflightContext): P
       ctx.input.workload_version_id = version.id;
       return;
     }
-    const totalPages = typeof page.totalPages === "number" && Number.isSafeInteger(page.totalPages) && page.totalPages >= 0
+    lastPageSize = page.content.length;
+    lastTotalPages = typeof page.totalPages === "number" && Number.isSafeInteger(page.totalPages) && page.totalPages >= 0
       ? page.totalPages
       : undefined;
-    if (totalPages !== undefined ? pageNumber + 1 >= totalPages : page.content.length < VIBE_LIVE_VERSION_PAGE_SIZE) break;
+    if (lastTotalPages !== undefined ? pageNumber + 1 >= lastTotalPages : page.content.length < VIBE_LIVE_VERSION_PAGE_SIZE) break;
+  }
+  if (lastTotalPages !== undefined ? lastTotalPages > VIBE_LIVE_VERSION_PAGE_CAP : lastPageSize === VIBE_LIVE_VERSION_PAGE_SIZE) {
+    throw new Error(`Live version discovery is incomplete after ${VIBE_LIVE_VERSION_PAGE_CAP} pages with potentially unsearched pages; no deployment was started.`);
   }
   throw new Error("No live version is available to redeploy; deploy a new source version first.");
 }

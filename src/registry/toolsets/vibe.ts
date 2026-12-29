@@ -146,6 +146,9 @@ function vibeDeploymentCreateBody(input: Record<string, unknown>): Record<string
 
 function validateVibeRedeployInput(input: Readonly<Record<string, unknown>>): void {
   validateVibeInput(["app_id"])(input);
+  if (input.resource_id !== undefined && input.app_id !== input.resource_id) {
+    throw new Error("redeploy requires resource_id and params.app_id to identify the same app.");
+  }
   if (input.workload_version_id !== undefined) throw new Error("redeploy selects the live version; do not supply workload_version_id.");
   if (input.body !== undefined && (!isRecord(input.body) || Object.keys(input.body).length > 0)) {
     throw new Error("redeploy accepts no body; it uses the live version and current saved config.");

@@ -559,7 +559,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
         // (input resolution hints, wait results).
         const envelope: Record<string, unknown> = {};
 
-        result = await registry.dispatchExecute(client, resourceType, args.action, input, auditCtx);
+        result = await registry.dispatchExecute(client, resourceType, args.action, input, auditCtx, ctx.mcpReq.signal);
 
         if (stageIdentifiers) {
           envelope.stage_identifiers = stageIdentifiers;

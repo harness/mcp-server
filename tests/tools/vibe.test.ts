@@ -1012,18 +1012,82 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
   });
 
-  it("does not retry a rejected live redeployment POST", async () => {
+  it.each([429, 500])("does not retry a rejected live redeployment POST after HTTP %s", async status => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     fetchSpy.mockImplementation(async (rawUrl, init) => {
       const url = String(rawUrl);
       if (url.includes("/versions")) return json({ content: [{ id: configWorkloadVersionId, live: true }], totalPages: 1 });
-      if (init?.method === "POST") return new Response(JSON.stringify({ status: 409, code: "deploy_in_progress", message: "already running" }), { status: 409 });
+      if (init?.method === "POST") return new Response(JSON.stringify({ status, message: "transient failure" }), { status });
       return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
     });
-    const result = await setup({ HARNESS_MAX_RETRIES: 2 }).call("harness_execute", redeployArgs);
-    expect(result.isError).toBe(true);
-    expect(data(result).error).toContain("deploy_in_progress");
+    await expect(setup({ HARNESS_MAX_RETRIES: 2 }).call("harness_execute", redeployArgs)).rejects.toThrow("transient failure");
     expect(phase2Writes(fetchSpy)).toHaveLength(1);
+  });
+
+  it("retries a safe live-version read before one deployment POST", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let versionReads = 0;
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.includes("/versions")) {
+        versionReads += 1;
+        if (versionReads === 1) return new Response(JSON.stringify({ status: 500, message: "temporary read failure" }), { status: 500 });
+        return json({ content: [{ id: configWorkloadVersionId, live: true }], totalPages: 1 });
+      }
+      if (init?.method === "POST") return json({ ...phase3Deployment, workloadVersionId: configWorkloadVersionId });
+      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
+    });
+    const result = await setup({ HARNESS_MAX_RETRIES: 1 }).call("harness_execute", redeployArgs);
+    expect(result.isError).toBeUndefined();
+    expect(versionReads).toBe(2);
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+  });
+
+  it("rejects conflicting app identifiers before redeploy confirmation or any fetch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const result = await setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true).call("harness_execute", {
+      ...redeployArgs,
+      resource_id: "b".repeat(22),
+      params: { space_id: spaceId, app_id: v2AppId },
+    });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("resource_id and params.app_id");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
+  it("reports incomplete live discovery at the page cap instead of no live version", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let versionReads = 0;
+    fetchSpy.mockImplementation(async rawUrl => {
+      if (String(rawUrl).includes("/versions")) {
+        versionReads += 1;
+        return json({ content: [], totalPages: 51 });
+      }
+      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
+    });
+    const result = await setup().call("harness_execute", redeployArgs);
+    expect(result.isError).toBe(true);
+    expect(versionReads).toBe(50);
+    expect(data(result).error).toContain("incomplete");
+    expect(data(result).error).not.toContain("No live version");
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
+  it("aborts live discovery without issuing a deployment POST", async () => {
+    const controller = new AbortController();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.includes("/versions")) {
+        controller.abort();
+        return json({ content: [{ id: configWorkloadVersionId, live: true }], totalPages: 1 });
+      }
+      if (init?.method === "POST") return json({ ...phase3Deployment, workloadVersionId: configWorkloadVersionId });
+      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
+    });
+    await expect(setup().call("harness_execute", redeployArgs, controller.signal)).rejects.toThrow(/abort|cancel/i);
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
   });
 
   it("unsets secret references and removes legacy stored size", async () => {
