@@ -23,6 +23,11 @@ import {
   releaseBlueprintInputConfirmNote,
   releaseBlueprintInputCreateBody,
   releaseBlueprintInputUpdateBody,
+  releaseCatalogBundleBody,
+  releaseCatalogBundleConfirmNote,
+  releaseCatalogConfirmNote,
+  releaseCatalogPageExtract,
+  releaseCatalogWriteBody,
   releaseExecutionActivityOutputPath,
   releaseExecutionPhaseInputPath,
   releaseExecutionPhaseOutputPath,
@@ -37,6 +42,7 @@ import {
   releaseListBody,
   releaseListExtract,
   releaseListPreflight,
+  releasePendingActionListExtract,
   releasePhaseInputGetExtract,
   releasePhaseListExtract,
   releasePhaseOutputGetExtract,
@@ -46,6 +52,8 @@ import {
   validateReleaseBlueprintCreateInput,
   validateReleaseBlueprintInputCreateInput,
   validateReleaseBlueprintVersion,
+  validateReleaseCatalogBundleCompare,
+  validateReleaseCatalogBundleVersion,
   rmgNextRequestListExtract,
   rmgYamlEntityDeleteExtract,
   rmgYamlEntityExtract,
@@ -404,6 +412,9 @@ function releaseExecutionTaskCompactItem({
   lastUpdatedAt,
   taskExecutionId,
   failureInfo,
+  userReferenceId,
+  triggeredBy,
+  executionContext,
 }: Record<string, unknown>): Record<string, unknown> {
   return {
     identifier,
@@ -418,6 +429,61 @@ function releaseExecutionTaskCompactItem({
     lastUpdatedAt,
     taskExecutionId,
     failureInfo,
+    userReferenceId,
+    triggeredBy,
+    executionContext,
+  };
+}
+
+function releaseApprovalCompactItem({
+  approvalId,
+  name,
+  orgIdentifier,
+  projectIdentifier,
+  pipelineIdentifier,
+  pipelineName,
+  planExecutionId,
+  runSequenceId,
+  runSequence,
+  status,
+  type,
+  approvalInfo,
+  nodeExecutionId,
+  stageIdentifier,
+  stepIdentifier,
+  deadline,
+  createdAt,
+  lastModifiedAt,
+  approvalMessage,
+  errorMessage,
+  userGroups,
+  triggeredBy,
+  executionContext,
+}: Record<string, unknown>): Record<string, unknown> {
+  return {
+    approvalId,
+    name,
+    orgIdentifier,
+    projectIdentifier,
+    pipelineIdentifier,
+    pipelineName,
+    planExecutionId,
+    runSequenceId,
+    runSequence,
+    status,
+    type,
+    approvalInfo,
+    nodeExecutionId,
+    stageIdentifier,
+    stepIdentifier,
+    deadline,
+    createdAt,
+    lastModifiedAt,
+    approvalMessage,
+    errorMessage,
+    userGroups,
+    triggeredBy,
+    executionContext,
   };
 }
 
@@ -1130,6 +1196,227 @@ function validateChangesetRetryBody(input: Readonly<Record<string, unknown>>): v
   if (body !== null && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length > 0) {
     throw new Error("release_changeset.retry does not accept a request body");
   }
+}
+
+const releaseCatalogBodySchema: BodySchema = {
+  description:
+    "Complete catalog YAML. Git blocks under catalog.components[].git are opaque YAML only; Git components are not supported yet and no successful Git activation is advertised.",
+  fields: [
+    {
+      name: "yaml",
+      type: "yaml",
+      required: true,
+      description:
+        "Catalog YAML with catalog.id, name, and components. Opaque git.provider/connector/repo/branch/include-paths/exclude-paths values are preserved; use harness_schema(resource_type='release_catalog') for the live schema.",
+    },
+  ],
+};
+
+const releaseCatalogBundleBodySchema: BodySchema = {
+  description:
+    "One version pick per catalog component, keyed by component identifier. Every catalog component requires exactly one pick.",
+  fields: [
+    {
+      name: "items",
+      type: "object",
+      required: true,
+      description: "Map of component identifier to { versionId }, using IDs from list_component_versions",
+    },
+  ],
+};
+
+const releaseCatalogParams: ParamsSchema = {
+  fields: [{ name: "catalog_id", required: true, description: "Catalog identifier" }],
+};
+
+const releaseCatalogListParams: ParamsSchema = {
+  fields: [
+    ...releaseCatalogParams.fields,
+    { name: "page", required: false, description: "Zero-based page number" },
+    { name: "size", required: false, description: "Page size" },
+  ],
+};
+
+const releaseCatalogComponentParams: ParamsSchema = {
+  fields: [
+    { name: "catalog_id", required: true, description: "Catalog identifier" },
+    { name: "component_id", required: true, description: "Component identifier within the catalog" },
+    { name: "page", required: false, description: "Zero-based page number" },
+    { name: "size", required: false, description: "Page size" },
+  ],
+};
+
+const releaseCatalogBundleParams: ParamsSchema = {
+  fields: [
+    { name: "catalog_id", required: true, description: "Catalog identifier" },
+    { name: "version", required: true, description: "Positive bundle version number within the catalog" },
+  ],
+};
+
+const releaseCatalogBundleCompareParams: ParamsSchema = {
+  fields: [
+    ...releaseCatalogBundleParams.fields,
+    { name: "environment_id", required: true, description: "Environment identifier whose running component versions are compared" },
+  ],
+};
+
+const releaseServiceArtifactSourceParams: ParamsSchema = {
+  fields: [
+    {
+      name: "service_ref",
+      required: true,
+      description: "CD service identifier, optionally scope-qualified as org.<id> or account.<id>",
+    },
+  ],
+};
+
+function releaseCatalogCompactItem({
+  id,
+  identifier,
+  name,
+  componentCount,
+  componentCountByKind,
+  latestBundleVersion,
+  lastUpdatedByUserName,
+  lastUpdatedByEmail,
+  createdAt,
+  lastUpdatedAt,
+}: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id,
+    identifier,
+    name,
+    componentCount,
+    componentCountByKind,
+    latestBundleVersion,
+    lastUpdatedByUserName,
+    lastUpdatedByEmail,
+    createdAt,
+    lastUpdatedAt,
+  };
+}
+
+function compactPromotionVersion(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const { id, kind, location, name, key, repoRef, commitSha, discoveredAt } = value as Record<string, unknown>;
+  return { id, kind, location, name, key, repoRef, commitSha, discoveredAt };
+}
+
+function releaseCatalogBundleCompactItem(item: Record<string, unknown>): Record<string, unknown> {
+  const catalog = item.catalog !== null && typeof item.catalog === "object" && !Array.isArray(item.catalog)
+    ? {
+        identifier: (item.catalog as Record<string, unknown>).identifier,
+        name: (item.catalog as Record<string, unknown>).name,
+      }
+    : item.catalog;
+  const items = Array.isArray(item.items)
+    ? item.items.map((entry) => {
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return entry;
+        const bundleItem = entry as Record<string, unknown>;
+        return {
+          componentIdentifier: bundleItem.componentIdentifier,
+          version: compactPromotionVersion(bundleItem.version),
+        };
+      })
+    : item.items;
+  return {
+    id: item.id,
+    version: item.version,
+    fingerprint: item.fingerprint,
+    automatic: item.automatic,
+    createdByUserName: item.createdByUserName,
+    createdByEmail: item.createdByEmail,
+    items,
+    createdAt: item.createdAt,
+    catalog,
+  };
+}
+
+const releasePendingFilterQueryParams = {
+  pending_on_me: "pendingOnMe",
+  requested_by: "requestedBy",
+  pending_on_user_id: "pendingOnUserId",
+  pending_on_others: "pendingOnOthers",
+};
+
+const releasePendingQueueQueryParams = {
+  ...releasePendingFilterQueryParams,
+  next_cursor: "nextCursor",
+  previous_cursor: "previousCursor",
+  sort: "sort",
+  size: "size",
+};
+
+const releasePendingFilterParams: ParamsSchema["fields"] = [
+  { name: "pending_on_me", required: false, description: "When true, include only actions pending on the calling user" },
+  { name: "requested_by", required: false, description: "Include only actions for activities triggered by this user identifier" },
+  { name: "pending_on_user_id", required: false, description: "Include only actions pending on this specific user identifier" },
+  { name: "pending_on_others", required: false, description: "When true, exclude actions pending on pending_on_user_id or the calling user" },
+];
+
+const releasePendingQueueParams: ParamsSchema["fields"] = [
+  ...releasePendingFilterParams,
+  { name: "next_cursor", required: false, description: "Opaque forward cursor from a previous response pagination.next_cursor" },
+  { name: "previous_cursor", required: false, description: "Opaque backward cursor from a previous response pagination.previous_cursor" },
+  { name: "sort", required: false, description: "Sort criteria FIELD,DIRECTION; approvals allow DEADLINE or CREATED_AT, tasks allow CREATED_AT" },
+  { name: "size", required: false, description: "Maximum actions to return per page (API default 20)" },
+];
+
+const releaseReportGenerationBodySchema: BodySchema = {
+  description: "Report time range in Unix epoch milliseconds.",
+  fields: [
+    { name: "startTs", type: "number", required: true, description: "Range start in Unix epoch milliseconds" },
+    { name: "endTs", type: "number", required: true, description: "Range end in Unix epoch milliseconds" },
+  ],
+};
+
+function validateReleasePendingFilters(
+  input: Readonly<Record<string, unknown>>,
+  ownFilter: "my_approvals" | "my_tasks" | "my_actions",
+): void {
+  for (const field of [ownFilter, "pending_on_me", "pending_on_others"] as const) {
+    if (input[field] !== undefined && typeof input[field] !== "boolean") {
+      throw new Error(`${field} must be a boolean`);
+    }
+  }
+  for (const field of ["requested_by", "pending_on_user_id"] as const) {
+    const value = input[field];
+    if (value !== undefined && (typeof value !== "string" || value.trim().length === 0)) {
+      throw new Error(`${field} must be a non-empty string`);
+    }
+  }
+  if (ownFilter !== "my_actions" && input.size !== undefined && (
+    typeof input.size !== "number" || !Number.isSafeInteger(input.size) || input.size < 1
+  )) {
+    throw new Error("size must be a positive integer");
+  }
+  if (ownFilter === "my_actions" && input.my_actions === true && input.requested_by !== undefined) {
+    throw new Error("my_actions and requested_by are mutually exclusive");
+  }
+}
+
+function releaseReportGenerationBody(input: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const body = releaseBody(input, ["startTs", "endTs"]);
+  for (const field of ["startTs", "endTs"] as const) {
+    if (typeof body[field] !== "number" || !Number.isSafeInteger(body[field])) {
+      throw new Error(`body.${field} is required and must be a Unix epoch timestamp in milliseconds`);
+    }
+  }
+  if (Number(body.startTs) > Number(body.endTs)) {
+    throw new Error("body.startTs must be less than or equal to body.endTs");
+  }
+  return body;
+}
+
+function validateReleaseReportGenerationInput(input: Readonly<Record<string, unknown>>): void {
+  if (typeof input.report_id !== "string" || input.report_id.trim().length === 0) {
+    throw new Error("resource_id is required and must identify the release or release group");
+  }
+  releaseReportGenerationBody(input);
+}
+
+function normalizeReleaseReportGenerationInput(input: Record<string, unknown>): void {
+  if (typeof input.report_id === "string") input.report_id = input.report_id.trim();
 }
 
 export const releaseManagementToolset: ToolsetDefinition = {
@@ -2465,6 +2752,229 @@ export const releaseManagementToolset: ToolsetDefinition = {
       },
     },
     {
+      resourceType: "release_catalog",
+      displayName: "Release Catalog",
+      description:
+        "Promotion catalog YAML and component discovery. Update fully replaces components and requires catalog.id to match catalog_id. " +
+        "Git components are not supported yet; Git YAML is opaque and no successful Git activation is advertised.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["catalog_id"],
+      searchAliases: ["promotion catalog", "release promotion catalog", "catalog components"],
+      compactItem: releaseCatalogCompactItem,
+      relatedResources: [
+        {
+          resourceType: "release_catalog_bundle",
+          relationship: "has_bundles",
+          description: "Immutable version snapshots created from catalog components",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          description: "List catalog summaries without YAML; use harness_get for the full catalog definition",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogParams,
+          responseExtractor: passthrough,
+          description: "Get one catalog with its complete YAML and component counts",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/v1/catalogs`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          confirmNote: releaseCatalogConfirmNote("create"),
+          validateInput: releaseCatalogWriteBody,
+          bodyBuilder: releaseCatalogWriteBody,
+          bodySchema: releaseCatalogBodySchema,
+          responseExtractor: passthrough,
+          userFixableStatuses: [409],
+          description:
+            "Create a catalog from body.yaml. Supported new components start PENDING and activate in the background; " +
+            "the response preserves per-component PENDING/FAILED status. Git components are not supported yet.",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/v1/catalogs/{identifier}`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          validateInput: releaseCatalogWriteBody,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogParams,
+          bodyBuilder: releaseCatalogWriteBody,
+          bodySchema: releaseCatalogBodySchema,
+          confirmNote: releaseCatalogConfirmNote("update"),
+          responseExtractor: passthrough,
+          description:
+            "Fully replace catalog YAML; omitted components are removed, new/moved components start PENDING, and FAILED components are retried. " +
+            "catalog.id must match catalog_id. Git components are not supported yet.",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/v1/catalogs/{identifier}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogParams,
+          confirmNote: releaseCatalogConfirmNote("delete"),
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          description: "Delete a catalog together with its components and bundles",
+        },
+      },
+      executeActions: {
+        list_components: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/components`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogListParams,
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          skipDeepLink: true,
+          actionDescription:
+            "List components by identifier, including stored PENDING/FAILED activation status and response-only Git data; Git components remain unsupported.",
+        },
+        list_component_versions: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/components/{componentIdentifier}/versions`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier", component_id: "componentIdentifier" },
+          paramsSchema: releaseCatalogComponentParams,
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          skipDeepLink: true,
+          actionDescription:
+            "List source versions newest first for one component; the component selection rule is not applied. Use version.id in bundle picks.",
+        },
+        list_service_artifact_sources: {
+          method: "GET",
+          path: `${RMG}/v1/services/{serviceRef}/artifact-sources`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { service_ref: "serviceRef" },
+          paramsSchema: releaseServiceArtifactSourceParams,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription:
+            "List a CD service's primary artifact sources. Non-discoverable sources are returned with discoverable=false and a reason.",
+        },
+      },
+    },
+    {
+      resourceType: "release_catalog_bundle",
+      displayName: "Release Catalog Bundle",
+      description:
+        "Immutable snapshot of one version per catalog component. List spans catalogs; create requires catalog_id and body.items. " +
+        "Get and compare require a positive numeric version, and compare also requires environment_id.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["catalog_id", "version"],
+      searchAliases: ["promotion bundle", "catalog bundle", "pinned component versions"],
+      listFilterFields: [
+        {
+          name: "catalog_id",
+          description: "Optional catalog identifier or identifier array; unmatched catalogs return no bundles",
+        },
+      ],
+      compactItem: releaseCatalogBundleCompactItem,
+      relatedResources: [
+        {
+          resourceType: "release_catalog",
+          relationship: "belongs_to",
+          description: "Catalog whose component versions are pinned by the bundle",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/bundles`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          queryParams: { catalog_id: "catalogIdentifier", page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          description: "List bundles across every catalog in scope, newest first, optionally filtered by catalog_id array",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/v1/catalogs/{identifier}/bundles`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          preflight: releaseDefinitionScopeFromConfig,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          confirmNote: releaseCatalogBundleConfirmNote,
+          validateInput: releaseCatalogBundleBody,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogParams,
+          bodyBuilder: releaseCatalogBundleBody,
+          bodySchema: releaseCatalogBundleBodySchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          description:
+            "Pin one version per catalog component. HTTP 201 returns created:true; an identical existing bundle returns HTTP 200 with created:false.",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/bundles/{version}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseCatalogBundleVersion,
+          pathParams: { catalog_id: "identifier", version: "version" },
+          paramsSchema: releaseCatalogBundleParams,
+          responseExtractor: passthrough,
+          description: "Get one immutable bundle by catalog_id and positive version number",
+        },
+      },
+      executeActions: {
+        list_for_catalog: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/bundles`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          pathParams: { catalog_id: "identifier" },
+          paramsSchema: releaseCatalogListParams,
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: releaseCatalogPageExtract,
+          skipDeepLink: true,
+          actionDescription: "List one catalog's bundles newest first with Spring pagination",
+        },
+        compare: {
+          method: "GET",
+          path: `${RMG}/v1/catalogs/{identifier}/bundles/{version}/compare`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          preflight: releaseDefinitionScopeFromConfig,
+          validateInput: validateReleaseCatalogBundleCompare,
+          pathParams: { catalog_id: "identifier", version: "version" },
+          paramsSchema: releaseCatalogBundleCompareParams,
+          queryParams: { environment_id: "environmentId" },
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription:
+            "Compare one bundle with an environment's running versions, one row per component; environment_id is required.",
+        },
+      },
+    },
+    {
       resourceType: "release_group",
       displayName: "Release Group",
       description:
@@ -3045,6 +3555,141 @@ export const releaseManagementToolset: ToolsetDefinition = {
       },
     },
     {
+      resourceType: "release_approval",
+      displayName: "Release Approval",
+      description:
+        "Approval history for one release and the account/org/project pending-approval work queue. " +
+        "List requires release_id; use execute action pending for cross-release work queues with exact scope and cursor filters.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["release_id"],
+      searchAliases: ["release approval", "pending approval", "approval queue"],
+      compactItem: releaseApprovalCompactItem,
+      listFilterFields: [
+        { name: "release_id", required: true, description: "Release UUID or UI slug whose approval history should be listed" },
+        { name: "status", description: "Optional approval status or status array" },
+        { name: "sort", description: "Spring sort field and direction" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release",
+          relationship: "belongs_to",
+          description: "Release whose approval history is listed",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/approvals`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            page: "page",
+            size: "size",
+            search_term: "searchTerm",
+            status: "status",
+            sort: "sort",
+          },
+          responseExtractor: springPageExtract,
+          description: "List approval history for a release with Spring pagination and optional status/search/sort filters.",
+        },
+      },
+      executeActions: {
+        pending: {
+          method: "GET",
+          path: `${RMG}/approvals/pending`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            my_approvals: "myApprovals",
+            ...releasePendingQueueQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_approvals", required: false, description: "When true, include only approvals for activities triggered by the calling user" },
+              ...releasePendingQueueParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_approvals"),
+          responseExtractor: releasePendingActionListExtract(releaseApprovalCompactItem),
+          skipDeepLink: true,
+          actionDescription: "List pending approvals in the exact requested scope with requester/assignee filters and forward/backward cursors.",
+        },
+      },
+    },
+    {
+      resourceType: "release_report",
+      displayName: "Release Report Job",
+      description:
+        "Asynchronous release, release-group, and pending-actions report jobs. Get returns job status; generate actions return reportId for polling. Binary report download is not exposed.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["report_id"],
+      searchAliases: ["release report", "report job", "pending actions report"],
+      operations: {
+        get: {
+          method: "GET",
+          path: `${RMG}/release/report/{reportId}/status`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { report_id: "reportId" },
+          responseExtractor: passthrough,
+          description: "Get a report job's PENDING, IN_PROGRESS, COMPLETED, or FAILED status, timestamps, and failure details.",
+        },
+      },
+      executeActions: {
+        generate_release: {
+          method: "POST",
+          path: `${RMG}/release/{releaseId}/report/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { report_id: "releaseId" },
+          inputNormalizer: normalizeReleaseReportGenerationInput,
+          bodyBuilder: releaseReportGenerationBody,
+          bodySchema: releaseReportGenerationBodySchema,
+          validateInput: validateReleaseReportGenerationInput,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a release report for body.startTs/body.endTs epoch milliseconds; resource_id is the release ID. Poll with the returned reportId.",
+        },
+        generate_release_group: {
+          method: "POST",
+          path: `${RMG}/releaseGroup/{releaseGroupId}/report/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { report_id: "releaseGroupId" },
+          inputNormalizer: normalizeReleaseReportGenerationInput,
+          bodyBuilder: releaseReportGenerationBody,
+          bodySchema: releaseReportGenerationBodySchema,
+          validateInput: validateReleaseReportGenerationInput,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a release-group report for body.startTs/body.endTs epoch milliseconds; resource_id is the release-group ID. Poll with the returned reportId.",
+        },
+        generate_pending_actions: {
+          method: "POST",
+          path: `${RMG}/report/pending-actions/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          queryParams: {
+            my_actions: "myActions",
+            ...releasePendingFilterQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_actions", required: false, description: "When true, include only approvals/tasks for activities triggered by the calling user; exclusive with requested_by" },
+              ...releasePendingFilterParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_actions"),
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a pending-actions workbook in the exact requested scope with optional requester/assignee filters. Poll with the returned reportId.",
+        },
+      },
+    },
+    {
       resourceType: "release_environment",
       displayName: "Release Environment",
       description:
@@ -3292,6 +3937,25 @@ export const releaseManagementToolset: ToolsetDefinition = {
         },
       },
       executeActions: {
+        pending: {
+          method: "GET",
+          path: `${RMG}/tasks/pending`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            my_tasks: "myTasks",
+            ...releasePendingQueueQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_tasks", required: false, description: "When true, include only tasks for activities triggered by the calling user" },
+              ...releasePendingQueueParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_tasks"),
+          responseExtractor: releasePendingActionListExtract(releaseExecutionTaskCompactItem),
+          skipDeepLink: true,
+          actionDescription: "List pending manual tasks in the exact requested scope with requester/assignee filters and forward/backward cursors.",
+        },
         list_for_activity: {
           method: "GET",
           path: `${RMG}/orchestration/execution/{releaseId}/phase/{phaseIdentifier}/activity/{activityIdentifier}/tasks`,
