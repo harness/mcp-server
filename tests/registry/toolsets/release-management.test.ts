@@ -3920,7 +3920,7 @@ describe("release-management artifact tracker resources", () => {
       ...scope,
       body: thirdPartyBody,
     })).isError).not.toBe(true);
-    expect(server.request.mock.calls[1]?.[0]).toMatchObject({
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
       method: "PUT",
       path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-third-party",
       params: scopeQuery,
@@ -3943,7 +3943,7 @@ describe("release-management artifact tracker resources", () => {
       resource_id: "tracker/third-party",
       ...scope,
     });
-    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+    expect(server.request.mock.calls[3]?.[0]).toMatchObject({
       method: "GET",
       path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker%2Fthird-party",
       params: scopeQuery,
@@ -3955,7 +3955,7 @@ describe("release-management artifact tracker resources", () => {
       ...scope,
       filters: { page: 2, size: 25 },
     });
-    expect(server.request.mock.calls[3]?.[0]).toMatchObject({
+    expect(server.request.mock.calls[4]?.[0]).toMatchObject({
       method: "GET",
       path: "/gateway/rmg/api/v1/artifact-tracker/settings",
       params: { ...scopeQuery, page: 2, size: 25 },
@@ -3967,7 +3967,7 @@ describe("release-management artifact tracker resources", () => {
       resource_id: "tracker-third-party",
       ...scope,
     });
-    expect(server.request.mock.calls[4]?.[0]).toMatchObject({
+    expect(server.request.mock.calls[5]?.[0]).toMatchObject({
       method: "DELETE",
       path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-third-party",
       params: scopeQuery,
@@ -4034,7 +4034,7 @@ describe("release-management artifact tracker resources", () => {
         useSemanticVersionOverride: false,
       },
     });
-    expect(server.request.mock.calls[1]?.[0]).toMatchObject({
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
       method: "PUT",
       path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/payments-mapping",
       params: scopeQuery,
@@ -4045,14 +4045,14 @@ describe("release-management artifact tracker resources", () => {
       },
       retryPolicy: "do_not_retry",
     });
-    expect(server.request.mock.calls[1]?.[0].body).not.toHaveProperty("gitConnectorRefOverride");
+    expect(server.request.mock.calls[2]?.[0].body).not.toHaveProperty("gitConnectorRefOverride");
 
     await server.call("harness_get", {
       resource_type: "release_artifact_tracker_service_mapping",
       resource_id: "payments-mapping",
       ...scope,
     });
-    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+    expect(server.request.mock.calls[3]?.[0]).toMatchObject({
       method: "GET",
       path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/payments-mapping",
       params: scopeQuery,
@@ -4063,7 +4063,7 @@ describe("release-management artifact tracker resources", () => {
       ...scope,
       filters: { settings_identifier: "tracker-hc", page: 1, size: 10 },
     });
-    expect(server.request.mock.calls[3]?.[0]).toMatchObject({
+    expect(server.request.mock.calls[4]?.[0]).toMatchObject({
       method: "GET",
       path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings",
       params: { ...scopeQuery, settingsIdentifier: "tracker-hc", page: 1, size: 10 },
@@ -4074,7 +4074,7 @@ describe("release-management artifact tracker resources", () => {
       resource_id: "payments-mapping",
       ...scope,
     });
-    expect(server.request.mock.calls[4]?.[0]).toMatchObject({
+    expect(server.request.mock.calls[5]?.[0]).toMatchObject({
       method: "DELETE",
       path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/payments-mapping",
       params: scopeQuery,
@@ -4095,6 +4095,7 @@ describe("release-management artifact tracker resources", () => {
     };
     settingsServer.request
       .mockResolvedValueOnce(currentSettings)
+      .mockResolvedValueOnce(currentSettings)
       .mockResolvedValueOnce({ ...currentSettings, name: "After" })
       .mockResolvedValueOnce(currentSettings);
 
@@ -4110,7 +4111,7 @@ describe("release-management artifact tracker resources", () => {
       method: "GET",
       path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-hc",
     });
-    expect(settingsServer.request.mock.calls[1]?.[0]).toMatchObject({
+    expect(settingsServer.request.mock.calls[2]?.[0]).toMatchObject({
       method: "PUT",
       path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-hc",
       body: {
@@ -4119,9 +4120,9 @@ describe("release-management artifact tracker resources", () => {
         defaultUseSemanticVersion: false,
       },
     });
-    expect(settingsServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("identifier");
-    expect(settingsServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("builtInDefaultDockerConnectorRef");
-    expect(settingsServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("createdAt");
+    expect(settingsServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("identifier");
+    expect(settingsServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("builtInDefaultDockerConnectorRef");
+    expect(settingsServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("createdAt");
 
     const identifierEdit = await settingsServer.call("harness_update", {
       resource_type: "release_artifact_tracker_settings",
@@ -4131,8 +4132,8 @@ describe("release-management artifact tracker resources", () => {
     });
     expect(identifierEdit.isError).toBe(true);
     expect(resultText(identifierEdit)).toContain("artifact tracker identifiers cannot be changed");
-    expect(settingsServer.request).toHaveBeenCalledTimes(3);
-    expect(settingsServer.request.mock.calls[2]?.[0].method).toBe("GET");
+    expect(settingsServer.request).toHaveBeenCalledTimes(4);
+    expect(settingsServer.request.mock.calls[3]?.[0].method).toBe("GET");
 
     const mappingServer = makePublicServer();
     const currentMapping = {
@@ -4145,6 +4146,7 @@ describe("release-management artifact tracker resources", () => {
     };
     mappingServer.request
       .mockResolvedValueOnce(currentMapping)
+      .mockResolvedValueOnce(currentMapping)
       .mockResolvedValueOnce({ ...currentMapping, useSemanticVersionOverride: false })
       .mockResolvedValueOnce(currentMapping);
     const mappingApplied = await mappingServer.call("harness_update", {
@@ -4154,7 +4156,7 @@ describe("release-management artifact tracker resources", () => {
       patches: [{ op: "set", target: "root", field: "useSemanticVersionOverride", value: false }],
     });
     expect(mappingApplied.isError, resultText(mappingApplied)).not.toBe(true);
-    expect(mappingServer.request.mock.calls[1]?.[0]).toMatchObject({
+    expect(mappingServer.request.mock.calls[2]?.[0]).toMatchObject({
       method: "PUT",
       path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/mapping-1",
       body: {
@@ -4163,8 +4165,8 @@ describe("release-management artifact tracker resources", () => {
         useSemanticVersionOverride: false,
       },
     });
-    expect(mappingServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("identifier");
-    expect(mappingServer.request.mock.calls[1]?.[0].body).not.toHaveProperty("createdAt");
+    expect(mappingServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("identifier");
+    expect(mappingServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("createdAt");
 
     const mappingIdentifierEdit = await mappingServer.call("harness_update", {
       resource_type: "release_artifact_tracker_service_mapping",
@@ -4174,12 +4176,27 @@ describe("release-management artifact tracker resources", () => {
     });
     expect(mappingIdentifierEdit.isError).toBe(true);
     expect(resultText(mappingIdentifierEdit)).toContain("artifact tracker identifiers cannot be changed");
-    expect(mappingServer.request).toHaveBeenCalledTimes(3);
-    expect(mappingServer.request.mock.calls[2]?.[0].method).toBe("GET");
+    expect(mappingServer.request).toHaveBeenCalledTimes(4);
+    expect(mappingServer.request.mock.calls[3]?.[0].method).toBe("GET");
   });
 
-  it("warns that settings and mapping PUT replacements clear omitted existing values", async () => {
+  it("previews stored values replaced or cleared by settings and mapping PUTs", async () => {
     const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({
+        identifier: "tracker-hc",
+        name: "Before",
+        defaultGitConnectorRef: "account.git",
+        defaultUseSemanticVersion: false,
+      })
+      .mockResolvedValueOnce({
+        identifier: "mapping-1",
+        settingsIdentifier: "old-settings",
+        gitConnectorRefOverride: "account.old-git",
+        useSemanticVersionOverride: false,
+      })
+      .mockRejectedValueOnce(new HarnessApiError("Not found", 404));
+
     const settingsPrompt = await server.call("harness_update", {
       resource_type: "release_artifact_tracker_settings",
       resource_id: "tracker-hc",
@@ -4187,6 +4204,9 @@ describe("release-management artifact tracker resources", () => {
       body: { name: "Name only" },
     }, false);
     expect(confirmationMessage(settingsPrompt)).toContain("Create or fully replace settings");
+    expect(confirmationMessage(settingsPrompt)).toContain('"name":{"from":"Before","to":"Name only"}');
+    expect(confirmationMessage(settingsPrompt)).toContain('"defaultGitConnectorRef":"account.git"');
+    expect(confirmationMessage(settingsPrompt)).toContain('"defaultUseSemanticVersion":false');
     expect(confirmationMessage(settingsPrompt)).toContain("are cleared");
     expect(confirmationMessage(settingsPrompt)).toContain("harness_get");
 
@@ -4197,9 +4217,20 @@ describe("release-management artifact tracker resources", () => {
       body: { settingsIdentifier: "tracker-hc" },
     }, false);
     expect(confirmationMessage(mappingPrompt)).toContain("Fully replace service mapping");
+    expect(confirmationMessage(mappingPrompt)).toContain('"settingsIdentifier":{"from":"old-settings","to":"tracker-hc"}');
+    expect(confirmationMessage(mappingPrompt)).toContain('"gitConnectorRefOverride":"account.old-git"');
+    expect(confirmationMessage(mappingPrompt)).toContain('"useSemanticVersionOverride":false');
     expect(confirmationMessage(mappingPrompt)).toContain("are cleared");
-    expect(confirmationMessage(mappingPrompt)).toContain("harness_get");
-    expect(server.request).not.toHaveBeenCalled();
+
+    const createPrompt = await server.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "new-settings",
+      ...scope,
+      body: { name: "New settings" },
+    }, false);
+    expect(confirmationMessage(createPrompt)).toContain("Create or fully replace settings");
+    expect(confirmationMessage(createPrompt)).toContain("No stored-value diff is available");
+    expect(server.request.mock.calls.map(([request]) => request.method)).toEqual(["GET", "GET", "GET"]);
   });
 
   it("forwards every changeset and artifact list filter without ambient scope leakage", async () => {

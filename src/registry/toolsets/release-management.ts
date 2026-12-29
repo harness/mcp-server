@@ -1005,14 +1005,50 @@ function validateArtifactTrackerUpdateIdentifier(input: Readonly<Record<string, 
   }
 }
 
+const ARTIFACT_TRACKER_CURRENT_VALUE = "_artifactTrackerCurrentValue";
+
+function artifactTrackerUpdatePrefetch(resourceType: string) {
+  return async ({ input, client, registry, signal }: PreflightContext): Promise<void> => {
+    const getInput = { ...input };
+    delete getInput.body;
+    delete getInput[ARTIFACT_TRACKER_CURRENT_VALUE];
+    input[ARTIFACT_TRACKER_CURRENT_VALUE] = await registry.dispatch(client, resourceType, "get", getInput, signal);
+  };
+}
+
+function artifactTrackerReplacementPreview(input: Record<string, unknown>, fields: readonly string[]): string | undefined {
+  const body = input.body;
+  const current = input[ARTIFACT_TRACKER_CURRENT_VALUE];
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return undefined;
+  if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined;
+  const next = body as Record<string, unknown>;
+  const previous = current as Record<string, unknown>;
+  const replacing: Record<string, { from: unknown; to: unknown }> = {};
+  const clearing: Record<string, unknown> = {};
+  for (const field of fields) {
+    const before = previous[field];
+    const after = next[field];
+    if (after === undefined && before !== undefined) clearing[field] = before;
+    if (after !== undefined && before !== undefined && JSON.stringify(after) !== JSON.stringify(before)) {
+      replacing[field] = { from: before, to: after };
+    }
+  }
+  if (Object.keys(replacing).length === 0 && Object.keys(clearing).length === 0) return undefined;
+  return releaseConfirmJson({ replacing, clearing });
+}
+
 function artifactTrackerSettingsUpdateConfirmNote(input: Record<string, unknown>): string {
+  const preview = artifactTrackerReplacementPreview(input, ARTIFACT_TRACKER_SETTINGS_WRITE_FIELDS);
   return `Create or fully replace settings "${String(input.settings_id ?? input.resource_id)}". ` +
+    (preview ? `Stored changes: ${preview}. ` : "No stored-value diff is available. ") +
     "Existing connector, ticket, Kubernetes, Docker, and semantic-versioning defaults omitted from this body are cleared; " +
     "call harness_get first and resupply every value to preserve.";
 }
 
 function artifactTrackerMappingUpdateConfirmNote(input: Record<string, unknown>): string {
+  const preview = artifactTrackerReplacementPreview(input, ARTIFACT_TRACKER_SERVICE_MAPPING_WRITE_FIELDS);
   return `Fully replace service mapping "${String(input.mapping_id ?? input.resource_id)}". ` +
+    (preview ? `Stored changes: ${preview}. ` : "No stored-value diff is available. ") +
     "Existing fields and overrides omitted from this body are cleared; call harness_get first and resupply every value to preserve.";
 }
 
@@ -1127,6 +1163,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           bodySchema: artifactTrackerSettingsUpsertSchema,
           responseExtractor: passthrough,
           confirmNote: artifactTrackerSettingsUpdateConfirmNote,
+          confirmPrefetch: artifactTrackerUpdatePrefetch("release_artifact_tracker_settings"),
           description: "Create or replace settings by identifier using the PUT upsert contract",
         },
         delete: {
@@ -1242,6 +1279,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           bodySchema: artifactTrackerServiceMappingUpdateSchema,
           responseExtractor: passthrough,
           confirmNote: artifactTrackerMappingUpdateConfirmNote,
+          confirmPrefetch: artifactTrackerUpdatePrefetch("release_artifact_tracker_service_mapping"),
           description: "Replace a service mapping and its overrides; false boolean values are preserved",
         },
         delete: {
