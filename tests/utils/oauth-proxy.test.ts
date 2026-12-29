@@ -391,6 +391,10 @@ describe("OAuth proxy mode", () => {
     const config = proxyConfig(join(directory, "vault.enc"));
     let releaseSecondRead: (() => void) | undefined;
     let releaseStored: (() => void) | undefined;
+    let releaseFirstTokenCall: (() => void) | undefined;
+    const firstTokenCall = new Promise<void>((resolve) => {
+      releaseFirstTokenCall = resolve;
+    });
     const secondRead = new Promise<void>((resolve) => {
       releaseSecondRead = resolve;
     });
@@ -407,6 +411,7 @@ describe("OAuth proxy mode", () => {
       }
       tokenCalls += 1;
       if (tokenCalls === 1) {
+        releaseFirstTokenCall?.();
         await secondRead;
         return Response.json({
           access_token: harnessToken(),
@@ -460,16 +465,16 @@ describe("OAuth proxy mode", () => {
     const baseA = `http://127.0.0.1:${(serverA.address() as AddressInfo).port}`;
     const baseB = `http://127.0.0.1:${(serverB.address() as AddressInfo).port}`;
     try {
-      const [firstResponse, secondResponse] = await Promise.all([
-        fetch(`${baseA}/mcp`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${upstreamToken()}` },
-        }),
-        fetch(`${baseB}/mcp`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${upstreamToken()}` },
-        }),
-      ]);
+      const firstResponsePromise = fetch(`${baseA}/mcp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${upstreamToken()}` },
+      });
+      await firstTokenCall;
+      const secondResponsePromise = fetch(`${baseB}/mcp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${upstreamToken()}` },
+      });
+      const [firstResponse, secondResponse] = await Promise.all([firstResponsePromise, secondResponsePromise]);
       expect(firstResponse.status).toBe(200);
       expect(secondResponse.status).toBe(401);
     } finally {
