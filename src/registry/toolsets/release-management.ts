@@ -34,6 +34,7 @@ import {
   releaseListBody,
   releaseListExtract,
   releaseListPreflight,
+  releasePendingActionListExtract,
   releasePhaseInputGetExtract,
   releasePhaseListExtract,
   releasePhaseOutputGetExtract,
@@ -401,6 +402,9 @@ function releaseExecutionTaskCompactItem({
   lastUpdatedAt,
   taskExecutionId,
   failureInfo,
+  userReferenceId,
+  triggeredBy,
+  executionContext,
 }: Record<string, unknown>): Record<string, unknown> {
   return {
     identifier,
@@ -415,6 +419,61 @@ function releaseExecutionTaskCompactItem({
     lastUpdatedAt,
     taskExecutionId,
     failureInfo,
+    userReferenceId,
+    triggeredBy,
+    executionContext,
+  };
+}
+
+function releaseApprovalCompactItem({
+  approvalId,
+  name,
+  orgIdentifier,
+  projectIdentifier,
+  pipelineIdentifier,
+  pipelineName,
+  planExecutionId,
+  runSequenceId,
+  runSequence,
+  status,
+  type,
+  approvalInfo,
+  nodeExecutionId,
+  stageIdentifier,
+  stepIdentifier,
+  deadline,
+  createdAt,
+  lastModifiedAt,
+  approvalMessage,
+  errorMessage,
+  userGroups,
+  triggeredBy,
+  executionContext,
+}: Record<string, unknown>): Record<string, unknown> {
+  return {
+    approvalId,
+    name,
+    orgIdentifier,
+    projectIdentifier,
+    pipelineIdentifier,
+    pipelineName,
+    planExecutionId,
+    runSequenceId,
+    runSequence,
+    status,
+    type,
+    approvalInfo,
+    nodeExecutionId,
+    stageIdentifier,
+    stepIdentifier,
+    deadline,
+    createdAt,
+    lastModifiedAt,
+    approvalMessage,
+    errorMessage,
+    userGroups,
+    triggeredBy,
+    executionContext,
   };
 }
 
@@ -950,6 +1009,93 @@ function releaseExecutionActivityDetailTarget(input: Record<string, unknown>): v
     input.release_id = input.resource_id;
     delete input.process_execution_id;
   }
+}
+
+const releasePendingFilterQueryParams = {
+  pending_on_me: "pendingOnMe",
+  requested_by: "requestedBy",
+  pending_on_user_id: "pendingOnUserId",
+  pending_on_others: "pendingOnOthers",
+};
+
+const releasePendingQueueQueryParams = {
+  ...releasePendingFilterQueryParams,
+  next_cursor: "nextCursor",
+  previous_cursor: "previousCursor",
+  sort: "sort",
+  size: "size",
+};
+
+const releasePendingFilterParams: ParamsSchema["fields"] = [
+  { name: "pending_on_me", required: false, description: "When true, include only actions pending on the calling user" },
+  { name: "requested_by", required: false, description: "Include only actions for activities triggered by this user identifier" },
+  { name: "pending_on_user_id", required: false, description: "Include only actions pending on this specific user identifier" },
+  { name: "pending_on_others", required: false, description: "When true, exclude actions pending on pending_on_user_id or the calling user" },
+];
+
+const releasePendingQueueParams: ParamsSchema["fields"] = [
+  ...releasePendingFilterParams,
+  { name: "next_cursor", required: false, description: "Opaque forward cursor from a previous response pagination.next_cursor" },
+  { name: "previous_cursor", required: false, description: "Opaque backward cursor from a previous response pagination.previous_cursor" },
+  { name: "sort", required: false, description: "Sort criteria FIELD,DIRECTION; approvals allow DEADLINE or CREATED_AT, tasks allow CREATED_AT" },
+  { name: "size", required: false, description: "Maximum actions to return per page (API default 20)" },
+];
+
+const releaseReportGenerationBodySchema: BodySchema = {
+  description: "Report time range in Unix epoch milliseconds.",
+  fields: [
+    { name: "startTs", type: "number", required: true, description: "Range start in Unix epoch milliseconds" },
+    { name: "endTs", type: "number", required: true, description: "Range end in Unix epoch milliseconds" },
+  ],
+};
+
+function validateReleasePendingFilters(
+  input: Readonly<Record<string, unknown>>,
+  ownFilter: "my_approvals" | "my_tasks" | "my_actions",
+): void {
+  for (const field of [ownFilter, "pending_on_me", "pending_on_others"] as const) {
+    if (input[field] !== undefined && typeof input[field] !== "boolean") {
+      throw new Error(`${field} must be a boolean`);
+    }
+  }
+  for (const field of ["requested_by", "pending_on_user_id"] as const) {
+    const value = input[field];
+    if (value !== undefined && (typeof value !== "string" || value.trim().length === 0)) {
+      throw new Error(`${field} must be a non-empty string`);
+    }
+  }
+  if (ownFilter !== "my_actions" && input.size !== undefined && (
+    typeof input.size !== "number" || !Number.isSafeInteger(input.size) || input.size < 1
+  )) {
+    throw new Error("size must be a positive integer");
+  }
+  if (ownFilter === "my_actions" && input.my_actions === true && input.requested_by !== undefined) {
+    throw new Error("my_actions and requested_by are mutually exclusive");
+  }
+}
+
+function releaseReportGenerationBody(input: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const body = releaseBody(input, ["startTs", "endTs"]);
+  for (const field of ["startTs", "endTs"] as const) {
+    if (typeof body[field] !== "number" || !Number.isSafeInteger(body[field])) {
+      throw new Error(`body.${field} is required and must be a Unix epoch timestamp in milliseconds`);
+    }
+  }
+  if (Number(body.startTs) > Number(body.endTs)) {
+    throw new Error("body.startTs must be less than or equal to body.endTs");
+  }
+  return body;
+}
+
+function validateReleaseReportGenerationInput(input: Readonly<Record<string, unknown>>): void {
+  if (typeof input.report_id !== "string" || input.report_id.trim().length === 0) {
+    throw new Error("resource_id is required and must identify the release or release group");
+  }
+  releaseReportGenerationBody(input);
+}
+
+function normalizeReleaseReportGenerationInput(input: Record<string, unknown>): void {
+  if (typeof input.report_id === "string") input.report_id = input.report_id.trim();
 }
 
 export const releaseManagementToolset: ToolsetDefinition = {
@@ -2417,6 +2563,141 @@ export const releaseManagementToolset: ToolsetDefinition = {
       },
     },
     {
+      resourceType: "release_approval",
+      displayName: "Release Approval",
+      description:
+        "Approval history for one release and the account/org/project pending-approval work queue. " +
+        "List requires release_id; use execute action pending for cross-release work queues with exact scope and cursor filters.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["release_id"],
+      searchAliases: ["release approval", "pending approval", "approval queue"],
+      compactItem: releaseApprovalCompactItem,
+      listFilterFields: [
+        { name: "release_id", required: true, description: "Release UUID or UI slug whose approval history should be listed" },
+        { name: "status", description: "Optional approval status or status array" },
+        { name: "sort", description: "Spring sort field and direction" },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release",
+          relationship: "belongs_to",
+          description: "Release whose approval history is listed",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/release/{releaseId}/approvals`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { release_id: "releaseId" },
+          queryParams: {
+            page: "page",
+            size: "size",
+            search_term: "searchTerm",
+            status: "status",
+            sort: "sort",
+          },
+          responseExtractor: springPageExtract,
+          description: "List approval history for a release with Spring pagination and optional status/search/sort filters.",
+        },
+      },
+      executeActions: {
+        pending: {
+          method: "GET",
+          path: `${RMG}/approvals/pending`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            my_approvals: "myApprovals",
+            ...releasePendingQueueQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_approvals", required: false, description: "When true, include only approvals for activities triggered by the calling user" },
+              ...releasePendingQueueParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_approvals"),
+          responseExtractor: releasePendingActionListExtract(releaseApprovalCompactItem),
+          skipDeepLink: true,
+          actionDescription: "List pending approvals in the exact requested scope with requester/assignee filters and forward/backward cursors.",
+        },
+      },
+    },
+    {
+      resourceType: "release_report",
+      displayName: "Release Report Job",
+      description:
+        "Asynchronous release, release-group, and pending-actions report jobs. Get returns job status; generate actions return reportId for polling. Binary report download is not exposed.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["report_id"],
+      searchAliases: ["release report", "report job", "pending actions report"],
+      operations: {
+        get: {
+          method: "GET",
+          path: `${RMG}/release/report/{reportId}/status`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { report_id: "reportId" },
+          responseExtractor: passthrough,
+          description: "Get a report job's PENDING, IN_PROGRESS, COMPLETED, or FAILED status, timestamps, and failure details.",
+        },
+      },
+      executeActions: {
+        generate_release: {
+          method: "POST",
+          path: `${RMG}/release/{releaseId}/report/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { report_id: "releaseId" },
+          inputNormalizer: normalizeReleaseReportGenerationInput,
+          bodyBuilder: releaseReportGenerationBody,
+          bodySchema: releaseReportGenerationBodySchema,
+          validateInput: validateReleaseReportGenerationInput,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a release report for body.startTs/body.endTs epoch milliseconds; resource_id is the release ID. Poll with the returned reportId.",
+        },
+        generate_release_group: {
+          method: "POST",
+          path: `${RMG}/releaseGroup/{releaseGroupId}/report/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          pathParams: { report_id: "releaseGroupId" },
+          inputNormalizer: normalizeReleaseReportGenerationInput,
+          bodyBuilder: releaseReportGenerationBody,
+          bodySchema: releaseReportGenerationBodySchema,
+          validateInput: validateReleaseReportGenerationInput,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a release-group report for body.startTs/body.endTs epoch milliseconds; resource_id is the release-group ID. Poll with the returned reportId.",
+        },
+        generate_pending_actions: {
+          method: "POST",
+          path: `${RMG}/report/pending-actions/generate`,
+          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          queryParams: {
+            my_actions: "myActions",
+            ...releasePendingFilterQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_actions", required: false, description: "When true, include only approvals/tasks for activities triggered by the calling user; exclusive with requested_by" },
+              ...releasePendingFilterParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_actions"),
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Generate a pending-actions workbook in the exact requested scope with optional requester/assignee filters. Poll with the returned reportId.",
+        },
+      },
+    },
+    {
       resourceType: "release_environment",
       displayName: "Release Environment",
       description:
@@ -2664,6 +2945,25 @@ export const releaseManagementToolset: ToolsetDefinition = {
         },
       },
       executeActions: {
+        pending: {
+          method: "GET",
+          path: `${RMG}/tasks/pending`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            my_tasks: "myTasks",
+            ...releasePendingQueueQueryParams,
+          },
+          paramsSchema: {
+            fields: [
+              { name: "my_tasks", required: false, description: "When true, include only tasks for activities triggered by the calling user" },
+              ...releasePendingQueueParams,
+            ],
+          },
+          validateInput: (input) => validateReleasePendingFilters(input, "my_tasks"),
+          responseExtractor: releasePendingActionListExtract(releaseExecutionTaskCompactItem),
+          skipDeepLink: true,
+          actionDescription: "List pending manual tasks in the exact requested scope with requester/assignee filters and forward/backward cursors.",
+        },
         list_for_activity: {
           method: "GET",
           path: `${RMG}/orchestration/execution/{releaseId}/phase/{phaseIdentifier}/activity/{activityIdentifier}/tasks`,
