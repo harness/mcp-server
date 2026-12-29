@@ -1656,6 +1656,8 @@ RMG calls use `${HARNESS_BASE_URL}/gateway/rmg` with account scoping via the `Ha
 | `release_process_blueprint`           | x    | x   | x      |        | x      | `list_versions`, `add_version` |
 | `release_process_blueprint_input`     | x    | x   | x      | x      | x      |                 |
 | `release_process_execution`           | x    | x   | x      |        |        | `abort`, `trigger_subprocess` |
+| `release_promotion`                   | x    | x   | x      |        |        | `preview`, `process_candidates`, `phase_candidates` |
+| `release_promotion_environment`       |      | x   |        |        |        |                 |
 | `release_process_input`               | x    | x   | x      | x      | x      | `validate`      |
 | `release_activity`                    | x    | x   | x      | x      | x      | `get_inputs`, `list_for_process` |
 | `release_group`                       | x    | x   | x      | x      | x      | `set_auto_execute_on_schedule`, `list_components` |
@@ -2241,7 +2243,7 @@ Available toolset names:
 | `alerts`                | alert                                                                                                                                                                                                                                                                                           |
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
-| `release-management`  | release_process, release_process_blueprint, release_process_blueprint_input, release_process_execution, release_process_input, release_activity, release_group, release_conflict, release_freeze, release, release_approval, release_report, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
+| `release-management`  | release_process, release_process_blueprint, release_process_blueprint_input, release_process_execution, release_promotion, release_promotion_environment, release_process_input, release_activity, release_group, release_conflict, release_freeze, release, release_approval, release_report, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
 | `vibe`                | vibe_project, vibe_app_lifecycle |
 | `timelines`           | activity_timeline |
 | `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype |

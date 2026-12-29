@@ -969,6 +969,25 @@ export const v1ListExtract = (wrapperKey?: string) => (raw: unknown): { items: u
   return { items, total: items.length };
 };
 
+/**
+ * IDP tech-docs semantic search: normalize to `{ items, total }` (bare array or
+ * `{ items | documents | results | data: [...] }`), keeping every document field.
+ * Always returns an object so the `skipCompact` marker can be attached; the generic
+ * compact whitelist would otherwise drop `content`, the field agents need.
+ */
+export const idpTechDocListExtract = (raw: unknown): unknown => {
+  if (Array.isArray(raw)) return { items: raw, total: raw.length };
+  if (isRecord(raw)) {
+    for (const key of ["items", "documents", "results", "data"] as const) {
+      const arr = raw[key];
+      if (Array.isArray(arr)) {
+        return { ...raw, items: arr, total: typeof raw.total === "number" ? raw.total : arr.length };
+      }
+    }
+  }
+  return raw;
+};
+
 /** Factory for v1 single-item responses that may be wrapped: `{ org: {...} }` → `{...}`. */
 export const v1Unwrap = (wrapperKey: string) => (raw: unknown): unknown => {
   if (isRecord(raw) && wrapperKey in raw) {

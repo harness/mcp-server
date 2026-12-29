@@ -1,6 +1,6 @@
 import { encodePathSegment } from "../../utils/path.js";
 import type { BodySchema, PathBuilderConfig, ToolsetDefinition } from "../types.js";
-import { ngExtract, passthrough, v1ListExtract, idpScoresListExtract, scorecardStatsExtract } from "../extractors.js";
+import { ngExtract, passthrough, v1ListExtract, idpScoresListExtract, scorecardStatsExtract, idpTechDocListExtract } from "../extractors.js";
 import { parse as parseYaml } from "yaml";
 
 const CONFIG_API_KEY = "__config_api_key";
@@ -807,7 +807,9 @@ export const idpToolset: ToolsetDefinition = {
             }
             return { query };
           },
-          responseExtractor: passthrough,
+          responseExtractor: idpTechDocListExtract,
+          // Generic compaction would strip `content` (and ranking fields) from each document.
+          skipCompact: true,
           description: "Semantically search IDP TechDocs. Returns documents ranked by relevance, each with content + entity_id. Use to answer any generic question about Harness entities — the documentation may match relevant docs even when the query wording differs.",
         },
       },

@@ -134,6 +134,7 @@ const ACTIVITY_EXECUTION_STATUSES = [
 
 const ACTIVITY_EXECUTION_TYPES = ["PIPELINE", "SUBPROCESS", "MANUAL"] as const;
 const PROCESS_EXECUTION_TYPES = ["PROCESS", "RELEASE"] as const;
+const PROMOTION_STATUSES = ["RUNNING", "SUCCEEDED", "FAILED"] as const;
 
 const ACTIVITY_SORT_FIELDS = [
   "start_ts",
@@ -570,6 +571,78 @@ const releaseProcessExecutionCreateBodySchema: BodySchema = {
     { name: "gitBranch", type: "string", required: false, description: "Remote process/activity branch; omit to use the default branch" },
   ],
 };
+
+const releasePromotionTargetParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "process_execution_id", required: true, description: "Running process execution containing the Promote phase" },
+    { name: "phase_identifier", required: true, description: "Promote phase identifier; the phase must be paused in the running execution" },
+  ],
+};
+
+const releasePromotionPhaseParamsSchema: ParamsSchema = {
+  fields: [
+    { name: "process_execution_id", required: true, description: "Process execution containing the Promote phase" },
+    { name: "phase_identifier", required: true, description: "Promote phase identifier" },
+  ],
+};
+
+const releasePromotionBodySchema: BodySchema = {
+  description: "Catalog bundle to promote. Both fields are required; Git request fields are not accepted.",
+  fields: [
+    { name: "catalogIdentifier", type: "string", required: true, description: "Catalog identifier accepted by the Promote phase" },
+    { name: "bundleNumber", type: "number", required: true, description: "Positive bundle number within the catalog" },
+  ],
+};
+
+function validateReleasePromotionInput(input: Readonly<Record<string, unknown>>): void {
+  for (const field of ["process_execution_id", "phase_identifier"] as const) {
+    if (typeof input[field] !== "string" || input[field].trim().length === 0) {
+      throw new Error(`${field} is required and must be a non-empty string`);
+    }
+  }
+  const body = releaseBody(input, ["catalogIdentifier", "bundleNumber"]);
+  if (typeof body.catalogIdentifier !== "string" || body.catalogIdentifier.trim().length === 0) {
+    throw new Error("body.catalogIdentifier is required and must be a non-empty string");
+  }
+  if (typeof body.bundleNumber !== "number" || !Number.isSafeInteger(body.bundleNumber) || body.bundleNumber < 1) {
+    throw new Error("body.bundleNumber is required and must be a positive integer");
+  }
+}
+
+function releasePromotionBody(input: Record<string, unknown>): Record<string, unknown> {
+  return releaseBody(input, ["catalogIdentifier", "bundleNumber"]);
+}
+
+function validateReleasePromotionListInput(input: Readonly<Record<string, unknown>>): void {
+  if (input.bundle_number === undefined) return;
+  if (typeof input.catalog_identifier !== "string" || input.catalog_identifier.trim().length === 0) {
+    throw new Error("catalog_identifier is required when bundle_number is set");
+  }
+  if (typeof input.bundle_number !== "number" || !Number.isSafeInteger(input.bundle_number) || input.bundle_number < 1) {
+    throw new Error("bundle_number must be a positive integer");
+  }
+}
+
+function releasePromotionDetailTarget(input: Record<string, unknown>): void {
+  if (input.promotion_id === undefined && typeof input.resource_id === "string") {
+    input.promotion_id = input.resource_id;
+  }
+}
+
+function releasePromotionConfirmNote(input: Record<string, unknown>): string {
+  const body = input.body as Record<string, unknown> | undefined;
+  const org = input.resource_scope === "account" ? undefined : input.org_id;
+  const project = input.resource_scope === "account" || input.resource_scope === "org" ? undefined : input.project_id;
+  const location = [
+    typeof org === "string" && org ? `org ${JSON.stringify(org)}` : undefined,
+    typeof project === "string" && project ? `project ${JSON.stringify(project)}` : undefined,
+  ].filter(Boolean).join(", ");
+  const scope = location
+    ? ` in ${location}`
+    : ` at ${typeof input.resource_scope === "string" ? input.resource_scope : "account"} scope`;
+  return `Runs Promote phase "${String(input.phase_identifier)}" once in process execution "${String(input.process_execution_id)}"${scope} ` +
+    `with catalog "${String(body?.catalogIdentifier)}" bundle ${String(body?.bundleNumber)}. The phase must be paused in a running execution.`;
+}
 
 const releaseProcessPhaseActivitiesParamsSchema: ParamsSchema = {
   fields: [
@@ -1501,6 +1574,183 @@ export const releaseManagementToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           skipDeepLink: true,
           actionDescription: "Trigger a subprocess from a manual task in a direct process execution; params.task_id and body.subprocessInfo are required.",
+        },
+      },
+    },
+    {
+      resourceType: "release_promotion",
+      displayName: "Release Promotion",
+      description:
+        "Promotion history and execution for a catalog bundle. Get uses a promotion ID; create, preview, and candidate " +
+        "discovery use process_execution_id, with phase_identifier for phase-specific operations. Creation requires a paused phase in a running execution.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["promotion_id", "process_execution_id"],
+      searchAliases: ["release promotion", "promotion history", "bundle promotion", "promotion candidates"],
+      listFilterFields: [
+        { name: "process_execution_id", description: "Execution ID returned by the process execution APIs" },
+        { name: "release_id", description: "Release ID or slug returned by the release APIs" },
+        { name: "phase_identifier", description: "Promote phase identifier" },
+        { name: "catalog_identifier", description: "Catalog identifier; required with bundle_number" },
+        { name: "bundle_number", type: "number", description: "Positive bundle number; requires catalog_identifier" },
+        { name: "environment_id", description: "Environment identifier" },
+        { name: "status", description: "Promotion status", enum: [...PROMOTION_STATUSES] },
+      ],
+      relatedResources: [
+        {
+          resourceType: "release_process_execution",
+          relationship: "belongs_to_execution",
+          description: "Process execution whose paused Promote phase runs the promotion",
+        },
+        {
+          resourceType: "release_promotion_environment",
+          relationship: "promotes_into",
+          description: "Environment snapshot of the catalog bundles and component versions it runs",
+        },
+      ],
+      compactItem: ({
+        id,
+        catalog,
+        bundle,
+        environment,
+        processExecutionId,
+        phaseIdentifier,
+        phaseExecutionId,
+        releaseId,
+        status,
+        deploymentStatus,
+        createdBy,
+        createdAt,
+        finishedAt,
+      }) => ({
+        id,
+        catalog,
+        bundle,
+        environment,
+        processExecutionId,
+        phaseIdentifier,
+        phaseExecutionId,
+        releaseId,
+        status,
+        deploymentStatus,
+        createdBy,
+        createdAt,
+        finishedAt,
+      }),
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/promotions`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            process_execution_id: "processExecutionId",
+            release_id: "releaseId",
+            phase_identifier: "phaseIdentifier",
+            catalog_identifier: "catalogIdentifier",
+            bundle_number: "bundleNumber",
+            environment_id: "environmentId",
+            status: "status",
+            page: "page",
+            size: "size",
+          },
+          validateInput: validateReleasePromotionListInput,
+          responseExtractor: springPageExtract,
+          description: "List promotions newest first with execution, release, phase, catalog/bundle, environment, and status filters",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/promotions/{id}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { promotion_id: "id" },
+          inputNormalizer: releasePromotionDetailTarget,
+          responseExtractor: passthrough,
+          description: "Get one promotion with its bundle, environment, process, infrastructure, and component snapshots",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/v1/process-executions/{processExecutionId}/phases/{phaseIdentifier}/promotions`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { process_execution_id: "processExecutionId", phase_identifier: "phaseIdentifier" },
+          paramsSchema: releasePromotionTargetParamsSchema,
+          bodyBuilder: releasePromotionBody,
+          bodySchema: releasePromotionBodySchema,
+          validateInput: validateReleasePromotionInput,
+          confirmNote: releasePromotionConfirmNote,
+          confirmPrefetch: releaseDefinitionScopeFromConfig,
+          responseExtractor: passthrough,
+          description: "Run a paused Promote phase once with the required catalogIdentifier and positive bundleNumber; writes execution state",
+        },
+      },
+      executeActions: {
+        preview: {
+          method: "POST",
+          path: `${RMG}/v1/process-executions/{processExecutionId}/phases/{phaseIdentifier}/promotions/preview`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_execution_id: "processExecutionId", phase_identifier: "phaseIdentifier" },
+          paramsSchema: releasePromotionTargetParamsSchema,
+          bodyBuilder: releasePromotionBody,
+          bodySchema: releasePromotionBodySchema,
+          validateInput: validateReleasePromotionInput,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription:
+            "Preview a promotion without writes; the phase must be paused in a running execution. allowed=false and problems are a successful preview result, not an API error.",
+        },
+        process_candidates: {
+          method: "GET",
+          path: `${RMG}/v1/process-executions/{processExecutionId}/promotion-candidates`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_execution_id: "processExecutionId" },
+          paramsSchema: {
+            fields: [{ name: "process_execution_id", required: true, description: "Process execution whose own process snapshot defines the Promote phases" }],
+          },
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "List each promotable catalog once with its phases and newest bundles; use phase_candidates for current per-phase promotability.",
+        },
+        phase_candidates: {
+          method: "GET",
+          path: `${RMG}/v1/process-executions/{processExecutionId}/phases/{phaseIdentifier}/promotion-candidates`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { process_execution_id: "processExecutionId", phase_identifier: "phaseIdentifier" },
+          paramsSchema: releasePromotionPhaseParamsSchema,
+          responseExtractor: passthrough,
+          skipDeepLink: true,
+          actionDescription: "Get one Promote phase's catalogs, running and newest bundles, and current allowed/problems state.",
+        },
+      },
+    },
+    {
+      resourceType: "release_promotion_environment",
+      displayName: "Release Promotion Environment",
+      description:
+        "Read-only snapshot of the catalog bundles and component versions an environment runs, limited to the caller's catalogs. " +
+        "Use harness_get with the promotion environment ID.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["environment_id"],
+      searchAliases: ["promotion environment", "environment catalog snapshot", "environment component versions"],
+      relatedResources: [
+        {
+          resourceType: "release_promotion",
+          relationship: "tracks_promotions",
+          description: "Promotion history for catalogs and bundles running in this environment",
+        },
+      ],
+      operations: {
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/promotion-environments/{id}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { environment_id: "id" },
+          responseExtractor: passthrough,
+          description: "Get the environment's catalog and component version snapshots, including empty snapshots and zero timestamps",
         },
       },
     },
