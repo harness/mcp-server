@@ -4,6 +4,7 @@ import { releaseManagementToolset } from "../../../src/registry/toolsets/release
 import { Registry } from "../../../src/registry/index.js";
 import type { Config } from "../../../src/config.js";
 import { HarnessClient } from "../../../src/client/harness-client.js";
+import { HarnessApiError } from "../../../src/utils/errors.js";
 import { registerListTool } from "../../../src/tools/harness-list.js";
 import type { ToolResult } from "../../../src/utils/response-formatter.js";
 import { compactItems } from "../../../src/utils/compact.js";
@@ -4919,6 +4920,8 @@ describe("release-management promotion catalogs and bundles", () => {
       expect(catalog.operations[operation]?.operationPolicy).toEqual({ risk: "read", retryPolicy: "safe" });
     }
     expect(catalog.operations.create?.operationPolicy).toEqual({ risk: "medium_write", retryPolicy: "do_not_retry" });
+    expect(catalog.operations.create?.userFixableStatuses).toEqual([409]);
+    expect(catalog.codeSpec).toBeUndefined();
     expect(catalog.operations.update?.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
     expect(catalog.operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
     expect(catalog.operations.delete?.responseExtractor).toBe(rmgYamlEntityDeleteExtract);
@@ -5093,6 +5096,16 @@ describe("release-management promotion catalogs and bundles", () => {
         args: { resource_type: "release_catalog", body: { yaml: "catalog: [" } },
         expected: "body.yaml must be valid YAML",
       },
+      {
+        tool: "harness_create",
+        args: { resource_type: "release_catalog", body: { yaml: "catalog:\n  name: Missing id\n" } },
+        expected: "catalog.id is required",
+      },
+      {
+        tool: "harness_create",
+        args: { resource_type: "release_catalog", body: { yaml: "catalog:\n  id: \"\"\n  name: Empty id\n" } },
+        expected: "catalog.id is required",
+      },
     ];
     for (const testCase of cases) {
       const result = await server.call(testCase.tool, testCase.args);
@@ -5119,6 +5132,127 @@ describe("release-management promotion catalogs and bundles", () => {
       "",
     ].join("\n");
     expect(catalog.operations.create?.bodyBuilder?.({ body: { yaml: gitYaml } }, {})).toEqual({ yaml: gitYaml });
+  });
+
+  it("returns catalog create conflicts as caller-correctable public tool errors", async () => {
+    const server = makePublicServer();
+    server.request.mockRejectedValueOnce(new HarnessApiError("Catalog already exists", 409));
+    const result = await server.call("harness_create", {
+      resource_type: "release_catalog",
+      ...projectScope,
+      body: { yaml: catalogYaml("cat1") },
+    });
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("Catalog already exists");
+  });
+
+  it("names effective catalog scope in public write prompts and bundle create notes", async () => {
+    const config = makeConfig({ HARNESS_TOOLSETS: "release-management" });
+    const registry = new Registry(config);
+    const server = makeDefinitionPublicServer("prompt");
+    const request = vi.fn();
+    const client = { account: "test-account", request } as unknown as HarnessClient;
+    registerCreateTool(server, registry, client, config);
+    registerUpdateTool(server, registry, client, config);
+    registerDeleteTool(server, registry, client, config);
+
+    const created = await server.call("harness_create", {
+      resource_type: "release_catalog",
+      resource_scope: "project",
+      body: { yaml: catalogYaml("cat1") },
+    });
+    expect(confirmationMessage(created)).toContain(
+      'Create catalog "cat1" in org "default", project "test-project".',
+    );
+
+    const updated = await server.call("harness_update", {
+      resource_type: "release_catalog",
+      resource_id: "cat1",
+      ...projectScope,
+      body: { yaml: catalogYaml("cat1") },
+    });
+    expect(confirmationMessage(updated)).toContain(
+      'Fully replace catalog "cat1" in org "org1", project "proj1";',
+    );
+
+    const deleted = await server.call("harness_delete", {
+      resource_type: "release_catalog",
+      resource_id: "cat1",
+      resource_scope: "org",
+      org_id: "org1",
+      project_id: "unused-project",
+    });
+    expect(confirmationMessage(deleted)).toContain(
+      'Delete catalog "cat1" in org "org1" together with its components and bundles.',
+    );
+    expect(confirmationMessage(deleted)).not.toContain("unused-project");
+    expect(request).not.toHaveBeenCalled();
+
+    const bundleNote = bundle.operations.create?.confirmNote;
+    expect(typeof bundleNote).toBe("function");
+    expect((bundleNote as (input: Record<string, unknown>) => string)({
+      catalog_id: "cat1",
+      resource_scope: "project",
+      org_id: "org1",
+      project_id: "proj1",
+    })).toBe(
+      'Create an immutable bundle in catalog "cat1" in org "org1", project "proj1"; ' +
+      "an identical existing bundle is returned without creating a duplicate.",
+    );
+  });
+
+  it("exposes execute pagination inputs and continuation metadata", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValueOnce({
+      content: [{ version: promotionVersion }],
+      totalElements: 3,
+      pageNumber: 0,
+      pageSize: 1,
+      totalPages: 3,
+    });
+    const result = await server.call("harness_execute", {
+      resource_type: "release_catalog",
+      action: "list_component_versions",
+      resource_id: "cat1",
+      ...projectScope,
+      params: { component_id: "app", page: 0, size: 1 },
+    });
+    expect(result.isError, resultText(result)).not.toBe(true);
+    expect(resultJson(result)).toEqual({
+      items: [{ version: promotionVersion }],
+      total: 3,
+      page: 0,
+      pageSize: 1,
+      totalPages: 3,
+      hasMore: true,
+      nextPage: 1,
+    });
+    for (const spec of [
+      catalog.executeActions?.list_components,
+      catalog.executeActions?.list_component_versions,
+      bundle.executeActions?.list_for_catalog,
+    ]) {
+      expect(spec?.paramsSchema?.fields).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "page", required: false }),
+        expect.objectContaining({ name: "size", required: false }),
+      ]));
+    }
+  });
+
+  it("serializes an own __proto__ component pick without dropping it", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValueOnce({ created: false, bundle: bundleRow });
+    const body = JSON.parse('{"items":{"__proto__":{"versionId":"version-id"}}}') as Record<string, unknown>;
+    const result = await server.call("harness_create", {
+      resource_type: "release_catalog_bundle",
+      ...projectScope,
+      params: { catalog_id: "cat1" },
+      body,
+    });
+    expect(result.isError, resultText(result)).not.toBe(true);
+    const sentBody = server.request.mock.calls[0]?.[0].body;
+    expect(Object.prototype.hasOwnProperty.call(sentBody.items, "__proto__")).toBe(true);
+    expect(JSON.stringify(sentBody)).toBe(JSON.stringify(body));
   });
 
   it("normalizes destructive catalog deletion and names the component/bundle cascade", async () => {
