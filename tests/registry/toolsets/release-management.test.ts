@@ -4226,10 +4226,18 @@ describe("release-management artifact tracker resources", () => {
       resource_type: "release_artifact_tracker_settings",
       resource_id: "new-settings",
       ...scope,
+      params: {
+        _artifactTrackerCurrentValue: {
+          name: "Spoofed stored name",
+          defaultGitConnectorRef: "account.spoofed-git",
+        },
+      },
       body: { name: "New settings" },
     }, false);
     expect(confirmationMessage(createPrompt)).toContain("Create or fully replace settings");
     expect(confirmationMessage(createPrompt)).toContain("No stored-value diff is available");
+    expect(confirmationMessage(createPrompt)).not.toContain("Spoofed stored name");
+    expect(confirmationMessage(createPrompt)).not.toContain("account.spoofed-git");
     expect(server.request.mock.calls.map(([request]) => request.method)).toEqual(["GET", "GET", "GET"]);
   });
 

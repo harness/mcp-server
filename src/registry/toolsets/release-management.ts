@@ -1009,9 +1009,9 @@ const ARTIFACT_TRACKER_CURRENT_VALUE = "_artifactTrackerCurrentValue";
 
 function artifactTrackerUpdatePrefetch(resourceType: string) {
   return async ({ input, client, registry, signal }: PreflightContext): Promise<void> => {
+    delete input[ARTIFACT_TRACKER_CURRENT_VALUE];
     const getInput = { ...input };
     delete getInput.body;
-    delete getInput[ARTIFACT_TRACKER_CURRENT_VALUE];
     input[ARTIFACT_TRACKER_CURRENT_VALUE] = await registry.dispatch(client, resourceType, "get", getInput, signal);
   };
 }
