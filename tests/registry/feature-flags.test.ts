@@ -2653,6 +2653,14 @@ describe("fme_segment_definition", () => {
       ).rejects.toThrow(/excludedSegments/);
     });
 
+    it("normalizes excludedSegments type to uppercase", async () => {
+      const req = await run("update", {
+        segment_type: "RULE_BASED",
+        body: { excludedSegments: [{ name: "holdout", type: "standard" }] },
+      });
+      expect(req.body).toEqual({ excludedSegments: [{ name: "holdout", type: "STANDARD" }] });
+    });
+
     it("rejects rule-based fields on a STANDARD update", async () => {
       await expect(run("update", { body: { rules: [] } })).rejects.toThrow(/segment_type=RULE_BASED/);
       await expect(run("update", { segment_type: "STANDARD", body: { excludedKeys: ["k"] } })).rejects.toThrow(/segment_type=RULE_BASED/);

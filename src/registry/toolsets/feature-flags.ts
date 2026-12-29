@@ -888,13 +888,17 @@ function validateRuleBasedDefinitionPatch(body: Record<string, unknown>): Record
     throw new Error("fme_segment_definition.update: body.excludedKeys must contain non-empty strings.");
   }
   const excludedSegments = patch.excludedSegments as unknown[] | undefined;
-  for (const ref of excludedSegments ?? []) {
-    const { name, type } = (ref ?? {}) as { name?: unknown; type?: unknown };
-    if (typeof name !== "string" || name === "" || canonicalizeFmeSegmentKind(type) === undefined) {
-      throw new Error(
-        `fme_segment_definition.update: each body.excludedSegments entry needs {name, type: ${FME_SEGMENT_KINDS.join("|")}}.`,
-      );
-    }
+  if (excludedSegments) {
+    patch.excludedSegments = excludedSegments.map((ref) => {
+      const { name, type } = (ref ?? {}) as { name?: unknown; type?: unknown };
+      const kind = canonicalizeFmeSegmentKind(type);
+      if (typeof name !== "string" || name === "" || kind === undefined) {
+        throw new Error(
+          `fme_segment_definition.update: each body.excludedSegments entry needs {name, type: ${FME_SEGMENT_KINDS.join("|")}}.`,
+        );
+      }
+      return { name, type: kind };
+    });
   }
   return patch;
 }
