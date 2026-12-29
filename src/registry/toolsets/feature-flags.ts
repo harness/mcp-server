@@ -903,6 +903,33 @@ function validateRuleBasedDefinitionPatch(body: Record<string, unknown>): Record
   return patch;
 }
 
+function describeFmeSegmentDefinitionTarget(input: Record<string, unknown>): string {
+  const kind = canonicalizeFmeSegmentKind(input.segment_type) === "RULE_BASED" ? "RULE_BASED" : "STANDARD";
+  const name = typeof input.segment_name === "string" ? input.segment_name : "(unknown)";
+  const env = typeof input.environment_id === "string" ? input.environment_id : "(unknown)";
+  return `${kind} segment "${name}" in environment ${env}`;
+}
+
+function fmeSegmentDefinitionCreateNote(input: Record<string, unknown>): string {
+  return `Creates the definition of ${describeFmeSegmentDefinitionTarget(input)}.`;
+}
+
+function fmeSegmentDefinitionUpdateNote(input: Record<string, unknown>): string {
+  const body = (input.body ?? {}) as Record<string, unknown>;
+  const replaced = FME_RULE_BASED_DEFINITION_FIELDS.filter((field) => body[field] !== undefined);
+  const target = describeFmeSegmentDefinitionTarget(input);
+  return replaced.length > 0
+    ? `Updates ${target}. Replaces the entire existing ${replaced.join(", ")} list (an empty array clears it).`
+    : `Updates ${target}.`;
+}
+
+function fmeSegmentDefinitionDeleteNote(input: Record<string, unknown>): string {
+  const target = describeFmeSegmentDefinitionTarget(input);
+  return canonicalizeFmeSegmentKind(input.segment_type) === "RULE_BASED"
+    ? `Archives the definition of ${target}.`
+    : `Deletes the definition of ${target}. This cannot be undone.`;
+}
+
 function fmeSegmentDefinitionUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
   const kind = applyFmeSegmentDefinitionTypeQuery(input, "update");
   const body = (input.body ?? {}) as Record<string, unknown>;
@@ -928,6 +955,12 @@ function fmeSegmentDefinitionCreateBody(input: Record<string, unknown>): Record<
   const body = input.body as Record<string, unknown> | undefined;
   if (kind === "RULE_BASED" && body?.description !== undefined) {
     throw new Error("fme_segment_definition.create: description is not supported for RULE_BASED definitions. Configure targeting with update.");
+  }
+  const misplaced = FME_RULE_BASED_DEFINITION_FIELDS.filter((field) => body?.[field] !== undefined);
+  if (misplaced.length > 0) {
+    throw new Error(
+      `fme_segment_definition.create: ${misplaced.join(", ")} cannot be set on create. Create the definition, then call update with params.segment_type=RULE_BASED.`,
+    );
   }
   return {
     ...(body?.description !== undefined ? { description: body.description } : {}),
@@ -2508,6 +2541,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
             return { path: `/fme/api/v4/segment-definitions/${segmentName}` };
           },
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          confirmNote: fmeSegmentDefinitionCreateNote,
           skipScopeBodyInjection: true,
           queryParams: { environment_id: "environment_id", segment_type: "segment_type" },
           paramsSchema: fmeSegmentDefinitionTypeParamsSchema,
@@ -2524,7 +2558,9 @@ export const featureFlagsToolset: ToolsetDefinition = {
             const segmentName = encodePathSegment(requireFmeIdentifier(input, "segment_name", "fme_segment_definition"));
             return { path: `/fme/api/v4/segment-definitions/${segmentName}` };
           },
-          operationPolicy: { risk: "low_write", retryPolicy: "safe" },
+          // medium_write: a RULE_BASED update can replace or clear a whole rules or exclusion list.
+          operationPolicy: { risk: "medium_write", retryPolicy: "safe" },
+          confirmNote: fmeSegmentDefinitionUpdateNote,
           queryParams: { environment_id: "environment_id", segment_type: "segment_type" },
           paramsSchema: fmeSegmentDefinitionTypeParamsSchema,
           headers: { "Content-Type": "application/merge-patch+json" },
@@ -2543,6 +2579,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
             return { path: `/fme/api/v4/segment-definitions/${segmentName}` };
           },
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          confirmNote: fmeSegmentDefinitionDeleteNote,
           queryParams: { environment_id: "environment_id", segment_type: "segment_type" },
           paramsSchema: fmeSegmentDefinitionTypeParamsSchema,
           bodyBuilder: (input) => {
