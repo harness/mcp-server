@@ -635,7 +635,7 @@ describe("Vibe Mode v2 environment config", () => {
 
   function dispatchConfig(client: HarnessClient, registry: Registry, operation: "get" | "update" | "execute", input: Record<string, unknown>, action?: string) {
     return operation === "execute"
-      ? registry.dispatchExecute(client, "vibe_app_config", action!, input)
+      ? registry.dispatchExecute(client, "vibe_deployment", action!, input)
       : registry.dispatch(client, "vibe_app_config", operation, input);
   }
 
@@ -833,7 +833,7 @@ describe("Vibe Mode v2 environment config", () => {
       });
     });
     const cfg = config({ HARNESS_MAX_RETRIES: 2 });
-    await dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "execute", { space_id: spaceId, app_id: v2AppId }, "apply");
+    await dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "execute", { space_id: spaceId, app_id: v2AppId }, "redeploy");
     expect(fetchSpy).toHaveBeenCalledTimes(3);
     const writes = fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST");
     expect(writes).toHaveLength(1);
@@ -844,7 +844,7 @@ describe("Vibe Mode v2 environment config", () => {
   it("sends no deployment POST when no version is live", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(response({ content: [] }));
     const cfg = config();
-    await expect(dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "execute", { space_id: spaceId, app_id: v2AppId }, "apply"))
+    await expect(dispatchConfig(new HarnessClient(cfg), new Registry(cfg), "execute", { space_id: spaceId, app_id: v2AppId }, "redeploy"))
       .rejects.toThrow("No live version");
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);

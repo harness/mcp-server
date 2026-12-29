@@ -290,7 +290,8 @@ describe("Vibe Mode v2 generic MCP tools", () => {
       { type: "vibe_space", operations: ["list", "get"], actions: [] },
       { type: "vibe_app", operations: ["list", "get", "create", "update", "delete"], actions: ["summary", "versions", "environments", "workflow_status", "prepare_upload", "resume_upload", "complete_upload", "detect_framework", "framework_status", "deploy", "rollback", "pause", "resume", "scale", "set_subdomain"] },
       { type: "vibe_onboarding", operations: ["list", "get", "create"], actions: ["status", "logs", "download_logs", "approve", "reject"] },
-      { type: "vibe_deployment", operations: ["list", "get", "create"], actions: ["status", "logs", "download_logs", "approve", "reject"] },
+      { type: "vibe_app_config", operations: ["get", "update"], actions: [] },
+      { type: "vibe_deployment", operations: ["list", "get", "create"], actions: ["status", "logs", "download_logs", "redeploy", "approve", "reject"] },
     ];
     for (const expected of expectations) {
       const described = data(await tools.call("harness_describe", { resource_type: expected.type }));
@@ -830,7 +831,7 @@ describe("Vibe Mode v2 phase-three public tool writes", () => {
   });
 });
 
-describe("Vibe Mode v2 phase-four public config tools", () => {
+describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => {
   const configWorkloadId = "u".repeat(22);
   const configWorkloadVersionId = "v".repeat(22);
   const configStored = {
@@ -844,8 +845,8 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     params: { space_id: spaceId, env: "default" },
     body: { runtimeConfigs: { CHANGE: "new" } },
   };
-  const configApplyArgs = {
-    resource_type: "vibe_app_config", action: "apply", resource_id: v2AppId,
+  const redeployArgs = {
+    resource_type: "vibe_deployment", action: "redeploy", resource_id: v2AppId,
     params: { space_id: spaceId },
   };
 
@@ -884,64 +885,66 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(4);
   });
 
-  it("confirms update and apply separately with their actual consequences", async () => {
+  it("confirms config merge-latest updates and live redeploy separately", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
     mockConfigApi(fetchSpy);
     const updatePrompt = await tools.call("harness_update", configUpdateArgs);
     expect(confirmationMessage(updatePrompt)).toContain("Saves the default config");
     expect(confirmationMessage(updatePrompt)).toContain("no deployment is started");
-    expect(confirmationMessage(updatePrompt)).toContain("later deploy, rollback, scale, pause, or resume");
-    expect(confirmationMessage(updatePrompt)).toContain(configWorkloadId);
-    expect(confirmationMessage(updatePrompt)).toContain("default revision 4");
-    expect(confirmationMessage(updatePrompt)).toContain("account.api_key");
+    expect(confirmationMessage(updatePrompt)).toContain("latest saved config");
+    expect(confirmationMessage(updatePrompt)).toContain("concurrent changes");
+    expect(confirmationMessage(updatePrompt)).not.toContain("default revision 4");
+    expect(confirmationMessage(updatePrompt)).not.toContain("account.api_key");
+    expect(fetchSpy.mock.calls.filter(call => String(call[0]).includes("/config/") || String(call[0]).includes("/versions"))).toHaveLength(0);
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
     fetchSpy.mockClear();
     const updated = await tools.call("harness_update", configUpdateArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
     expect(updated.isError).toBeUndefined();
     expect(data(updated)).toMatchObject({ revision: 5, next: expect.stringContaining("not applied") });
-    expect(data(updated).next).toContain("scale, pause, and resume apply it without an approval gate");
+    expect(data(updated).next).toContain("vibe_deployment redeploy");
     expect(phase2Writes(fetchSpy)).toHaveLength(1);
     expect(phase2Writes(fetchSpy)[0]![1]?.method).toBe("PUT");
     fetchSpy.mockClear();
-    const applyPrompt = await tools.call("harness_execute", configApplyArgs);
-    expect(confirmationMessage(applyPrompt)).toContain("Applies the saved config");
-    expect(confirmationMessage(applyPrompt)).toContain("production approval gate");
-    expect(confirmationMessage(applyPrompt)).toContain(configWorkloadVersionId);
-    expect(confirmationMessage(applyPrompt)).toContain("default revision 4");
-    expect(confirmationMessage(applyPrompt)).toContain("preview revision 4");
-    expect(confirmationMessage(applyPrompt)).toContain("production revision 4");
+    const redeployPrompt = await tools.call("harness_execute", redeployArgs);
+    expect(confirmationMessage(redeployPrompt)).toContain("Redeploys the current live version");
+    expect(confirmationMessage(redeployPrompt)).toContain("current saved config");
+    expect(confirmationMessage(redeployPrompt)).toContain("security and production approval gates");
+    expect(confirmationMessage(redeployPrompt)).not.toContain(configWorkloadVersionId);
+    expect(fetchSpy.mock.calls.filter(call => String(call[0]).includes("/versions"))).toHaveLength(0);
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
     fetchSpy.mockClear();
-    const applied = await tools.call("harness_execute", configApplyArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
-    expect(applied.isError).toBeUndefined();
+    const redeployed = await tools.call("harness_execute", redeployArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
+    expect(redeployed.isError).toBeUndefined();
+    expect(data(redeployed).workloadVersionId).toBe(configWorkloadVersionId);
     expect(phase2Writes(fetchSpy)).toHaveLength(1);
     expect(phase2Writes(fetchSpy)[0]![1]?.method).toBe("POST");
     expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ workloadVersionId: configWorkloadVersionId });
   });
 
-  it("rejects a stored-revision change after update acceptance without writing", async () => {
+  it("merges an accepted update into the latest saved config and revision", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     let configReads = 0;
     fetchSpy.mockImplementation(async (rawUrl, init) => {
       const url = String(rawUrl);
       if (url.endsWith(`/apps/${v2AppId}/workloads`)) return json({ content: [{ id: configWorkloadId }] });
       if (url.includes(`/config/`)) {
-        if (init?.method === "PUT") return json({ revision: 6 });
+        if (init?.method === "PUT") return json({ ...JSON.parse(String(init.body)), env: "default", revision: 6 });
         configReads += 1;
-        return json({ ...configStored, revision: configReads === 1 ? 4 : 5 });
+        return json({ ...configStored, revision: 5, runtimeConfigs: { KEEP: "stored", CHANGE: "old", CONCURRENT: "revision-5" } });
       }
       return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
     });
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
     const result = await tools.call("harness_update", configUpdateArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
-    expect(result.isError).toBe(true);
-    expect(data(result).error).toContain("changed after confirmation");
-    expect(configReads).toBe(2);
-    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+    expect(result.isError).toBeUndefined();
+    expect(configReads).toBe(1);
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+    const request = JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body));
+    expect(request).toMatchObject({ revision: 5, runtimeConfigs: { KEEP: "stored", CHANGE: "new", CONCURRENT: "revision-5" } });
   });
 
-  it("requires fresh confirmation instead of retrying an accepted update on stale_version", async () => {
+  it("retries one stale_version with a fresh read instead of requiring new evidence", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     let puts = 0;
     fetchSpy.mockImplementation(async (rawUrl, init) => {
@@ -950,7 +953,8 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
       if (url.includes(`/config/`)) {
         if (init?.method === "PUT") {
           puts += 1;
-          return new Response(JSON.stringify({ status: 409, code: "stale_version", message: "revision changed" }), { status: 409 });
+          if (puts === 1) return new Response(JSON.stringify({ status: 409, code: "stale_version", message: "revision changed" }), { status: 409 });
+          return json({ ...JSON.parse(String(init.body)), env: "default", revision: 5 });
         }
         return json(configStored);
       }
@@ -958,53 +962,67 @@ describe("Vibe Mode v2 phase-four public config tools", () => {
     });
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
     const result = await tools.call("harness_update", configUpdateArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
-    expect(result.isError).toBe(true);
-    expect(data(result).error).toContain("changed after confirmation");
-    expect(puts).toBe(1);
-    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+    expect(result.isError).toBeUndefined();
+    expect(puts).toBe(2);
+    expect(phase2Writes(fetchSpy)).toHaveLength(2);
+    expect(data(result).error).toBeUndefined();
   });
 
-  it.each(["version", "config"])("rejects apply %s drift after acceptance without writing", async drift => {
+  it("discovers a non-SUCCEEDED live version on totalPages page two after confirmation", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const changedVersionId = "w".repeat(22);
-    let versionReads = 0;
-    let configReads = 0;
+    const versionUrls: string[] = [];
     fetchSpy.mockImplementation(async (rawUrl, init) => {
       const url = String(rawUrl);
-      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return json({ content: [{ id: configWorkloadId }] });
-      if (url.includes(`/versions`)) {
-        versionReads += 1;
-        const id = drift === "version" && versionReads > 1 ? changedVersionId : configWorkloadVersionId;
-        return json({ content: [{ id, live: true }] });
+      if (url.includes("/versions")) {
+        versionUrls.push(url);
+        const page = new URL(url).searchParams.get("page");
+        return json(page === "0"
+          ? { content: [{ id: "x".repeat(22), live: false }], totalPages: 2 }
+          : { content: [{ id: configWorkloadVersionId, live: true, status: "FAILED" }], totalPages: 2 });
       }
-      if (url.includes(`/config/`)) {
-        configReads += 1;
-        const env = url.endsWith("/config/default") ? "default" : url.endsWith("/config/preview") ? "preview" : "production";
-        const revision = drift === "config" && configReads > 3 && env === "default" ? 5 : 4;
-        return json({ ...configStored, env, revision });
-      }
-      if (init?.method === "POST") return json(phase3Deployment);
+      if (init?.method === "POST") return json({ ...phase3Deployment, workloadVersionId: configWorkloadVersionId });
       return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
     });
     const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
-    const result = await tools.call("harness_execute", configApplyArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
+    const prompt = await tools.call("harness_execute", redeployArgs);
+    expect(versionUrls).toHaveLength(0);
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+    expect(confirmationMessage(prompt)).not.toContain(configWorkloadVersionId);
+    const declined = await tools.call("harness_execute", redeployArgs, new AbortController().signal, { action: "decline" });
+    expect(declined.isError).toBe(true);
+    expect(versionUrls).toHaveLength(0);
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+    const result = await tools.call("harness_execute", redeployArgs, new AbortController().signal, ACCEPTED_CONFIRMATION);
+    expect(result.isError).toBeUndefined();
+    expect(versionUrls).toHaveLength(2);
+    expect(new URL(versionUrls[1]!).searchParams.get("page")).toBe("1");
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+    expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body))).toEqual({ workloadVersionId: configWorkloadVersionId });
+  });
+
+  it("fails live redeploy before POST when no live version exists", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    fetchSpy.mockImplementation(async rawUrl => String(rawUrl).includes("/versions")
+      ? json({ content: [{ id: "x".repeat(22), live: false }], totalPages: 1 })
+      : json({ id: v2AppId, name: "Demo app", status: "ACTIVE" }));
+    const result = await setup().call("harness_execute", redeployArgs);
     expect(result.isError).toBe(true);
-    expect(data(result).error).toContain("changed after confirmation");
-    expect(versionReads).toBe(2);
-    expect(configReads).toBe(6);
+    expect(data(result).error).toContain("No live version");
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
   });
 
-  it.each(["update", "apply"])("blocks %s confirmation when stored evidence is unavailable", async action => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ status: 400, code: "scope_not_found", message: "lookup failed", requestId: "request-confirm" }), { status: 400 }));
-    const tools = setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true);
-    const result = action === "update"
-      ? await tools.call("harness_update", configUpdateArgs)
-      : await tools.call("harness_execute", configApplyArgs);
+  it("does not retry a rejected live redeployment POST", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.includes("/versions")) return json({ content: [{ id: configWorkloadVersionId, live: true }], totalPages: 1 });
+      if (init?.method === "POST") return new Response(JSON.stringify({ status: 409, code: "deploy_in_progress", message: "already running" }), { status: 409 });
+      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
+    });
+    const result = await setup({ HARNESS_MAX_RETRIES: 2 }).call("harness_execute", redeployArgs);
     expect(result.isError).toBe(true);
-    expect(data(result).error).toContain("lookup failed");
-    expect(confirmationMessage(result)).toBe("");
-    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+    expect(data(result).error).toContain("deploy_in_progress");
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
   });
 
   it("unsets secret references and removes legacy stored size", async () => {

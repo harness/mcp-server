@@ -39,7 +39,7 @@ import { isRecord } from "../../utils/type-guards.js";
 import { objectBody, requiredString, VIBE_ID_PATTERN, VIBE_SPACE_PATH, VIBE_SPACES_PATH, validateVibeInput, vibePreflightRequest, resolveVibeSpace } from "../../utils/vibe-shared.js";
 import { HarnessApiError } from "../../utils/errors.js";
 import { encodePathSegment } from "../../utils/path.js";
-import { validateVibeConfigs, validateVibeConfigGetInput, validateVibeConfigUpdateInput, getVibeConfigPreflight, updateVibeConfigPreflight, applyVibeConfigPreflight, prefetchVibeConfigUpdate, prefetchVibeConfigApply, VIBE_CONFIRM_CONFIG, VIBE_CONFIRM_EXPECTED } from "../../utils/vibe-config.js";
+import { validateVibeConfigs, validateVibeConfigGetInput, validateVibeConfigUpdateInput, getVibeConfigPreflight, updateVibeConfigPreflight, redeployVibeLiveVersionPreflight } from "../../utils/vibe-config.js";
 
 type VibeEndpoint = Omit<EndpointSpec, "operationPolicy" | "userFixableStatuses">;
 
@@ -142,6 +142,14 @@ function validateVibeDeploymentCreateInput(input: Readonly<Record<string, unknow
 
 function vibeDeploymentCreateBody(input: Record<string, unknown>): Record<string, unknown> {
   return { workloadVersionId: vibeWorkloadVersionId(input) };
+}
+
+function validateVibeRedeployInput(input: Readonly<Record<string, unknown>>): void {
+  validateVibeInput(["app_id"])(input);
+  if (input.workload_version_id !== undefined) throw new Error("redeploy selects the live version; do not supply workload_version_id.");
+  if (input.body !== undefined && (!isRecord(input.body) || Object.keys(input.body).length > 0)) {
+    throw new Error("redeploy accepts no body; it uses the live version and current saved config.");
+  }
 }
 
 function vibeDeploymentCreatePath(input: Record<string, unknown>): string {
@@ -300,15 +308,11 @@ async function prefetchVibeAppName(ctx: PreflightContext): Promise<void> {
   if (isRecord(app) && typeof app.name === "string" && app.name.trim() !== "") ctx.input[VIBE_CONFIRM_APP_NAME] = app.name;
 }
 
-type VibeAppConfirmationAction = "onboard" | "approve" | "reject" | "deployment_approve" | "deployment_reject" | "deploy" | "deploy_version" | "rollback" | "pause" | "resume" | "scale" | "set_subdomain" | "config_update" | "config_apply" | "update" | "delete";
+type VibeAppConfirmationAction = "onboard" | "approve" | "reject" | "deployment_approve" | "deployment_reject" | "deploy" | "deploy_version" | "redeploy" | "rollback" | "pause" | "resume" | "scale" | "set_subdomain" | "config_update" | "update" | "delete";
 
-function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmPrefetchRequired" | "confirmPrefetchEvidence" | "confirmPrefetchTimeoutMs" | "confirmNote"> {
-  const configConfirmation = action === "config_update" || action === "config_apply";
+function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSpec, "confirmPrefetch" | "confirmNote"> {
   return {
-    confirmPrefetch: action === "config_update" ? prefetchVibeConfigUpdate : action === "config_apply" ? prefetchVibeConfigApply : prefetchVibeAppName,
-    confirmPrefetchRequired: configConfirmation,
-    ...(configConfirmation ? { confirmPrefetchEvidence: VIBE_CONFIRM_EXPECTED } : {}),
-    ...(action === "config_apply" ? { confirmPrefetchTimeoutMs: 15_000 } : {}),
+    confirmPrefetch: prefetchVibeAppName,
     confirmNote: input => {
       const app = typeof input[VIBE_CONFIRM_APP_NAME] === "string" ? `"${String(input[VIBE_CONFIRM_APP_NAME])}"` : String(input.app_id);
       if (action === "onboard") return `Starts onboarding for Vibe app ${app}; a preview is built before any production gate is reached.`;
@@ -328,19 +332,13 @@ function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSp
         return `Requests ${source === undefined ? "the newest source" : `source ${source}`} for Vibe app ${app} using the current saved config; an unchanged version follows its existing run, and a new run waits at its approval gate.`;
       }
       if (action === "deploy_version") return `Deploys built version ${vibeWorkloadVersionId(input)} of Vibe app ${app} using the current saved config; the run waits at its production approval gate.`;
+      if (action === "redeploy") return `Redeploys the current live version of Vibe app ${app} using the current saved config at deployment creation; the run may require security and production approval gates.`;
       if (action === "rollback") return `Rolls back Vibe app ${app} to its previous successful version using the current saved config; the run waits at its production approval gate.`;
       if (action === "pause") return `Immediately pauses Vibe app ${app}, scales its current releases to zero, discards custom HPA/replica overrides, and applies saved config changes to preview and production without an approval gate.`;
       if (action === "resume") return `Immediately resumes Vibe app ${app} with backend-managed autoscaling, discards custom HPA/replica overrides, and applies saved config changes to preview and production without an approval gate.`;
       if (action === "scale") return `Immediately changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)} and applies any saved config changes to preview and production without an approval gate.`;
       if (action === "set_subdomain") return `Changes the subdomain of Vibe app ${app} to ${vibeSubdomain(input)}; its preview and production URLs change when the workflow succeeds.`;
-      if (action === "config_update" || action === "config_apply") {
-        const stored = isRecord(input[VIBE_CONFIRM_CONFIG]) ? input[VIBE_CONFIRM_CONFIG] : undefined;
-        const configs = Array.isArray(stored?.items) ? stored.items as Record<string, unknown>[] : stored === undefined ? [] : [stored];
-        const evidence = configs.length === 0 ? "" : configs.map(config => ` ${String(config.env)} revision ${String(config.revision)}: appConfigs=${JSON.stringify(config.appConfigs)}, runtimeConfigs=${JSON.stringify(config.runtimeConfigs)}, runtimeSecrets=${JSON.stringify(config.runtimeSecrets)}.`).join("");
-        if (action === "config_update") return `Saves the ${String(input.env)} config for Vibe app ${app} on workload ${String(input.workload_id)}; no deployment is started by this call, but a later deploy, rollback, scale, pause, or resume can apply it.${evidence}`;
-        const environment = input.env === undefined ? "" : ` ${String(input.env)}`;
-        return `Applies the saved${environment} config to live version ${String(input.workload_version_id)} of Vibe app ${app}; the deployment waits at its production approval gate.${evidence}`;
-      }
+      if (action === "config_update") return `Saves the ${String(input.env)} config for Vibe app ${app} by merging the requested changes into the latest saved config after approval; no deployment is started by this call, and concurrent changes may be included. A later deploy, rollback, scale, pause, or resume can apply the saved config.`;
       if (action === "update") return `Updates the display metadata of Vibe app ${app}; no source or runtime settings are changed.`;
       return `Archives Vibe app ${app}, removing it and its sources, workloads, onboarding runs, and deployments from normal reads. Version lists omit archived apps.`;
     },
@@ -725,7 +723,7 @@ const vibeV2Resources: ResourceDefinition[] = [
   {
     resourceType: "vibe_app_config",
     displayName: "Vibe App Config",
-    description: "Environment-specific runtime and chart config for an app's primary workload. Saving starts no deployment; apply deploys with a gate, while later app operations can also consume saved config.",
+    description: "Environment-specific runtime and chart config for an app's primary workload. Get reads saved config and update saves it without starting a deployment; use vibe_deployment.redeploy for the current live version.",
     toolset: "vibe",
     scope: "account",
     headerBasedScoping: true,
@@ -768,27 +766,8 @@ const vibeV2Resources: ResourceDefinition[] = [
             { name: "unset", type: "array", itemType: "string", required: false, description: "Variable names to delete in default or set null in preview/production." },
           ],
         },
-        description: "Read, merge and save one environment's config with its revision. Re-read and re-merge once on stale_version; never apply it implicitly.",
+        description: "Merge the requested changes into the latest saved config after approval, preserving revision protection and one stale_version retry. Saving starts no deployment.",
       }, "medium_write"),
-    },
-    executeActions: {
-      apply: {
-        ...vibeWrite({
-          method: "POST",
-          path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments`,
-          pathBuilder: vibeDeploymentCreatePath,
-          pathParams: { space_id: "space_id", app_id: "app_id" },
-          preflight: applyVibeConfigPreflight,
-          validateInput: validateVibeInput(["app_id"]),
-          bodyBuilder: vibeDeploymentCreateBody,
-          responseExtractor: vibeDeploymentGetExtract,
-          ...vibeAppConfirmation("config_apply"),
-          bodySchema: { description: "No user-supplied body; the live workload version found across all version pages is sent as workloadVersionId.", fields: [] },
-          skipDeepLink: true,
-        }, "high_write"),
-        paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Find the live version across all pages and start one DEPLOY_VERSION to apply saved config; approve its gate separately.",
-      },
     },
   },
   {
@@ -988,6 +967,22 @@ const vibeV2Resources: ResourceDefinition[] = [
       }),
     },
     executeActions: {
+      redeploy: {
+        ...vibeWrite({
+          method: "POST",
+          path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments`,
+          pathBuilder: vibeDeploymentCreatePath,
+          pathParams: { space_id: "space_id", app_id: "app_id" },
+          preflight: redeployVibeLiveVersionPreflight,
+          validateInput: validateVibeRedeployInput,
+          bodyBuilder: vibeDeploymentCreateBody,
+          responseExtractor: vibeDeploymentGetExtract,
+          ...vibeAppConfirmation("redeploy"),
+          bodySchema: { description: "No user-supplied body; the current live workload version is discovered after confirmation and sent as workloadVersionId.", fields: [] },
+        }, "high_write"),
+        paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
+        actionDescription: "Redeploy the current live workload version with the saved config captured at deployment creation; security and production approval may follow.",
+      },
       approve: {
         ...vibeWrite({
           method: "POST",
