@@ -1021,6 +1021,10 @@ function validateReleaseReportGenerationInput(input: Readonly<Record<string, unk
   releaseReportGenerationBody(input);
 }
 
+function normalizeReleaseReportGenerationInput(input: Record<string, unknown>): void {
+  if (typeof input.report_id === "string") input.report_id = input.report_id.trim();
+}
+
 export const releaseManagementToolset: ToolsetDefinition = {
   name: "release-management",
   displayName: "Release Management",
@@ -2401,6 +2405,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/release/{releaseId}/report/generate`,
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { report_id: "releaseId" },
+          inputNormalizer: normalizeReleaseReportGenerationInput,
           bodyBuilder: releaseReportGenerationBody,
           bodySchema: releaseReportGenerationBodySchema,
           validateInput: validateReleaseReportGenerationInput,
@@ -2413,6 +2418,7 @@ export const releaseManagementToolset: ToolsetDefinition = {
           path: `${RMG}/releaseGroup/{releaseGroupId}/report/generate`,
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           pathParams: { report_id: "releaseGroupId" },
+          inputNormalizer: normalizeReleaseReportGenerationInput,
           bodyBuilder: releaseReportGenerationBody,
           bodySchema: releaseReportGenerationBodySchema,
           validateInput: validateReleaseReportGenerationInput,

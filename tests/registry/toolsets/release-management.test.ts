@@ -4674,7 +4674,7 @@ describe("release-management pending work queues and report jobs", () => {
     const release = await server.call("harness_execute", {
       resource_type: "release_report",
       action: "generate_release",
-      resource_id: "release/1",
+      resource_id: "  release/1  ",
       ...projectScope,
       body: { startTs: 0, endTs: 0 },
     }, false);
@@ -4691,7 +4691,7 @@ describe("release-management pending work queues and report jobs", () => {
     const group = await server.call("harness_execute", {
       resource_type: "release_report",
       action: "generate_release_group",
-      resource_id: "group-1",
+      resource_id: "  group-1  ",
       resource_scope: "org",
       org_id: "org1",
       project_id: "must-not-leak",
