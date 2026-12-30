@@ -862,6 +862,36 @@ describe("HarnessClient", () => {
     });
   });
 
+  it.each(["request", "requestStream"] as const)("%s redacts signed queries from logged request URLs only", async method => {
+    fetchSpy.mockImplementation(async () => new Response("{}", { headers: { "Content-Type": "application/json" } }));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    setLogLevel("debug");
+    const client = new HarnessClient(makeConfig());
+    await client[method]({ path: "/signed", params: { "X-Goog-Signature": "dummy-signature" } });
+    await client[method]({ path: "/ordinary", params: { view: "full" } });
+    const logged = consoleError.mock.calls.map(call => String(call[0])).join("\n");
+    expect(logged).toContain("/signed?[REDACTED]");
+    expect(logged).not.toContain("X-Goog-Signature");
+    expect(logged).not.toContain("dummy-signature");
+    expect(logged).toContain("view=full");
+    expect(String(fetchSpy.mock.calls[0]![0])).toContain("X-Goog-Signature=dummy-signature");
+  });
+
+  it.each([false, true])("returns signed log links while redacting debug response bodies before truncation (unsafe bodies: %s)", async logUnsafeBodies => {
+    const link = "https://storage.example/logs.zip?X-Goog-Signature=signed-secret&X-Goog-Expires=300";
+    const body = { padding: "x".repeat(900), status: "ready", link };
+    fetchSpy.mockResolvedValue(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    setLogLevel("debug");
+    const client = new HarnessClient(makeConfig({ HARNESS_LOG_UNSAFE_BODIES: logUnsafeBodies }));
+    await expect(client.request({ path: "/vibe-mode/v2/vibe-spaces/space/apps/app/deployments/run/logs/download" })).resolves.toEqual(body);
+    const logged = consoleError.mock.calls.map(call => String(call[0])).join("\n");
+    expect(logged).toContain("Response body");
+    expect(logged).toContain("https://storage.example/logs.zip?[REDACTED]");
+    expect(logged).not.toContain("signed-secret");
+    expect(logged).not.toContain("X-Goog-Signature");
+  });
+
   describe("request — error handling", () => {
     it.each(["request", "requestStream"] as const)("preserves NG numeric codes and correlation IDs through %s", async method => {
       fetchSpy.mockResolvedValue(new Response(JSON.stringify({ message: "Service unavailable", code: 503, correlationId: "ng-corr", error: { message: "Not an NG envelope", details: { field: "ignore" } } }), { status: 503 }));
@@ -870,23 +900,6 @@ describe("HarnessClient", () => {
         message: "Service unavailable", harnessCode: 503, correlationId: "ng-corr", statusCode: 503,
       });
       expect(fetchSpy).toHaveBeenCalledOnce();
-    });
-
-    it.each(["request", "requestStream"] as const)("includes nested Vibe validation details through %s", async method => {
-      fetchSpy.mockResolvedValue(new Response(JSON.stringify({ error: { code: "INVALID_IMPORT", message: "Invalid import", details: { field: "mode" } }, correlationId: "bff-corr" }), { status: 422 }));
-      const client = new HarnessClient(makeConfig());
-      await expect(client[method]({ path: "/vibe/v1/projects/import" })).rejects.toMatchObject({
-        message: 'Invalid import — {"field":"mode"}', harnessCode: "INVALID_IMPORT", correlationId: "bff-corr", statusCode: 422,
-      });
-    });
-
-    it("redacts credentials and bounds nested Vibe error details", async () => {
-      fetchSpy.mockResolvedValue(new Response(JSON.stringify({ error: { code: "INVALID_IMPORT", message: "Invalid import", details: { token: "private-token", field: "x".repeat(1000) } } }), { status: 422 }));
-      const client = new HarnessClient(makeConfig());
-      const error = await client.request({ path: "/vibe/v1/projects/import" }).then(() => { throw new Error("Expected failure"); }, err => err as HarnessApiError);
-      expect(error.message).toContain('"token":"[REDACTED]"');
-      expect(error.message).not.toContain("private-token");
-      expect(error.message.length).toBe("Invalid import — ".length + 401);
     });
 
     it("throws HarnessApiError with parsed message on 400", async () => {

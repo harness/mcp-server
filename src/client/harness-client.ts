@@ -4,7 +4,7 @@ import type { RequestOptions } from "./types.js";
 import { HarnessApiError } from "../utils/errors.js";
 import { RateLimiter } from "../utils/rate-limiter.js";
 import { createLogger } from "../utils/logger.js";
-import { redactJsonStringForLog, redactSensitiveFields } from "../utils/redact.js";
+import { redactJsonStringForLog, redactSensitiveFields, redactSignedUrlQueries } from "../utils/redact.js";
 import { isFmeSdkApiKeyPath, runErrorParsers } from "./error-parsers.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { assertJsonEventStreamLimits, readJsonEventStream } from "./sse.js";
@@ -227,19 +227,18 @@ const ERROR_FIELD_ENRICHMENTS: Array<{ pathPrefix: string; field: string }> = [
 
 const MAX_ERROR_DETAIL_CHARS = 400;
 
-/** Preserve standard Harness errors; adapt Vibe's nested BFF envelope only on Vibe paths. */
-function parseApiError(body: string, path: string): Record<string, unknown> & { message?: string; code?: string | number; correlationId?: string } {
+/** Preserve standard Harness error envelopes. */
+function parseApiError(body: string): Record<string, unknown> & { message?: string; code?: string | number; correlationId?: string } {
   let raw: unknown;
   try { raw = JSON.parse(body); } catch { return {}; }
   if (!isRecord(raw)) return {};
-  const nested = path.startsWith("/vibe/v1/") && isRecord(raw.error) ? raw.error : {};
-  const message = typeof raw.message === "string" ? raw.message : nested.message;
-  const code = raw.code ?? nested.code;
+  const message = typeof raw.message === "string" ? raw.message : undefined;
+  const code = raw.code;
   return {
     ...raw,
-    message: typeof message === "string" ? message : undefined,
+    message,
     code: typeof code === "string" || typeof code === "number" ? code : undefined,
-    details: raw.details ?? (isRecord(nested.details) ? JSON.stringify(redactSensitiveFields(nested.details)) : nested.details),
+    details: raw.details,
     correlationId: typeof raw.correlationId === "string" ? raw.correlationId : undefined,
   };
 }
@@ -589,12 +588,12 @@ export class HarnessClient {
         const bodyString = serializeRequestBody(options.body);
         const fetchBody: BodyInit | undefined = formBody ?? bodyString;
 
-        log.debug(`${method} ${url}`);
+        log.debug(`${method} ${redactSignedUrlQueries(url)}`);
         if (formBody) {
           log.debug("Request body", { body: "[multipart/form-data FormData]" });
         } else if (bodyString !== undefined) {
           log.debug("Request body", {
-            body: this.logUnsafeBodies ? bodyString.slice(0, 1000) : redactJsonStringForLog(bodyString, { redactBareKey }),
+            body: this.logUnsafeBodies ? redactSignedUrlQueries(bodyString).slice(0, 1000) : redactJsonStringForLog(bodyString, { redactBareKey }),
           });
         }
 
@@ -610,14 +609,14 @@ export class HarnessClient {
 
         if (!response.ok) {
           const body = await response.text();
-          const parsed = parseApiError(body, options.path);
+          const parsed = parseApiError(body);
 
           const rawMessage = isGarbageMessage(parsed.message)
               ? humanizeHttpError(response.status, body)
               : parsed.message!;
           const message = enrichErrorMessage(rawMessage, parsed, options.path, response.status, options.errorPath);
           log.debug(`HTTP ${response.status} error`, {
-            body: this.logUnsafeBodies ? body.slice(0, 1000) : redactJsonStringForLog(body, { redactBareKey }),
+            body: this.logUnsafeBodies ? redactSignedUrlQueries(body).slice(0, 1000) : redactJsonStringForLog(body, { redactBareKey }),
           });
           const error = new HarnessApiError(
             message,
@@ -692,7 +691,7 @@ export class HarnessClient {
           );
         }
         log.debug("Response body", {
-          body: this.logUnsafeBodies ? text.slice(0, 1000) : redactJsonStringForLog(text, { redactBareKey }),
+          body: this.logUnsafeBodies ? redactSignedUrlQueries(text).slice(0, 1000) : redactJsonStringForLog(text, { redactBareKey }),
         });
         return data as T;
       } catch (err) {
@@ -766,7 +765,7 @@ export class HarnessClient {
         const bodyString = serializeRequestBody(options.body);
         const fetchBody: BodyInit | undefined = formBody ?? bodyString;
 
-        log.debug(`STREAM ${method} ${url}`);
+        log.debug(`STREAM ${method} ${redactSignedUrlQueries(url)}`);
 
         const response = await fetch(url, { method, headers, body: fetchBody, signal });
 
@@ -774,7 +773,7 @@ export class HarnessClient {
 
         if (!response.ok) {
           const body = await response.text();
-          const parsed = parseApiError(body, options.path);
+          const parsed = parseApiError(body);
 
           const rawMessage = isGarbageMessage(parsed.message)
               ? humanizeHttpError(response.status, body)
@@ -879,7 +878,7 @@ export class HarnessClient {
     const queryString = queryParts.join('&');
 
     const url = queryString ? `${baseUrl}${path}?${queryString}` : `${baseUrl}${path}`;
-    log.debug(`Built URL: ${url}`);
+    log.debug(`Built URL: ${redactSignedUrlQueries(url)}`);
     return url;
   }
 }

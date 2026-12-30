@@ -183,6 +183,69 @@ export const unifiedSearchErrorParser: ErrorParser = {
   },
 };
 
+const VIBE_V2_ERROR_HINTS: Record<string, string> = {
+  unauthenticated: "check that the Harness credential is valid and has access to this account",
+  forbidden: "check the caller's Vibe and Harness permissions for this space",
+  access_denied: "check the permission named in the API message before retrying",
+  invalid_request: "correct the request fields named in the API message before retrying",
+  invalid_scope: "pass the org and project that own the Vibe space, or pass its space_id explicitly",
+  invalid_page: "use a zero-based page number within the available pages",
+  invalid_size: "use a page size from 1 to 100, or a supported app size when the request is a scale operation",
+  unsupported_scope: "use the Vibe space's owning org and project scope",
+  not_found: "verify the 22-character space, app, run, workflow, and stage identifiers and their visibility to this caller",
+  scope_not_found: "verify the org and project identifiers, or pass space_id explicitly",
+  method_not_allowed: "use the read action documented for this Vibe resource",
+  resource_already_exists: "use the existing Vibe resource or choose a different unique name",
+  upstream_rejected: "retry later; for a PAT stage-log 502, report the regression with the request id",
+  upstream_unavailable: "retry the read later and quote the request id if the failure persists",
+  storage_unavailable: "retry after source storage becomes available and quote the request id if it persists",
+  internal_error: "retry later and quote the request id when reporting a persistent failure",
+  conflict: "read the current Vibe resource state before deciding whether a separate retry is appropriate",
+  space_not_active: "wait for the Vibe space to become ACTIVE, then retry",
+  app_workflow_in_progress: "wait for the current app workflow to finish, then retry",
+  deploy_in_progress: "wait for the current deployment to finish, then retry",
+  app_paused: "resume the app before deploying",
+  upload_not_received: "retry after the upload completes; upload the source again if the error persists",
+  version_in_progress: "finish or resume the interrupted source upload before creating another version",
+  version_not_receiving: "resume the receiving upload or create a new source version instead of completing this one",
+  source_version_not_ready: "fix any reported source errors and wait for a READY source version before retrying",
+  version_not_ready: "wait for the source version to become READY, then retry",
+  source_type_mismatch: "redeploy Git-sourced apps from their Git source; use a zip-sourced app for zip uploads",
+  app_already_in_state: "no change is needed because the app is already in the requested state",
+  no_release_deployed: "deploy the app before pausing, resuming, or scaling it",
+  size_exceeds_max: "choose a smaller size or raise the space's max_resource_size setting",
+  version_not_deployable: "choose a version that finished building and has a release tag; list app versions to find one",
+  no_rollback_target: "deploy at least two successful versions before rolling back",
+  invalid_framework: "use vite, nextjs, cra, sveltekit, or static",
+  database_not_supported: "choose a database listed as supported by the app source summary",
+  approval_already_decided: "the gate already has the opposite decision; follow the run to see its outcome",
+  approval_not_pending: "wait until the run is WAITING at the selected gate, then retry",
+  deployment_not_gated: "follow the deployment and retry only while its selected gate is waiting",
+  stale_version: "re-read the config and retry the update with the new revision",
+  secret_not_found: "use the identifier of a Harness secret visible to you, prefixed with org. or account. when needed",
+  invalid_runtime_secret: "use an environment variable name mapped to <id>, org.<id>, or account.<id>, never a secret value",
+  invalid_runtime_config: "use valid environment variable names and non-empty values without control characters or Harness expressions",
+  invalid_app_config: "use hpa, resources, replicas, or workloads; change app size with the scale action",
+  invalid_environment: "use default, preview, or production",
+  subdomain_change_in_progress: "wait for the current subdomain workflow to finish, then retry",
+  environment_not_provisioned: "wait for the requested preview or production environment to be provisioned, then retry",
+};
+
+export const vibeV2ErrorParser: ErrorParser = {
+  name: "vibe-v2",
+  match: ({ path }) => path.startsWith("/vibe-mode/v2/"),
+  parse(body, ctx) {
+    const code = nonEmptyString(body.code);
+    if (!code) return undefined;
+    const requestId = nonEmptyString(body.requestId);
+    let hint = VIBE_V2_ERROR_HINTS[code] ?? `inspect the request and Vibe resource state associated with ${code} before retrying`;
+    if (code === "conflict" && ctx.status === 409 && ctx.path.endsWith("/rollback")) {
+      hint = "wait about 30 seconds for the previous deployment state to settle, then make a separate rollback call if still needed";
+    }
+    return { detail: [`code: ${code}`, `hint: ${hint}`, ...(requestId ? [`requestId: ${requestId}`] : [])].join("; ") };
+  },
+};
+
 /** Registered parsers, checked in order. Add new API-specific parsers here. */
 export const ERROR_PARSERS: readonly ErrorParser[] = [
   fmeUnprocessableEntityParser,
@@ -190,6 +253,7 @@ export const ERROR_PARSERS: readonly ErrorParser[] = [
   fmeSdkApiKeyErrorParser,
   fmeChangeRequestErrorParser,
   unifiedSearchErrorParser,
+  vibeV2ErrorParser,
 ];
 
 /** Run the first matching parser that produces a result; undefined means "use generic parsing". */
