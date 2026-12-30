@@ -385,7 +385,7 @@ const vibeV2Resources: ResourceDefinition[] = [
   {
     resourceType: "vibe_app",
     displayName: "Vibe App",
-    description: "An application in a Vibe space. Calls resolve space_id from the configured org/project when it is omitted.",
+    description: "An application in a Vibe space. Calls resolve space_id to the account's Vibe space when it is omitted.",
     toolset: "vibe",
     scope: "account",
     headerBasedScoping: true,

@@ -202,7 +202,7 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     });
     expect(result.isError).toBe(true);
     const message = data(result).error;
-    expect(message).toContain("No Vibe space matches");
+    expect(message).toContain("No Vibe space exists in this account");
     expect(message).not.toContain("space_id must be a 22-character base64url id");
     const gateEvents = events.filter(event => event.resource_type === "vibe_onboarding");
     expect(gateEvents).toHaveLength(1);
