@@ -1229,7 +1229,7 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
     expect(update?.description).toContain("omitted blocks are removed");
   });
 
-  it.each(["revision", "app_id", "workload_id"])("rejects JSON Patch metadata edits to %s with zero PUTs", async field => {
+  it.each(["revision", ".revision", "app_id", ".app_id", "workload_id", ".workload_id"])("rejects JSON Patch metadata edits to %s with zero PUTs", async field => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     mockConfigApi(fetchSpy);
     const result = await setup().call("harness_update", {
@@ -1237,7 +1237,7 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
       params: { space_id: spaceId, env: "default" },
       patches: [{ op: "set", field, value: field === "revision" ? 5 : "x".repeat(22) }],
     });
-    expect(data(result).error).toContain(`${field} metadata cannot be patched`);
+    expect(data(result).error).toContain(`${field.replace(/^\./, "")} metadata cannot be patched`);
     expect(result.isError).toBe(true);
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
   });

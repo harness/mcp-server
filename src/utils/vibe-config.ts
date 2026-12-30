@@ -134,7 +134,7 @@ export function validateVibeConfigUpdateInput(input: Readonly<Record<string, unk
   if (Array.isArray(input.patches)) {
     for (const patch of input.patches) {
       if (!isRecord(patch) || typeof patch.field !== "string") continue;
-      const root = patch.field.split(".")[0]!;
+      const root = patch.field.split(".").filter(Boolean)[0]!;
       if (["revision", "app_id", "workload_id"].includes(root)) {
         throw new Error(`${root} metadata cannot be patched; it must match the target document.`);
       }
