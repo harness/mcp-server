@@ -8,7 +8,8 @@
   "x-source-sha": "06315a1dbd6f07d7b62ea03cf77dc2e1912436bd",
   "x-curation-notes": [
     "CreateOnboardingRequest and OnboardingEnvConfig remove stale appConfigs.size examples because backend WorkloadConfigRules rejects size during onboarding and config update; use the scale operation or config.resource_size instead.",
-    "Deployment publish-approval summary and description are clarified to match the Java controller's deployment-specific semantics."
+    "Deployment publish-approval summary and description are clarified to match the Java controller's deployment-specific semantics.",
+    "Workload preflight and stage-specific log download routes are included from the same pinned source to close contract-coverage gaps."
   ],
   "servers": [
     {
@@ -25,6 +26,610 @@
     }
   ],
   "paths": {
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/deployments/{deploymentId}/stage/{stageKey}/logs/download": {
+      "get": {
+        "tags": [
+          "Vibe Deployments"
+        ],
+        "summary": "Get a stage's logs download link",
+        "description": "A signed link to the logs archive of one stage (BUILD, PREVIEW, PUBLISH), as answered by the log service. A status of queued means the archive is still being prepared: call again. PUBLISH_GATE, and a stage whose step has not run, answer status not_available with no link.",
+        "operationId": "getVibeDeploymentStageLogsDownload",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "description": "Public id of the deployment.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          },
+          {
+            "name": "stageKey",
+            "in": "path",
+            "description": "Stage key, for example BUILD.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The download link, or not_available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogsDownloadResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no deployment of this app with the given id, or no such stage.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/onboardings/{onboardingId}/stage/{stageKey}/logs/download": {
+      "get": {
+        "tags": [
+          "Vibe Onboardings"
+        ],
+        "summary": "Get a stage's logs download link",
+        "description": "A signed link to the logs archive of one stage (BUILD, PREVIEW, PUBLISH), as answered by the log service. A status of queued means the archive is still being prepared: call again. PROVISION and PUBLISH_GATE, and a stage whose step has not run, answer status not_available with no link.",
+        "operationId": "getVibeOnboardingStageLogsDownload",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "onboardingId",
+            "in": "path",
+            "description": "Public id of the onboarding.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "Hn4Jw0tQ8YcZb2RkLm6PuE"
+          },
+          {
+            "name": "stageKey",
+            "in": "path",
+            "description": "Stage key, for example BUILD.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The download link, or not_available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogsDownloadResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no onboarding with this id in the app, or no such stage.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/workloads": {
+      "get": {
+        "tags": [
+          "Vibe Workloads"
+        ],
+        "summary": "List the workloads of an app",
+        "description": "Lists the workloads of an app, ordered by id. Phase 1 has one workload per app, created with its onboarding.",
+        "operationId": "listVibeWorkloads",
+        "parameters": [
+          {
+            "name": "Harness-Account",
+            "in": "header",
+            "description": "Required with an X-Api-Key credential: the account the key belongs to. Not used with IdentityService."
+          },
+          {
+            "name": "spaceId",
+            "in": "path",
+            "description": "Public id of the Vibe Space.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "3q2-7wQhS0uVbV8Kz1q8wA"
+          },
+          {
+            "name": "appId",
+            "in": "path",
+            "description": "Public id of the app.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7mZ0bq1rTQ2hVt8kLw4sXg"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Zero-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, from 1 to 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of workloads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageResponseWorkloadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_page: page is negative. invalid_size: size is outside 1 to 100.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated: no credential, or the credential is invalid.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "IdentityService",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: the caller is not bound to an account, or the account is not the caller's. access_denied: the caller lacks a permission the operation needs, named in the message.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no app with this id in the space, or an id is malformed.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed: the path does not accept this method. See the Allow header.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Allow": {
+                "description": "The methods this path accepts.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable: the Accept header does not allow application/json.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: an unexpected failure. Quote requestId when reporting it.",
+            "headers": {
+              "Harness-Trace-ID": {
+                "description": "Trace ID of this error. The same value as requestId in the body.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/vibe-mode/v2/vibe-spaces": {
       "get": {
         "tags": [
@@ -9907,6 +10512,39 @@
             ],
             "description": "The branch of the code repository: the imported ref for a Git source, or main for a zip upload.",
             "example": "main"
+          }
+        }
+      },
+      "PageResponseWorkloadResponse": {
+        "type": "object",
+        "description": "One page of results. Pages are zero-based.",
+        "properties": {
+          "content": {
+            "type": "array",
+            "description": "The items on this page.",
+            "items": {
+              "$ref": "#/components/schemas/WorkloadResponse"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based page number."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The page size that was requested."
+          },
+          "totalElements": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total number of items across all pages."
+          },
+          "totalPages": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total number of pages."
           }
         }
       },

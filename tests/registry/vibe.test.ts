@@ -119,10 +119,18 @@ describe("Vibe Mode v2 OpenAPI coverage and policies", () => {
     const expected = Object.entries(v2OpenApi.paths).flatMap(([path, methods]) =>
       Object.keys(methods as object).map(method => `${method.toUpperCase()} ${path}`));
     const specs = v2Specs();
-    const actual = specs.flatMap(spec => spec.pathBuilder && spec.path.endsWith("/approvals")
-      ? ["approvals", "security-approvals"].map(route => `${spec.method} ${v2WirePath(spec.path).replace(/\/approvals$/, `/${route}`)}`)
-      : [`${spec.method} ${v2WirePath(spec.path)}`]);
+    const actual = specs.flatMap(spec => {
+      if (spec.pathBuilder && spec.path.endsWith("/approvals")) {
+        return ["approvals", "security-approvals"].map(route => `${spec.method} ${v2WirePath(spec.path).replace(/\/approvals$/, `/${route}`)}`);
+      }
+      if (spec.pathBuilder && spec.path.endsWith("/logs/download")) {
+        const paths = [spec.path, spec.path.replace("/logs/download", "/stage/{stage_key}/logs/download")];
+        return paths.map(path => `${spec.method} ${v2WirePath(path)}`);
+      }
+      return [`${spec.method} ${v2WirePath(spec.path)}`];
+    });
     actual.push(`GET /vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/sources/{sourceId}`);
+    actual.push(`GET /vibe-mode/v2/vibe-spaces/{spaceId}/apps/{appId}/workloads`);
     expect([...new Set(actual)].sort()).toEqual(expected.sort());
     expect(specs).toHaveLength(41);
     for (const spec of specs) {
@@ -216,11 +224,13 @@ const v2ReadCases: V2ReadCase[] = [
   { resource: "vibe_onboarding", operation: "status", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/status`, out: runStatus },
   { resource: "vibe_onboarding", operation: "logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId, stage_key: "BUILD" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/stage/BUILD/logs`, out: { status: "SUCCESS", lines: [] } },
   { resource: "vibe_onboarding", operation: "download_logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/logs/download`, out: { status: "not_available" } },
+  { resource: "vibe_onboarding", operation: "download_logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, onboarding_id: onboardingId, stage_key: "PUBLISH" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/onboardings/${onboardingId}/stage/PUBLISH/logs/download`, out: { status: "not_available" } },
   { resource: "vibe_deployment", operation: "list", kind: "list", input: { space_id: spaceId, app_id: v2AppId, kind: ["NEW_VERSION"], sort_by: "createdAt", order: "desc", page: 0, size: 20 }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments`, query: { kind: ["NEW_VERSION"], sortBy: ["createdAt"], order: ["desc"], page: ["0"], size: ["20"] }, out: emptyPage },
   { resource: "vibe_deployment", operation: "get", kind: "get", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}`, out: { id: deploymentId, appId: v2AppId, status: "SUCCESS" } },
   { resource: "vibe_deployment", operation: "status", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/status`, out: runStatus },
   { resource: "vibe_deployment", operation: "logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, stage_key: "BUILD" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/stage/BUILD/logs`, out: { status: "SUCCESS", lines: [] } },
   { resource: "vibe_deployment", operation: "download_logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/logs/download`, out: { status: "not_available" } },
+  { resource: "vibe_deployment", operation: "download_logs", kind: "execute", input: { space_id: spaceId, app_id: v2AppId, deployment_id: deploymentId, stage_key: "PUBLISH" }, path: `/vibe-spaces/${spaceId}/apps/${v2AppId}/deployments/${deploymentId}/stage/PUBLISH/logs/download`, out: { status: "not_available" } },
 ];
 
 describe("Vibe fixture curation", () => {
@@ -260,6 +270,24 @@ describe("Vibe Mode v2 wire contracts", () => {
     expect(init?.method).toBe("GET");
     expect(init?.body).toBeUndefined();
     expect(init?.headers).toMatchObject({ "Harness-Account": "account", "x-api-key": cfg.HARNESS_API_KEY });
+  });
+
+  it("maps the workload preflight response id to the public config workload_id", async () => {
+    fetchSpy.mockImplementation(async rawUrl => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return response({ content: [{ id: workloadId }], page: 0, size: 20, totalElements: 1, totalPages: 1 });
+      if (url.endsWith(`/apps/${v2AppId}/workloads/${workloadId}/config/default`)) {
+        return response({ env: "default", revision: 1, appConfigs: {}, runtimeConfigs: {}, runtimeSecrets: {} });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    const result = await new Registry(config({ HARNESS_MAX_RETRIES: 0 })).dispatch(
+      new HarnessClient(config({ HARNESS_MAX_RETRIES: 0 })), "vibe_app_config", "get",
+      { space_id: spaceId, app_id: v2AppId, env: "default" },
+    ) as Record<string, unknown>;
+    expect(result.workload_id).toBe(workloadId);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(new URL(String(fetchSpy.mock.calls[0]![0])).pathname).toBe(`/vibe-mode/v2/vibe-spaces/${spaceId}/apps/${v2AppId}/workloads`);
   });
 
   it.each([

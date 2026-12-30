@@ -412,7 +412,7 @@ export function vibeStageLogsExtract(raw: unknown, input?: Record<string, unknow
     lines: logs.lines.slice(-VIBE_LOG_LINE_LIMIT),
     total_lines: logs.lines.length,
     truncated: logs.lines.length > VIBE_LOG_LINE_LIMIT,
-    note: "Use download_logs for this run's log archive; later production-publish logs are not included.",
+    note: "Use download_logs for the whole-pipeline archive (production-publish logs are not included), or set stage_key for a stage-specific archive including PUBLISH.",
   };
 }
 

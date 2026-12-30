@@ -1153,6 +1153,119 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
     expect(request).not.toHaveProperty("workload_id");
   });
 
+  it("preserves removals in full JSON Patch config replacements", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockConfigApi(fetchSpy);
+    const result = await setup().call("harness_update", {
+      resource_type: "vibe_app_config", resource_id: v2AppId,
+      params: { space_id: spaceId, env: "default" },
+      patches: [{ op: "unset", field: "runtimeConfigs.KEEP" }],
+    });
+    expect(result.isError, JSON.stringify(data(result))).toBeUndefined();
+    const request = JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body));
+    expect(request.revision).toBe(4);
+    expect(request.runtimeConfigs).not.toHaveProperty("KEEP");
+    expect(request.runtimeConfigs).toHaveProperty("CHANGE", "old");
+  });
+
+  it("uses full replacement semantics for a revisioned config document", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockConfigApi(fetchSpy);
+    const result = await setup().call("harness_update", {
+      resource_type: "vibe_app_config", resource_id: v2AppId,
+      params: { space_id: spaceId, env: "default" },
+      body: {
+        env: "default", revision: 4,
+        appConfigs: { hpa: { enabled: true, minReplicas: 1, maxReplicas: 3 } },
+        runtimeConfigs: { CHANGE: "replacement-only" },
+        runtimeSecrets: { VIBE_SAT_SECRET: "vibe_sat" },
+      },
+    });
+    expect(result.isError, JSON.stringify(data(result))).toBeUndefined();
+    const request = JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body));
+    expect(request.revision).toBe(4);
+    expect(request.runtimeConfigs).toEqual({ CHANGE: "replacement-only" });
+    expect(request).not.toHaveProperty("env");
+    expect(request).not.toHaveProperty("space_id");
+    expect(request).not.toHaveProperty("workload_id");
+  });
+
+  it("rejects a revisioned config body for a different environment without a PUT", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const result = await setup().call("harness_update", {
+      resource_type: "vibe_app_config", resource_id: v2AppId,
+      params: { space_id: spaceId, env: "production" },
+      body: {
+        env: "default", revision: 4,
+        appConfigs: { hpa: { enabled: true, minReplicas: 1, maxReplicas: 3 } },
+        runtimeConfigs: { CHANGE: "replacement-only" },
+        runtimeSecrets: { VIBE_SAT_SECRET: "vibe_sat" },
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain('body.env "default" conflicts with params.env "production"');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
+  it("rejects a stale full config replacement without a merge or retry", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let puts = 0;
+    fetchSpy.mockImplementation(async (rawUrl, init) => {
+      const url = String(rawUrl);
+      if (url.endsWith(`/apps/${v2AppId}/workloads`)) return json({ content: [{ id: configWorkloadId }] });
+      if (url.includes(`/config/`)) {
+        if (init?.method === "PUT") {
+          puts += 1;
+          return new Response(JSON.stringify({ status: 409, code: "stale_version", message: "revision changed" }), { status: 409 });
+        }
+        return json(configStored);
+      }
+      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
+    });
+    const result = await setup().call("harness_update", {
+      resource_type: "vibe_app_config", resource_id: v2AppId,
+      params: { space_id: spaceId, env: "default" },
+      patches: [{ op: "set", field: "runtimeConfigs.CHANGE", value: "patched" }],
+    });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("stale_version");
+    expect(puts).toBe(1);
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+    expect(JSON.parse(String(phase2Writes(fetchSpy)[0]![1]?.body)).revision).toBe(4);
+  });
+
+  it.each([
+    { action: "deploy", params: {} },
+    { action: "pause", params: {} },
+    { action: "resume", params: {} },
+    { action: "rollback", params: {} },
+    { action: "scale", params: { size: "small" } },
+    { action: "set_subdomain", params: { subdomain: "demo-app" } },
+  ])("rejects conflicting original app identifiers before $action without fetch or write", async ({ action, params }) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ id: v2AppId, status: "ACTIVE" }));
+    const result = await setup().call("harness_execute", {
+      resource_type: "vibe_app", action, resource_id: v2AppId,
+      params: { space_id: spaceId, app_id: "x".repeat(22), ...params },
+    });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("Conflicting identifiers");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
+  it("falls back to the validated target app ID when confirmation name lookup has no name", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ id: v2AppId, status: "ACTIVE" }));
+    const result = await setup({ HARNESS_AUTO_APPROVE_RISK: "none" }, true).call("harness_delete", {
+      resource_type: "vibe_app", resource_id: v2AppId, params: { space_id: spaceId },
+    });
+    const message = confirmationMessage(result);
+    expect(message).toContain(v2AppId);
+    expect(message).not.toContain("undefined");
+    expect(message).not.toContain("Demo app");
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
   it.each([
     { body: { swaroop: true }, error: "default.swaroop is unknown" },
     { body: { appConfigs: { foo: {} } }, error: "configs.default.appConfigs.foo is unknown" },

@@ -282,6 +282,24 @@ function vibeGatePath(kind: "onboarding" | "deployment", input: Record<string, u
     .replace(`{${idField}}`, encodePathSegment(String(input[idField]))) + `/${route}`;
 }
 
+function vibeLogsDownloadPath(kind: "onboarding" | "deployment", input: Record<string, unknown>): string {
+  const idField = kind === "deployment" ? "deployment_id" : "onboarding_id";
+  const base = `${VIBE_SPACE_PATH}/apps/{app_id}/${kind === "deployment" ? "deployments/{deployment_id}" : "onboardings/{onboarding_id}"}`;
+  for (const field of ["space_id", "app_id", idField] as const) requiredString(input[field], field);
+  let path = base
+    .replace("{space_id}", encodePathSegment(String(input.space_id)))
+    .replace("{app_id}", encodePathSegment(String(input.app_id)))
+    .replace(`{${idField}}`, encodePathSegment(String(input[idField])));
+  if (input.stage_key !== undefined) path += `/stage/${encodePathSegment(requiredString(input.stage_key, "stage_key"))}/logs/download`;
+  else path += "/logs/download";
+  return path;
+}
+
+function validateVibeLogsDownloadInput(kind: "onboarding" | "deployment", input: Readonly<Record<string, unknown>>): void {
+  validateVibeInput(["app_id", kind === "deployment" ? "deployment_id" : "onboarding_id"])(input);
+  if (input.stage_key !== undefined) requiredString(input.stage_key, "stage_key");
+}
+
 function validateVibeGateInput(kind: "onboarding" | "deployment", input: Readonly<Record<string, unknown>>): void {
   validateVibeInput(["app_id", kind === "deployment" ? "deployment_id" : "onboarding_id"])(input);
   if (input.gate !== "publish" && input.gate !== "security") throw new Error("gate must be publish or security.");
@@ -898,22 +916,23 @@ const vibeV2Resources: ResourceDefinition[] = [
           { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
           { name: "stage_key", required: true, description: "Stage key such as BUILD, PREVIEW, SECURITY, PUBLISH_GATE, or PUBLISH." },
         ] },
-        actionDescription: "Read the last 200 lines for one onboarding stage; use download_logs for the archive.",
+        actionDescription: "Read the last 200 lines for one onboarding stage; use download_logs with an optional stage_key for a complete stage archive.",
       },
       download_logs: {
         ...vibeRead({
           method: "GET",
           path: `${VIBE_SPACE_PATH}/apps/{app_id}/onboardings/{onboarding_id}/logs/download`,
-          pathParams: { space_id: "space_id", app_id: "app_id", onboarding_id: "onboarding_id" },
+          pathBuilder: input => vibeLogsDownloadPath("onboarding", input),
           preflight: resolveVibeSpace,
-          validateInput: validateVibeInput(["app_id", "onboarding_id"]),
+          validateInput: input => validateVibeLogsDownloadInput("onboarding", input),
           responseExtractor: vibeLogsDownloadExtract,
         }),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
           { name: "onboarding_id", required: true, description: "22-character onboarding id; resource_id is accepted when app_id is supplied." },
+          { name: "stage_key", required: false, description: "Optional stage key such as PUBLISH; selects that stage's archive instead of the whole-pipeline archive." },
         ] },
-        actionDescription: "Get the state and signed link for this onboarding run's log archive; later production-publish logs are not included.",
+        actionDescription: "Get a log archive link. Omit stage_key for the build/preview pipeline archive (production-publish logs are not included); set stage_key to retrieve a stage-specific archive, including PUBLISH.",
       },
     },
   },
@@ -1055,22 +1074,23 @@ const vibeV2Resources: ResourceDefinition[] = [
           { name: "deployment_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
           { name: "stage_key", required: true, description: "Stage key such as BUILD, PREVIEW, SECURITY, PUBLISH_GATE, or PUBLISH." },
         ] },
-        actionDescription: "Read the last 200 lines for one deployment stage; use download_logs for the archive.",
+        actionDescription: "Read the last 200 lines for one deployment stage; use download_logs with an optional stage_key for a complete stage archive.",
       },
       download_logs: {
         ...vibeRead({
           method: "GET",
           path: `${VIBE_SPACE_PATH}/apps/{app_id}/deployments/{deployment_id}/logs/download`,
-          pathParams: { space_id: "space_id", app_id: "app_id", deployment_id: "deployment_id" },
+          pathBuilder: input => vibeLogsDownloadPath("deployment", input),
           preflight: resolveVibeSpace,
-          validateInput: validateVibeInput(["app_id", "deployment_id"]),
+          validateInput: input => validateVibeLogsDownloadInput("deployment", input),
           responseExtractor: vibeLogsDownloadExtract,
         }),
         paramsSchema: { fields: [
           { name: "app_id", required: true, description: "22-character app id." },
           { name: "deployment_id", required: true, description: "22-character deployment id; resource_id is accepted when app_id is supplied." },
+          { name: "stage_key", required: false, description: "Optional stage key such as PUBLISH; selects that stage's archive instead of the whole-pipeline archive." },
         ] },
-        actionDescription: "Get the state and signed link for this deployment run's log archive; later production-publish logs are not included.",
+        actionDescription: "Get a log archive link. Omit stage_key for the build/preview pipeline archive (production-publish logs are not included); set stage_key to retrieve a stage-specific archive, including PUBLISH.",
       },
     },
   },

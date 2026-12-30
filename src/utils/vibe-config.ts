@@ -127,6 +127,10 @@ function vibeConfigUpdateBody(input: Readonly<Record<string, unknown>>): Record<
 export function validateVibeConfigUpdateInput(input: Readonly<Record<string, unknown>>): void {
   validateVibeInput(["app_id"])(input);
   const env = vibeConfigEnvironment(input, true)!;
+  const rawBody = objectBody(input as Record<string, unknown>);
+  if (rawBody.env !== undefined && rawBody.env !== env) {
+    throw new Error(`body.env "${String(rawBody.env)}" conflicts with params.env "${env}".`);
+  }
   const body = vibeConfigUpdateBody(input);
   const blocks: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(body)) {
@@ -243,7 +247,29 @@ function isVibeErrorCode(error: unknown, code: string): boolean {
 export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<{ result: unknown }> {
   await resolveVibePrimaryWorkload(ctx);
   const env = vibeConfigEnvironment(ctx.input, true)!;
+  const inputBody = objectBody(ctx.input as Record<string, unknown>);
+  const isFullReplacement = ctx.input.patches !== undefined || (inputBody.env !== undefined && inputBody.revision !== undefined);
   const body = vibeConfigUpdateBody(ctx.input);
+  const sendUpdate = async (revision: unknown, config: Record<string, unknown>) => {
+    const raw = await vibePreflightRequest<unknown>(ctx, {
+      method: "PUT",
+      path: vibeConfigPath(ctx.input, env),
+      body: { revision, ...config },
+      retryPolicy: "do_not_retry",
+    });
+    const updated = isRecord(raw) ? { ...raw } : raw;
+    if (isRecord(updated)) {
+      if (updated.env === undefined) updated.env = env;
+      for (const block of VIBE_CONFIG_BLOCKS) if (updated[block] === undefined) updated[block] = config[block];
+    }
+    const result = vibeAppConfigExtract(updated, { ...ctx.input, env });
+    return { result: { ...result as Record<string, unknown>, next: "Config saved but not applied by this call; use vibe_deployment redeploy to deploy the live version with a gate. Deploy and rollback also use saved config with gates; scale, pause, and resume apply it without an approval gate." } };
+  };
+  if (isFullReplacement) {
+    if (inputBody.revision === undefined) throw new Error("Full config replacement requires its original revision.");
+    const replacement = mergeVibeConfig({ env }, body);
+    return sendUpdate(inputBody.revision, replacement);
+  }
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const stored = await readVibeConfig(ctx, env);
     if (isRecord(stored.appConfigs) && "size" in stored.appConfigs) {
@@ -256,19 +282,7 @@ export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<
     }
     const merged = mergeVibeConfig(stored, body);
     try {
-      const raw = await vibePreflightRequest<unknown>(ctx, {
-        method: "PUT",
-        path: vibeConfigPath(ctx.input, env),
-        body: { revision: stored.revision, ...merged },
-        retryPolicy: "do_not_retry",
-      });
-      const updated = isRecord(raw) ? { ...raw } : raw;
-      if (isRecord(updated)) {
-        if (updated.env === undefined) updated.env = stored.env;
-        for (const block of VIBE_CONFIG_BLOCKS) if (updated[block] === undefined) updated[block] = merged[block];
-      }
-      const result = vibeAppConfigExtract(updated, { ...ctx.input, env });
-      return { result: { ...result as Record<string, unknown>, next: "Config saved but not applied by this call; use vibe_deployment redeploy to deploy the live version with a gate. Deploy and rollback also use saved config with gates; scale, pause, and resume apply it without an approval gate." } };
+      return await sendUpdate(stored.revision, merged);
     } catch (error) {
       if (attempt === 0 && isVibeErrorCode(error, "stale_version")) continue;
       throw error;
