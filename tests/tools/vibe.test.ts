@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
 import * as z from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { Config } from "../../src/config.js";
@@ -333,35 +334,52 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(list?.description).toContain("retain the app_id returned by create");
   });
 
-  it("documents workspace link persistence and cross-session recovery", async () => {
+  it("documents concise workspace link persistence and cross-session recovery", async () => {
     const tools = setup();
     const app = data(await tools.call("harness_describe", { resource_type: "vibe_app" }));
     const create = (app.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "create");
-    expect(create?.description).toContain(".harness/vibeapp.yaml");
-    for (const field of ["space_id", "app_id", "source_id"]) expect(create?.description).toContain(`${field}: <${field}>`);
-    expect(create?.description).toContain("Do not change `.gitignore`");
-    expect(create?.description).not.toContain("gitignored");
-    expect(create?.description).not.toContain("ignore `.harness/");
-    expect(create?.description).toContain("ask before replacing");
-
     const prepare = (app.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "prepare_upload");
-    expect(prepare?.description).toContain("always read `.harness/vibeapp.yaml`");
-    expect(prepare?.description).toContain("require every explicit input, including `source_id`, to match the link");
-    expect(prepare?.description).toContain("source.id");
-    expect(prepare?.description).toContain("never substitute a source-version ID");
-    expect(prepare?.description).toContain("no upload write");
-
+    const resume = (app.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "resume_upload");
     const deployment = data(await tools.call("harness_describe", { resource_type: "vibe_deployment" }));
     const redeploy = (deployment.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "redeploy");
-    expect(redeploy?.description).toContain("always read `.harness/vibeapp.yaml`");
-    expect(redeploy?.description).toContain("even when both IDs are explicit");
-    expect(redeploy?.description).toContain("require every explicit app or space ID to match the link");
-    expect(redeploy?.description).toContain("params.space_id");
-    expect(redeploy?.description).toContain("source_id` is not a redeploy input");
-    expect(redeploy?.description).toContain("Missing, incomplete, or conflicting target information");
-    expect(redeploy?.description).toContain("no deployment write");
-    expect(redeploy?.description).toContain("Never guess from app or space listings");
-    expect(JSON.stringify({ create, prepare, redeploy })).not.toMatch(/\bV1\b|\bV2\b|app-only/);
+
+    for (const operation of [create, prepare, resume, redeploy]) expect(operation?.description?.length).toBeLessThanOrEqual(500);
+
+    expect(create?.description).toContain("Before creating, read any `.harness/vibeapp.yaml`");
+    expect(create?.description).toContain("if a link already exists, ask before replacing it");
+    expect(create?.description).toContain("send no create on decline");
+    expect(create?.description).toContain("After success");
+    for (const field of ["space_id", "app_id", "source_id"]) expect(create?.description).toContain(field);
+    expect(create?.description).toContain("Do not change `.gitignore`");
+
+    for (const action of [prepare, resume]) {
+      expect(action?.description).toContain("Read `.harness/vibeapp.yaml` first");
+      expect(action?.description).toContain("reject explicit mismatches with no upload write");
+      expect(action?.description).toContain("source_id");
+      expect(action?.description).toContain("vibe_app.get");
+      expect(action?.description).toContain("persist");
+      expect(action?.description).toContain("Missing files or insufficient app/space targets require clarification");
+    }
+    expect(prepare?.description).toContain("recover `source.id`");
+    expect(prepare?.description).toContain("never use a source-version ID");
+
+    expect(redeploy?.description).toContain("Read `.harness/vibeapp.yaml` before confirmation");
+    expect(redeploy?.description).toContain("reject explicit mismatches with no deployment write");
+    expect(redeploy?.description).toContain("`source_id` is not an input");
+    expect(redeploy?.description).toContain("Missing or insufficient targets require clarification");
+    expect(redeploy?.description).toContain("never guess from listings");
+    expect(JSON.stringify({ create, prepare, resume, redeploy })).not.toMatch(/\bV1\b|\bV2\b|app-only/);
+  });
+
+  it("keeps README workspace recovery guidance consistent", () => {
+    const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+    expect(readme).toContain("reads any existing workspace binding before creating an app");
+    expect(readme).toContain("asks before replacing it and sends no create on decline");
+    expect(readme).toContain("before `prepare_upload`, `resume_upload`, or redeploy");
+    expect(readme).toContain("If only `source_id` is missing");
+    expect(readme).toContain("recovers `source.id`, and persists it back to the link");
+    expect(readme).toContain("A missing link file or insufficient app/space information requires clarification");
+    expect(readme).toContain("rejects explicit mismatches before confirmation with no deployment write");
   });
 
   it.each(["vibe_project", "vibe_app_lifecycle"])("does not describe removed legacy resource %s", async resource_type => {
