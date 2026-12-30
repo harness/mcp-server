@@ -15,7 +15,7 @@
 | Files per skill manifest | `<= 50` | `tests/coding-standards/skills-contract.test.ts` (`L1_BUDGET`) |
 | `tools/list` compact schema overhead | `0 B` | `tests/tools/schema-profile.test.ts` |
 
-Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The current four skills have 17 files (`21,076 B`) and `2,580 B` of serialized frontmatter (`harness-platform-conventions` `1,646 B`, `harness-pipelines` `9,803 B`, `harness-fme` `6,671 B`, `harness-chaos` `2,956 B`). The previous integration measured `27,912 B` and `2,953 B` respectively (`harness-fme` `11,297 B`). These are bundle sizes, not model token counts.
+Run `pnpm build && pnpm skills:baseline` to inspect the bundle and `pnpm standards:check` to enforce the limits. The current four skills have 17 files (`21,207 B`) and `2,580 B` of serialized frontmatter (`harness-platform-conventions` `1,646 B`, `harness-pipelines` `9,803 B`, `harness-fme` `6,671 B`, `harness-chaos` `3,087 B`). The previous integration measured `27,912 B` and `2,953 B` respectively (`harness-fme` `11,297 B`). These are bundle sizes, not model token counts.
 
 ## Paired A/B Evaluation Results
 
@@ -80,6 +80,17 @@ Evaluating by **cost per successful task** (accounting for `skills/list` discove
 | **`FME` (`claude-sonnet-5-5`)** | **`on`** | **`10 / 12`** | **`~3,900 B`** | **`7.70` (`-50.6%`)** | **`27,899` (`-55.3%`)** | — |
 
 - **Router retention & deduplication:** Across the `184` pipeline `on` runs and `60` general routing runs, `harness-pipelines` activated on `112 / 184` pipeline tasks (`0.0%` false activation on routing), while `harness-platform-conventions` activated on `2 / 184` pipeline tasks (`0 / 60` on routing) and `_shared/{scope-resolution,schema-validation-loop}.md` were opened `0 / 184` times. Single-resource URL/scope/discovery sentences already covered by `server.instructions` were removed from `_shared/*.md`, and bare scoped secret-ID rules for `connector.spec` were added to `harness_describe(resource_type="connector")` so `2025` and `skills=off` clients retain full single-resource fidelity. `MAX_BUNDLED_SKILLS = 6` is a hard ceiling, not a quota; additional domain routers remain gated on measured A/B lift.
+
+### 5. Chaos APM Probe Authoring (`mode=compact`, instructions on, 3 repeats)
+
+Measured over stdio with the local stub Harness API at the working tree based on `3314b48`, using `claude-haiku-5-5` and the selected `create-apm-probe` and `get-chaos-probe` goldens. Each row has 6 runs (2 tasks × 3 repeats).
+
+| Skills | `n` | `any_call_correct` | `create_apm` correct | Calls/task | Input tokens/task | Skill activation | Skill reads/task | Read-only false activation |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `off` | `6` | `66.7%` | `1 / 3` (`33.3%`) | `5.67` | `106,446` | `0.0%` | `0.00` | `0.0%` (`0 / 3`) |
+| **`on`** | **`6`** | **`100.0%` (`+33.3 pp`)** | **`3 / 3` (`100.0%`, `+66.7 pp`)** | **`4.00` (`-29.4%`)** | **`86,140` (`-19.1%`)** | **`50.0%` (`3 / 6`)** | **`1.00`** | **`0.0%` (`0 / 3`)** |
+
+Both modes passed all 3 `get-chaos-probe` controls. Every skills-on create run successfully read `harness-chaos/SKILL.md` and `modules/apm-probes.md`; there were no read errors and no skill reads on the lookup controls. The raw `simple_request_false_activation_rate` is `50.0%` only because the generic classifier treats the non-pipeline `create-apm-probe` write task as a simple request. Those 3 activations are the intended APM authoring workflow, not unrelated activation; actual unrelated activation is `0 / 6`.
 
 ## Service Ownership, Read-Only Visibility & FME Boundaries
 

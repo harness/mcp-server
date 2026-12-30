@@ -61,7 +61,7 @@ def start_stub() -> tuple[HTTPServer, int]:
 
 
 # Mirrors the server's near-miss resolution, so a call the server accepts counts as correct.
-ALIASES = {"repo": "repository", "repos": "repository", "pr": "pull_request", "exec": "execution", "env": "environment", "svc": "service"}
+ALIASES = {"repo": "repository", "repos": "repository", "pr": "pull_request", "exec": "execution", "env": "environment", "svc": "service", "probe": "chaos_probe"}
 
 
 def canon(key: str, v: object) -> set[str]:
