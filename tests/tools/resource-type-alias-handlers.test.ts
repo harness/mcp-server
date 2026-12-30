@@ -54,6 +54,17 @@ describe("resource_type aliases reach handlers in canonical form", () => {
     expect(dispatchExecute.mock.calls[0]![1]).toBe("pipeline");
   });
 
+  it("harness_execute canonicalizes probe to chaos_probe", async () => {
+    const { call, dispatchExecute } = setup();
+    await call("harness_execute", {
+      resource_type: "probe",
+      action: "create_apm",
+      body: { connector_ref: "account.prom", query: "avg(up)", name: "availability" },
+    });
+    expect(dispatchExecute.mock.calls[0]![1]).toBe("chaos_probe");
+    expect(dispatchExecute.mock.calls[0]![2]).toBe("create_apm");
+  });
+
   it("harness_search canonicalizes resource_types", async () => {
     const { call, dispatch } = setup();
     await call("harness_search", { query: "x", resource_types: ["pipelines", "repo"] });

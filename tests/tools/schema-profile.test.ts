@@ -70,6 +70,11 @@ describe("HARNESS_SCHEMA_MODE", () => {
     expect(listSchema.properties.resource_type?.enum).toContain("feature_flag");
     expect(listSchema.properties.resource_type?.enum).toContain("artifact_scan_v3");
 
+    const executeSchema = tools.get("harness_execute")!.schema as {
+      properties: Record<string, { enum?: string[] }>;
+    };
+    expect(executeSchema.properties.resource_type?.enum).toContain("probe");
+
     const describeSchema = tools.get("harness_describe")!.schema as {
       properties: Record<string, { enum?: string[] }>;
     };

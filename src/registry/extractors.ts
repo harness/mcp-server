@@ -4,7 +4,8 @@ import { encodePathSegment } from "../utils/path.js";
  * Used across all toolset definitions — eliminates per-file duplication.
  */
 import YAML from "yaml";
-import { asRecord, isRecord } from "../utils/type-guards.js";
+import { asRecord, coerceRecord, isRecord } from "../utils/type-guards.js";
+import { apmQueryPage } from "./apm-query-page.js";
 import { decodeBase64ToUtf8 } from "../utils/base64.js";
 import { parseZipCsv } from "../utils/zip-csv.js";
 import {
@@ -1784,6 +1785,151 @@ export const chaosProbeListExtract = (raw: unknown): { items: unknown[]; total: 
     total: r.totalNoOfProbes ?? (Array.isArray(r.data) ? r.data.length : 0),
   };
 };
+
+const APM_QUERY_KEEP = ["id", "name", "kind", "unit", "applicationName", "resultField", "expression"] as const;
+
+function compactApmQuery(query: unknown): Record<string, unknown> {
+  if (!isRecord(query)) return {};
+  const out: Record<string, unknown> = {};
+  for (const key of APM_QUERY_KEEP) {
+    const value = query[key];
+    if (value != null && value !== "") out[key] = value;
+  }
+  return out;
+}
+
+function compactApmConnector(connector: unknown): unknown {
+  if (!isRecord(connector)) return connector;
+  const out: Record<string, unknown> = {};
+  for (const key of ["ref", "name", "type", "probeType", "url"] as const) {
+    if (connector[key] != null && connector[key] !== "") out[key] = connector[key];
+  }
+  return out;
+}
+
+/**
+ * Slim APM probe recommendations: keep the fields the agent shows and sends
+ * back on create_apm. Drops nested apmProbe fragments and label catalogues.
+ */
+export function chaosApmRecommendationsExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const results = Array.isArray(raw.results)
+    ? raw.results.map((item) => {
+        if (!isRecord(item)) return item;
+        const recs = Array.isArray(item.recommendations)
+          ? item.recommendations.map((rec) => {
+              if (!isRecord(rec)) return rec;
+              const query = compactApmQuery(rec.query);
+              return {
+                rank: rec.rank,
+                expression: rec.expression,
+                ...(rec.aggregation ? { aggregation: rec.aggregation } : {}),
+                ...(rec.resultField ? { resultField: rec.resultField } : {}),
+                ...(rec.direction ? { direction: rec.direction } : {}),
+                ...(rec.score != null ? { score: rec.score } : {}),
+                ...(rec.reason ? { reason: rec.reason } : {}),
+                ...(rec.source ? { source: rec.source } : {}),
+                ...(Object.keys(query).length > 0 ? { query } : {}),
+              };
+            })
+          : [];
+        return {
+          index: item.index,
+          ...(item.connectorRef ? { connectorRef: item.connectorRef } : {}),
+          ...(item.gcp != null ? { gcp: item.gcp } : {}),
+          status: item.status,
+          ...(item.error ? { error: item.error } : {}),
+          ...(item.connector != null ? { connector: compactApmConnector(item.connector) } : {}),
+          ...(item.probeType ? { probeType: item.probeType } : {}),
+          ...(item.totalQueries != null ? { totalQueries: item.totalQueries } : {}),
+          ...(item.rankedQueries != null ? { rankedQueries: item.rankedQueries } : {}),
+          recommendations: recs,
+        };
+      })
+    : [];
+  return {
+    prompt: raw.prompt,
+    succeeded: raw.succeeded,
+    failed: raw.failed,
+    results,
+  };
+}
+
+/**
+ * Pages the bounded catalogue returned by the provider.
+ */
+export function chaosApmQueriesExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  if (!isRecord(raw)) return raw;
+  const body = coerceRecord(input?.body) ?? input ?? {};
+  const { limit, offset } = apmQueryPage(body);
+  const results = Array.isArray(raw.results)
+    ? raw.results.map((item) => {
+        if (!isRecord(item)) return item;
+        const all = Array.isArray(item.queries) ? item.queries : [];
+        const queries = all.slice(offset, offset + limit).map(compactApmQuery);
+        const truncated = offset + queries.length < all.length;
+        return {
+          index: item.index,
+          ...(item.connectorRef ? { connectorRef: item.connectorRef } : {}),
+          status: item.status,
+          ...(item.error ? { error: item.error } : {}),
+          ...(item.connector != null ? { connector: compactApmConnector(item.connector) } : {}),
+          ...(item.probeType ? { probeType: item.probeType } : {}),
+          totalQueries: all.length,
+          offset,
+          shown: queries.length,
+          truncated,
+          ...(truncated ? { nextOffset: offset + queries.length } : {}),
+          queries,
+        };
+      })
+    : [];
+  return {
+    succeeded: raw.succeeded,
+    failed: raw.failed,
+    results,
+  };
+}
+
+export function chaosApmComparatorExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  return {
+    ...pickPresent(raw, [
+      "probeId", "source", "direction", "directionSource", "lookback",
+      "reasoning", "baselineFailRatio", "fallback", "rule", "note",
+    ]),
+    ...(isRecord(raw.comparator) && { comparator: pickPresent(raw.comparator, ["type", "criteria", "value"]) }),
+    ...(isRecord(raw.stats) && { stats: pickPresent(raw.stats, ["count", "min", "max", "mean", "stdDev", "p1", "p50", "p99"]) }),
+    ...(isRecord(raw.baseline) && { baseline: pickPresent(raw.baseline, ["typical", "envelope", "typicalStat", "envelopeStat"]) }),
+  };
+}
+
+/** Keep only creation outcomes and identifiers needed for follow-up calls. */
+export function chaosApmCreateExtract(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const results = Array.isArray(raw.results)
+    ? raw.results.map((item) => {
+        if (!isRecord(item)) return item;
+        const outcome = asRecord(item.probe);
+        const saved = asRecord(outcome?.probe);
+        const requested = asRecord(asRecord(outcome?.probeRequest)?.probeProperties);
+        const comparator = asRecord(asRecord(saved?.apmProperties)?.comparator)
+          ?? asRecord(asRecord(requested?.apmProbe)?.comparator);
+        const suggestion = asRecord(outcome?.comparatorSuggestion);
+        return {
+          ...pickPresent(item, ["index", "status", "error"]),
+          ...(saved && pickPresent(saved, ["probeId", "name", "revisionId"])),
+          ...(comparator && { comparator: pickPresent(comparator, ["type", "criteria", "value"]) }),
+          ...(suggestion && { comparatorSuggestion: chaosApmComparatorExtract(suggestion) }),
+        };
+      })
+    : [];
+  return {
+    created: raw.created,
+    failed: raw.failed,
+    results,
+  };
+}
 
 /**
  * Extract chaos infrastructure list response: { totalNoOfInfras, infras: [...] }
