@@ -461,7 +461,7 @@ export interface EndpointSpec {
   /**
    * Runs before the approval prompt, on a copy of the input, so `confirmNote` can name what the call
    * touches (e.g. look up a title by id). Writes what it finds into that copy. A throw or a wait over
-   * a few seconds is ignored: the prompt just goes without it.
+   * a few seconds is ignored: the prompt just goes without it. Never changes the call itself.
    */
   confirmPrefetch?: (ctx: PreflightContext) => Promise<void>;
   /**

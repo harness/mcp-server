@@ -11,7 +11,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { createLogger } from "./logger.js";
 import { currentHarnessRequestCredentials } from "../client/request-credentials.js";
-import { type RiskLevel, type AutoApproveRisk, type EndpointSpec, shouldAutoApprove, requiresConfirmation } from "../registry/types.js";
+import { type RiskLevel, type AutoApproveRisk, shouldAutoApprove, requiresConfirmation } from "../registry/types.js";
 
 const log = createLogger("elicitation");
 

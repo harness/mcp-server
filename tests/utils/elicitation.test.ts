@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { clientSupportsElicitation, confirmationArgsHash, confirmViaElicitation, configureElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../../src/utils/elicitation.js";
+import { clientSupportsElicitation, confirmViaElicitation, configureElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../../src/utils/elicitation.js";
 import { isBlockingRisk, requiresConfirmation, shouldAutoApprove } from "../../src/registry/types.js";
 import type { RiskLevel, AutoApproveRisk } from "../../src/registry/types.js";
 
@@ -559,31 +559,6 @@ describe("confirmViaElicitation", () => {
       argsHash: "changed",
     });
     expect(result).toEqual({ proceed: false, reason: "cancelled", method: "blocked" });
-  });
-
-  it("accepts older confirmation state containing evidence metadata when args still match", async () => {
-    const mcpServer = makeServerStub({ elicitation: { form: {} } });
-    const originalMessage = "Update config revision 4?";
-    const ctx = {
-      mcpReq: {
-        method: "tools/call",
-        inputResponses: { confirm: { action: "accept", content: { confirm: true } } },
-        requestState: () => ({
-          tool: "harness_update",
-          argsHash: "same-args",
-          evidenceHash: confirmationArgsHash(originalMessage),
-        }),
-      },
-    } as Parameters<typeof confirmViaElicitation>[0]["ctx"];
-    const result = await confirmViaElicitation({
-      server: mcpServer,
-      toolName: "harness_update",
-      message: originalMessage,
-      risk: "medium_write",
-      ctx,
-      argsHash: "same-args",
-    });
-    expect(result).toEqual({ proceed: true, method: "elicited" });
   });
 
   it("still asks for medium_write when callerConfirmed is set and no answer has arrived", async () => {

@@ -102,5 +102,4 @@ describe("resolveConfirmNoteAsync", () => {
       vi.useRealTimers();
     }
   });
-
 });

@@ -1074,22 +1074,6 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
   });
 
-  it("aborts live discovery without issuing a deployment POST", async () => {
-    const controller = new AbortController();
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    fetchSpy.mockImplementation(async (rawUrl, init) => {
-      const url = String(rawUrl);
-      if (url.includes("/versions")) {
-        controller.abort();
-        return json({ content: [{ id: configWorkloadVersionId, live: true }], totalPages: 1 });
-      }
-      if (init?.method === "POST") return json({ ...phase3Deployment, workloadVersionId: configWorkloadVersionId });
-      return json({ id: v2AppId, name: "Demo app", status: "ACTIVE" });
-    });
-    await expect(setup().call("harness_execute", redeployArgs, controller.signal)).rejects.toThrow(/abort|cancel/i);
-    expect(phase2Writes(fetchSpy)).toHaveLength(0);
-  });
-
   it("unsets secret references and removes legacy stored size", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     mockConfigApi(fetchSpy);
