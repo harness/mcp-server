@@ -2,6 +2,7 @@ import { encodePathSegment } from "../utils/path.js";
 import { randomUUID } from "node:crypto";
 import { type Config, resolveProductBaseUrl } from "../config.js";
 import type { HarnessClient } from "../client/harness-client.js";
+import { currentHarnessRequestCredentials } from "../client/request-credentials.js";
 import { HarnessApiError } from "../utils/errors.js";
 import type { ResourceDefinition, ToolsetDefinition, ToolsetName, OperationName, EndpointSpec, FilterFieldSpec, ResourceScope } from "./types.js";
 import type { AuditManager } from "../audit/manager.js";
@@ -13,6 +14,7 @@ import { applyHeaderPagination } from "./pagination.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { canonicalizeListFilterEnums } from "./enum-utils.js";
 import { assertListScopeResolved } from "./list-filter-utils.js";
+import { normalizeScopeValue, resolveScopeValue } from "./scope-utils.js";
 
 // Import all toolsets
 import { pipelinesToolset } from "./toolsets/pipelines.js";
@@ -166,10 +168,7 @@ interface ExplicitScopeValues {
 }
 
 function resolveScopeString(value: unknown, fallback: string | undefined): string | undefined {
-  if (typeof value === "string" && value !== "") {
-    return value;
-  }
-  return fallback && fallback !== "" ? fallback : undefined;
+  return resolveScopeValue(value, fallback);
 }
 
 function getExplicitScopeValues(scope: ResourceScope, input: Record<string, unknown>, config: Config): ExplicitScopeValues {
@@ -658,8 +657,14 @@ export class Registry {
     return new Set(valid);
   }
 
-  get orgId(): string | undefined { return this.config.HARNESS_ORG; }
-  get projectId(): string | undefined { return this.config.HARNESS_PROJECT; }
+  get orgId(): string | undefined {
+    return normalizeScopeValue(currentHarnessRequestCredentials()?.defaultOrg)
+      ?? normalizeScopeValue(this.config.HARNESS_ORG);
+  }
+  get projectId(): string | undefined {
+    return normalizeScopeValue(currentHarnessRequestCredentials()?.defaultProject)
+      ?? normalizeScopeValue(this.config.HARNESS_PROJECT);
+  }
   get baseUrl(): string { return this.config.HARNESS_BASE_URL; }
   /** True when tool schemas should not inline the resource_type enum. */
   get compactSchemas(): boolean { return this.config.HARNESS_SCHEMA_MODE !== "full"; }
@@ -812,8 +817,8 @@ export class Registry {
         resourceType,
         spec.scope ? { ...def, scope: spec.scope } : def,
         input,
-        this.config.HARNESS_ORG,
-        this.config.HARNESS_PROJECT,
+        this.orgId,
+        this.projectId,
       );
       if (def.listFilterFields) {
         const missing = def.listFilterFields
@@ -965,8 +970,8 @@ export class Registry {
     if (spec.pathBuilder) {
       try {
         spec.pathBuilder(input, {
-          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
-          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.orgId,
+          HARNESS_PROJECT: this.projectId, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
         });
       } catch {
         safeSpec = { ...spec, pathBuilder: undefined };
@@ -995,11 +1000,14 @@ export class Registry {
     const effectiveDefScope = spec.scope ?? def.scope;
     const auditScope = spec.scope ? undefined : (isResourceScope(input.resource_scope) ? input.resource_scope : undefined);
 
+    const defaultOrgId = this.orgId;
+    const defaultProjectId = this.projectId;
+
     // Resolve path using pathBuilder if present, otherwise use static path
     const resolvedPath = spec.pathBuilder
       ? spec.pathBuilder(input, {
-          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
-          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: defaultOrgId,
+          HARNESS_PROJECT: defaultProjectId, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
         })
       : spec.path;
 
@@ -1013,18 +1021,18 @@ export class Registry {
       action: auditCtx?.action,
       org_id: auditScope
         ? shouldUseOrg(auditScope)
-          ? (input.org_id as string | undefined) ?? this.config.HARNESS_ORG
+          ? resolveScopeValue(input.org_id, defaultOrgId)
           : undefined
         : effectiveDefScope === "account"
           ? undefined
-          : (input.org_id as string | undefined) ?? (def.scopeOptional && !spec.scope ? undefined : this.config.HARNESS_ORG),
+          : resolveScopeValue(input.org_id, def.scopeOptional && !spec.scope ? undefined : defaultOrgId),
       project_id: auditScope
         ? shouldUseProject(auditScope)
-          ? (input.project_id as string | undefined) ?? this.config.HARNESS_PROJECT
+          ? resolveScopeValue(input.project_id, defaultProjectId)
           : undefined
         : effectiveDefScope === "account" || effectiveDefScope === "org"
           ? undefined
-          : (input.project_id as string | undefined) ?? (def.scopeOptional && !spec.scope ? undefined : this.config.HARNESS_PROJECT),
+          : resolveScopeValue(input.project_id, def.scopeOptional && !spec.scope ? undefined : defaultProjectId),
       account_id: this.getAccountId(),
       risk: resolveOperationRisk(spec.operationPolicy, input),
       confirmation: auditCtx?.confirmation,
@@ -1047,11 +1055,27 @@ export class Registry {
     signal?: AbortSignal,
   ): Promise<unknown> {
     spec.validateInput?.(input);
+    // Reject explicit whitespace-only org_id/project_id rather than silently
+    // redirecting to a default scope or sending blank spaces to Harness APIs.
+    // Preserve explicit "" sentinels (e.g. STO account-scope preflight clearing).
+    if (typeof input.org_id === "string" && input.org_id !== "" && input.org_id.trim() === "") {
+      throw new Error("org_id must not be blank.");
+    }
+    if (typeof input.project_id === "string" && input.project_id !== "" && input.project_id.trim() === "") {
+      throw new Error("project_id must not be blank.");
+    }
     const resolvedAccountId = this.getAccountId();
-    const resolvedConfig: Config = { ...this.config, HARNESS_ACCOUNT_ID: resolvedAccountId };
+    const resolvedOrgId = this.orgId;
+    const resolvedProjectId = this.projectId;
+    const resolvedConfig: Config = {
+      ...this.config,
+      HARNESS_ACCOUNT_ID: resolvedAccountId,
+      HARNESS_ORG: resolvedOrgId,
+      HARNESS_PROJECT: resolvedProjectId,
+    };
     const effectiveDefScope = spec.scope ?? def.scope;
     const requestedScope = spec.scope ? undefined : getRequestedScope(def, input);
-    const explicitScopeValues = requestedScope ? getExplicitScopeValues(requestedScope, input, this.config) : undefined;
+    const explicitScopeValues = requestedScope ? getExplicitScopeValues(requestedScope, input, resolvedConfig) : undefined;
     const pathDefaultScope = requestedScope ?? effectiveDefScope;
 
     const resolvedRoute = spec.routeResolver ? spec.routeResolver(input, resolvedConfig) : undefined;
@@ -1087,12 +1111,12 @@ export class Registry {
       if (spec.pathParams) {
         for (const [inputKey, pathPlaceholder] of Object.entries(spec.pathParams)) {
           let value = input[inputKey];
-          if (value === undefined || value === "") {
-            // Default scope placeholders from config for project/org-scoped resources
+          if (value === undefined) {
+            // Default omitted scope placeholders from request/config defaults for project/org-scoped resources
             if (pathPlaceholder === "org" && shouldUseOrg(pathDefaultScope)) {
-              value = explicitScopeValues?.orgId ?? this.config.HARNESS_ORG;
+              value = explicitScopeValues?.orgId ?? resolvedOrgId;
             } else if (pathPlaceholder === "project" && shouldUseProject(pathDefaultScope)) {
-              value = explicitScopeValues?.projectId ?? this.config.HARNESS_PROJECT;
+              value = explicitScopeValues?.projectId ?? resolvedProjectId;
             }
           }
           if (value === undefined || value === "") {
@@ -1135,19 +1159,22 @@ export class Registry {
       // keyed on product: "fme" so a future non-FME scopeOptional resource with an
       // unrelated field literally named `workspace_id` never loses its scope params.
       const suppressForFmeWorkspace = def.product === "fme" && input.workspace_id !== undefined;
-      if (input.org_id && !suppressForFmeWorkspace) {
-        params[orgParam] = input.org_id as string;
+      const explicitOrg = normalizeScopeValue(input.org_id);
+      const explicitProject = normalizeScopeValue(input.project_id);
+      if (explicitOrg && !suppressForFmeWorkspace) {
+        params[orgParam] = explicitOrg;
       }
-      if (input.project_id && !suppressForFmeWorkspace) {
-        params[projectParam] = input.project_id as string;
+      if (explicitProject && !suppressForFmeWorkspace) {
+        params[projectParam] = explicitProject;
       }
     } else {
-      // Standard scoping: always inject based on scope level, falling back to config defaults
+      // Standard scoping: always inject based on scope level, falling back to request/config defaults
+      // only when the caller omitted org_id/project_id. Explicit "" sentinels are preserved as "".
       if (effectiveDefScope === "project" || effectiveDefScope === "org") {
-        params[orgParam] = (input.org_id as string) ?? this.config.HARNESS_ORG;
+        params[orgParam] = (input.org_id as string | undefined) ?? resolvedOrgId;
       }
       if (effectiveDefScope === "project") {
-        params[projectParam] = (input.project_id as string) ?? this.config.HARNESS_PROJECT;
+        params[projectParam] = (input.project_id as string | undefined) ?? resolvedProjectId;
       }
     }
     // Inject custom account param when scopeParams.account is set
@@ -1162,7 +1189,7 @@ export class Registry {
       const orgKey = effectiveScopeParams?.org ?? "orgIdentifier";
       const cur = params[orgKey];
       if (cur === undefined || cur === "") {
-        const fallback = (input.org_id as string) ?? this.config.HARNESS_ORG;
+        const fallback = resolveScopeValue(input.org_id, resolvedOrgId);
         if (fallback) {
           params[orgKey] = fallback;
         }
@@ -1391,10 +1418,10 @@ export class Registry {
       for (const [inputKey, pathPlaceholder] of Object.entries(allPathParams)) {
         if (baseLinkParams[pathPlaceholder]) continue; // already set
         let value = input[inputKey] as string | undefined;
-        if (!value && pathPlaceholder === "org") {
-          value = this.config.HARNESS_ORG;
-        } else if (!value && pathPlaceholder === "project") {
-          value = this.config.HARNESS_PROJECT;
+        if (value === undefined && pathPlaceholder === "org") {
+          value = resolvedOrgId;
+        } else if (value === undefined && pathPlaceholder === "project") {
+          value = resolvedProjectId;
         }
         if (value) {
           baseLinkParams[pathPlaceholder] = value;
@@ -1495,12 +1522,12 @@ export class Registry {
         (key) => Array.isArray(r[key])
       );
       if (!isList && !linkSuppressed) {
-        // For single-item results, apply config defaults for {org}/{project} if still unset
-        if (!baseLinkParams.org && this.config.HARNESS_ORG) {
-          baseLinkParams.org = this.config.HARNESS_ORG;
+        // For single-item results, apply request/config defaults for {org}/{project} only when omitted
+        if (!baseLinkParams.org && input.org_id === undefined && resolvedOrgId) {
+          baseLinkParams.org = resolvedOrgId;
         }
-        if (!baseLinkParams.project && this.config.HARNESS_PROJECT) {
-          baseLinkParams.project = this.config.HARNESS_PROJECT;
+        if (!baseLinkParams.project && input.project_id === undefined && resolvedProjectId) {
+          baseLinkParams.project = resolvedProjectId;
         }
         try {
           let link = buildDeepLink(

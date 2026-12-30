@@ -8,6 +8,7 @@ import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.
 import { confirmationArgsHash, confirmViaElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../utils/elicitation.js";
 import { resolveConfirmNoteAsync, withConfirmNoteFirst } from "../utils/confirm-note.js";
 import { applyUrlDefaults } from "../utils/url-parser.js";
+import { resolveScopeValue } from "../registry/scope-utils.js";
 import { asString, isRecord, coerceRecord } from "../utils/type-guards.js";
 import { formatBodyPreview } from "../utils/body-preview.js";
 import { orgIdField, projectIdField, resourceScopeField, resourceTypeSchema } from "./input-schemas.js";
@@ -157,8 +158,8 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
             verifyPreviewToken,
           } = await import("../code-engine/index.js");
           const accountId = registry.getAccountId() || client.account;
-          const orgId = asString(input.org_id) ?? registry.orgId;
-          const projectId = asString(input.project_id) ?? registry.projectId;
+          const orgId = resolveScopeValue(input.org_id, registry.orgId);
+          const projectId = resolveScopeValue(input.project_id, registry.projectId);
           const resourceScope = resolveCodeResourceScope(def, input);
 
           let operationsToApply: ReturnType<typeof parsePatchOperations>;

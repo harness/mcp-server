@@ -16,10 +16,115 @@ export const PROJECT_HEADER = "x-harness-project";
 
 type ConfigAutoApproveRisk = Config["HARNESS_AUTO_APPROVE_RISK"];
 
+/**
+ * Valid Harness organization/project identifier pattern for HTTP default-scope headers.
+ * Rejects empty/whitespace strings, path separators, traversal sequences, query/fragment
+ * characters, comma-joined duplicate headers, control characters, and overlong values.
+ */
+const SCOPE_IDENTIFIER_PATTERN = /^[A-Za-z0-9_$][A-Za-z0-9_$.-]{0,127}$/;
+
+function getRawHeader(headers: IncomingHttpHeaders, name: string): string | string[] | undefined {
+  if (name in headers) return headers[name];
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 function getHeader(headers: IncomingHttpHeaders, name: string): string | undefined {
-  const raw = headers[name];
+  const raw = getRawHeader(headers, name);
   const value = Array.isArray(raw) ? raw[0] : raw;
   return typeof value === "string" ? value : undefined;
+}
+
+function isValidScopeIdentifier(value: string): boolean {
+  return SCOPE_IDENTIFIER_PATTERN.test(value) && !value.includes("..");
+}
+
+export class InvalidSessionHeaderError extends Error {
+  constructor(
+    public readonly header: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "InvalidSessionHeaderError";
+  }
+}
+
+/**
+ * Parse an organization or project default header (`x-harness-org` / `x-harness-project`).
+ * - Absent, empty, or whitespace-only values return `undefined` (preserve existing default).
+ * - Valid values are trimmed; identical duplicate arrays deduplicate cleanly.
+ * - Conflicting duplicate arrays and malformed values fail closed with
+ *   `InvalidSessionHeaderError` (never logging or echoing raw header contents so
+ *   misplaced credentials cannot leak, and never silently falling back to another
+ *   default scope on mutating operations).
+ */
+export function parseScopeHeader(headers: IncomingHttpHeaders, name: string): string | undefined {
+  const raw = getRawHeader(headers, name);
+  if (raw === undefined) return undefined;
+
+  let candidate: string;
+  if (Array.isArray(raw)) {
+    const nonEmpty = raw
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    if (nonEmpty.length === 0) return undefined;
+    const unique = [...new Set(nonEmpty)];
+    if (unique.length > 1) {
+      log.warn("Rejecting conflicting duplicate scope header", {
+        header: name,
+        count: unique.length,
+      });
+      throw new InvalidSessionHeaderError(
+        name,
+        `Conflicting duplicate ${name} headers are not allowed.`,
+      );
+    }
+    candidate = unique[0]!;
+  } else if (typeof raw === "string") {
+    candidate = raw.trim();
+    if (candidate.length === 0) return undefined;
+  } else {
+    return undefined;
+  }
+
+  if (!isValidScopeIdentifier(candidate)) {
+    log.warn("Rejecting malformed scope header", {
+      header: name,
+      reason: "invalid_identifier",
+    });
+    throw new InvalidSessionHeaderError(
+      name,
+      `Invalid ${name} header value. Expected a valid Harness identifier.`,
+    );
+  }
+
+  return candidate;
+}
+
+export function parseOrgHeader(headers: IncomingHttpHeaders): string | undefined {
+  return parseScopeHeader(headers, ORG_HEADER);
+}
+
+export function parseProjectHeader(headers: IncomingHttpHeaders): string | undefined {
+  return parseScopeHeader(headers, PROJECT_HEADER);
+}
+
+export interface RequestScopeHeaders {
+  defaultOrg?: string;
+  defaultProject?: string;
+}
+
+export function parseRequestScopeHeaders(headers: IncomingHttpHeaders): RequestScopeHeaders {
+  return {
+    defaultOrg: parseOrgHeader(headers),
+    defaultProject: parseProjectHeader(headers),
+  };
 }
 
 export function parsePipelineVersionHeader(headers: IncomingHttpHeaders): "0" | "1" | undefined {
@@ -97,8 +202,7 @@ export function mergeConfigWithSessionHeaders(
   const rawSessionAccountId = isMultiUser ? getHeader(headers, ACCOUNT_ID_HEADER) : undefined;
   const tokenAccountId = sessionApiKey ? extractAccountIdFromToken(sessionApiKey) : undefined;
   const sessionAccountId = rawSessionAccountId ?? tokenAccountId;
-  const sessionOrg = getHeader(headers, ORG_HEADER);
-  const sessionProject = getHeader(headers, PROJECT_HEADER);
+  const { defaultOrg: sessionOrg, defaultProject: sessionProject } = parseRequestScopeHeaders(headers);
 
   if (isMultiUser) {
     const missing: string[] = [];

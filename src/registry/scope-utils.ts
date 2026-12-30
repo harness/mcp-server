@@ -1,6 +1,38 @@
 import { encodePathSegment } from "../utils/path.js";
 import type { PathBuilderConfig, ResourceScope } from "./types.js";
 
+/**
+ * Normalize an org/project scope value. Non-string, empty, and whitespace-only
+ * values are treated as absent so they never suppress configured defaults or
+ * leak blank identifiers into Harness API requests.
+ */
+export function normalizeScopeValue(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed !== "" ? trimmed : undefined;
+}
+
+/**
+ * Resolve an effective scope identifier with explicit argument precedence over
+ * a configured/request-scoped default.
+ *
+ * Only an omitted (`undefined`) argument falls back to `defaultValue`. Explicit
+ * empty or whitespace-only strings return `undefined` instead of silently
+ * redirecting an operation into a default organization or project.
+ */
+export function resolveScopeValue(
+  explicit: unknown,
+  defaultValue: string | undefined,
+): string | undefined {
+  if (explicit === undefined) {
+    return normalizeScopeValue(defaultValue);
+  }
+  if (typeof explicit === "string") {
+    return explicit.trim() !== "" ? explicit : undefined;
+  }
+  return undefined;
+}
+
 /** Standard scope guidance (matches gitops, connectors, services toolsets). */
 export const SCOPE_BEHAVIOR_DOC =
   "SCOPE BEHAVIOR (account ID is always from config):\n" +
@@ -17,8 +49,8 @@ export function templateV1BasePathFromScope(
   config: PathBuilderConfig,
 ): string {
   const requestedScope = input.resource_scope as ResourceScope | undefined;
-  const org = (input.org_id as string | undefined) ?? config.HARNESS_ORG;
-  const project = (input.project_id as string | undefined) ?? config.HARNESS_PROJECT;
+  const org = resolveScopeValue(input.org_id, config.HARNESS_ORG);
+  const project = resolveScopeValue(input.project_id, config.HARNESS_PROJECT);
 
   if (requestedScope === "account") {
     return "/v1/templates";
@@ -33,8 +65,8 @@ export function templateV1BasePathFromScope(
     return `/v1/orgs/${encodePathSegment(org)}/projects/${encodePathSegment(project)}/templates`;
   }
 
-  const inputOrg = input.org_id as string | undefined;
-  const inputProject = input.project_id as string | undefined;
+  const inputOrg = normalizeScopeValue(input.org_id);
+  const inputProject = normalizeScopeValue(input.project_id);
   if (inputOrg && inputProject) {
     return `/v1/orgs/${encodePathSegment(inputOrg)}/projects/${encodePathSegment(inputProject)}/templates`;
   }
@@ -56,8 +88,8 @@ export function pipelineV1BasePathFromScope(
   config: PathBuilderConfig,
 ): string {
   const requestedScope = input.resource_scope as ResourceScope | undefined;
-  const org = (input.org_id as string | undefined) ?? config.HARNESS_ORG;
-  const project = (input.project_id as string | undefined) ?? config.HARNESS_PROJECT;
+  const org = resolveScopeValue(input.org_id, config.HARNESS_ORG);
+  const project = resolveScopeValue(input.project_id, config.HARNESS_PROJECT);
 
   if (requestedScope === "account") {
     return "/v1/pipelines";

@@ -33,7 +33,9 @@ export function registerExecutionSummaryResource(server: McpServer, registry: Re
         };
       }
 
-      if (!executionDef.scopeOptional && !hasRequiredDiscoveryScope(executionDef.scope, config)) {
+      const effectiveOrgId = registry.orgId ?? config.HARNESS_ORG;
+      const effectiveProjectId = registry.projectId ?? config.HARNESS_PROJECT;
+      if (!executionDef.scopeOptional && !hasRequiredDiscoveryScope(executionDef.scope, { ...config, HARNESS_ORG: effectiveOrgId, HARNESS_PROJECT: effectiveProjectId })) {
         log.debug("Skipping execution summary: missing required scope", {
           scope: executionDef.scope,
         });
@@ -50,8 +52,8 @@ export function registerExecutionSummaryResource(server: McpServer, registry: Re
         log.info("Fetching recent executions");
 
         const result = await registry.dispatch(client, "execution", "list", {
-          org_id: config.HARNESS_ORG,
-          project_id: config.HARNESS_PROJECT ?? "",
+          org_id: effectiveOrgId,
+          project_id: effectiveProjectId ?? "",
           size: 10,
           page: 0,
         }, { tool: "execution_summary_resource" });

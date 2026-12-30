@@ -2,10 +2,14 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import type { Config } from "../../src/config.js";
 import { resolveAppSecApiKey, resolveFmeApiKey } from "../../src/config.js";
 import {
+  InvalidSessionHeaderError,
   mergeConfigWithSessionHeaders,
   MissingSessionCredentialsError,
   parseAutoApproveRiskHeader,
+  parseOrgHeader,
   parsePipelineVersionHeader,
+  parseProjectHeader,
+  parseRequestScopeHeaders,
 } from "../../src/utils/session-headers.js";
 
 function makeConfig(overrides?: Partial<Config>): Config {
@@ -283,5 +287,99 @@ describe("multi-user session credentials", () => {
     });
     expect(merged.HARNESS_API_KEY).toBe(base.HARNESS_API_KEY);
     expect(merged.HARNESS_ACCOUNT_ID).toBe(base.HARNESS_ACCOUNT_ID);
+  });
+});
+
+describe("request-scoped org and project header validation", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("treats absent, empty, and whitespace-only org/project headers as absent and preserves defaults", () => {
+    const base = makeConfig({ HARNESS_ORG: "deployment-org", HARNESS_PROJECT: "deployment-project" });
+
+    for (const headers of [
+      {},
+      { "x-harness-org": "", "x-harness-project": "" },
+      { "x-harness-org": "   ", "x-harness-project": "\t  " },
+    ]) {
+      expect(parseRequestScopeHeaders(headers)).toEqual({
+        defaultOrg: undefined,
+        defaultProject: undefined,
+      });
+      const merged = mergeConfigWithSessionHeaders(base, headers);
+      expect(merged).toBe(base);
+      expect(merged.HARNESS_ORG).toBe("deployment-org");
+      expect(merged.HARNESS_PROJECT).toBe("deployment-project");
+    }
+  });
+
+  it("trims surrounding whitespace and matches mixed-case header names", () => {
+    expect(parseOrgHeader({ "X-Harness-Org": "  PROD_01  " })).toBe("PROD_01");
+    expect(parseProjectHeader({ "X-Harness-Project": "  payments-core  " })).toBe("payments-core");
+  });
+
+  it("deduplicates identical array headers and rejects conflicting duplicate headers", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(parseOrgHeader({ "x-harness-org": ["PROD", " PROD "] })).toBe("PROD");
+    expect(spy).not.toHaveBeenCalled();
+
+    let thrown: unknown;
+    try {
+      parseOrgHeader({ "x-harness-org": ["PROD", "STAGING"] });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(InvalidSessionHeaderError);
+    expect((thrown as Error).message).toContain("x-harness-org");
+    expect((thrown as Error).message).not.toContain("PROD");
+    expect((thrown as Error).message).not.toContain("STAGING");
+    expect(spy).toHaveBeenCalledTimes(1);
+    const logged = String(spy.mock.calls[0]?.[0] ?? "");
+    expect(logged).toContain("x-harness-org");
+    expect(logged).not.toContain("PROD");
+    expect(logged).not.toContain("STAGING");
+  });
+
+  it("fails closed on malformed org/project headers without logging or echoing raw values", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const base = makeConfig({ HARNESS_ORG: "safe-org", HARNESS_PROJECT: "safe-project" });
+    const malformedValues = [
+      "../other-org",
+      "org/project",
+      "org\\project",
+      "org?foo=bar",
+      "org#frag",
+      "org name",
+      "PROD, STAGING",
+      "a..b",
+      "-leading-dash",
+      ".leading-dot",
+      "org\r\ninjected",
+      "a".repeat(129),
+      "pat.acct123.tok456.super-secret-value/bad",
+    ];
+
+    for (const bad of malformedValues) {
+      spy.mockClear();
+      let thrown: unknown;
+      try {
+        mergeConfigWithSessionHeaders(base, {
+          "x-harness-org": bad,
+          "x-harness-project": "valid-project",
+        });
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(InvalidSessionHeaderError);
+      const errMessage = (thrown as Error).message;
+      expect(errMessage).toContain("x-harness-org");
+      expect(errMessage).not.toContain(bad);
+      expect(errMessage).not.toContain("super-secret-value");
+      expect(spy).toHaveBeenCalledTimes(1);
+      const logged = String(spy.mock.calls[0]?.[0] ?? "");
+      expect(logged).toContain("x-harness-org");
+      expect(logged).not.toContain(bad);
+      expect(logged).not.toContain("super-secret-value");
+    }
   });
 });

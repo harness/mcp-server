@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { appendFileSync, realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Request, Response } from "express";
+import type { IncomingHttpHeaders } from "node:http";
+import type { Express, Request, Response } from "express";
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from "@modelcontextprotocol/node";
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { createMcpHandler, isLegacyRequest, McpServer } from "@modelcontextprotocol/server";
@@ -42,7 +43,12 @@ import {
 import { loadEnvFile } from "./utils/env.js";
 import { createAuditManager, type AuditManager } from "./audit/index.js";
 import { SearchManager } from "./search/index.js";
-import { mergeConfigWithSessionHeaders, MissingSessionCredentialsError } from "./utils/session-headers.js";
+import {
+  InvalidSessionHeaderError,
+  mergeConfigWithSessionHeaders,
+  MissingSessionCredentialsError,
+  parseRequestScopeHeaders,
+} from "./utils/session-headers.js";
 import { buildHttpHealthResponse } from "./utils/http-health.js";
 import { beginSessionRequest, endSessionRequest, isSessionExpired, type HttpSessionActivity } from "./utils/http-sessions.js";
 import { createHarnessHttpExpressApp } from "./utils/http-app.js";
@@ -341,8 +347,25 @@ const REAP_INTERVAL_MS = 60_000; // check every minute
  * Uses the MCP SDK's Express adapter which provides automatic DNS rebinding protection
  * when bound to localhost (validates Host header against allowed hostnames).
  */
-async function startHttp(config: Config, port: number): Promise<void> {
-  const host = process.env.HOST || "127.0.0.1";
+export interface HarnessHttpRuntime {
+  app: Express;
+  host: string;
+  port: number;
+  sessionCount: () => number;
+  close: () => Promise<void>;
+}
+
+/**
+ * Create the Express HTTP runtime for Harness MCP without binding a listening socket.
+ * Shared by `startHttp()` and HTTP integration tests so both exercise the exact same
+ * auth, header parsing, 2025 session routing, 2026 stateless handler, and request context.
+ */
+export async function createHarnessHttpRuntime(
+  config: Config,
+  opts: { host?: string; port?: number } = {},
+): Promise<HarnessHttpRuntime> {
+  const host = opts.host ?? process.env.HOST ?? "127.0.0.1";
+  const port = opts.port ?? 3000;
 
   validateHttpAuthForBindHost(host, config);
 
@@ -461,15 +484,23 @@ async function startHttp(config: Config, port: number): Promise<void> {
       accessToken: oauth?.accessToken,
       appsecApiKey: sessionConfig.HARNESS_APPSEC_SESSION_API_KEY,
       identitySubject: oauth?.identitySubject,
+      defaultOrg: sessionConfig.HARNESS_ORG,
+      defaultProject: sessionConfig.HARNESS_PROJECT,
     };
   }
 
-  function liveCredentials(session: Session): HarnessRequestCredentials {
+  function liveCredentials(
+    session: Session,
+    headers?: IncomingHttpHeaders,
+  ): HarnessRequestCredentials {
+    const requestScope = headers ? parseRequestScopeHeaders(headers) : undefined;
     return {
       ...session.credentials,
       accountId: session.oauthCredential?.accountId ?? session.credentials.accountId,
       accessToken: session.oauthCredential?.accessToken,
       identitySubject: session.oauthCredential?.identitySubject ?? session.credentials.identitySubject,
+      ...(requestScope?.defaultOrg !== undefined ? { defaultOrg: requestScope.defaultOrg } : {}),
+      ...(requestScope?.defaultProject !== undefined ? { defaultProject: requestScope.defaultProject } : {}),
     };
   }
   // In HTTP mode: initialize + index static content using a baseline registry (no account needed)
@@ -509,14 +540,10 @@ async function startHttp(config: Config, port: number): Promise<void> {
   }, REAP_INTERVAL_MS);
   reaper.unref();
 
-  const httpCall = new AsyncLocalStorage<{ req: Request; res: Response }>();
+  const httpCall = new AsyncLocalStorage<{ req: Request; res: Response; sessionConfig: Config }>();
   const modernHandler = toNodeHandler(createMcpHandler(() => {
     const stored = httpCall.getStore();
-    const oauthCredential = stored ? readOAuthCredential(stored.res) : undefined;
-    const headerConfig = mergeConfigWithSessionHeaders(config, stored?.req.headers ?? {});
-    const sessionConfig = oauthCredential
-      ? { ...headerConfig, HARNESS_ACCOUNT_ID: oauthCredential.accountId }
-      : headerConfig;
+    const sessionConfig = stored?.sessionConfig ?? config;
     return createHarnessServer(
       sessionConfig,
       sharedAuditManager,
@@ -540,12 +567,28 @@ async function startHttp(config: Config, port: number): Promise<void> {
   app.post("/mcp", async (req, res) => {
     const webRequest = await toWebRequest(req, req.body);
     if (!(await isLegacyRequest(webRequest, req.body))) {
-      const oauthCredential = readOAuthCredential(res);
-      const headerConfig = mergeConfigWithSessionHeaders(config, req.headers);
-      const sessionConfig = oauthCredential
-        ? { ...headerConfig, HARNESS_ACCOUNT_ID: oauthCredential.accountId }
-        : headerConfig;
-      await httpCall.run({ req, res }, () => runWithHarnessRequestCredentials(
+      let oauthCredential: OAuthSessionCredential | undefined;
+      let sessionConfig: Config;
+      try {
+        oauthCredential = readOAuthCredential(res);
+        const headerConfig = mergeConfigWithSessionHeaders(config, req.headers);
+        sessionConfig = oauthCredential
+          ? { ...headerConfig, HARNESS_ACCOUNT_ID: oauthCredential.accountId }
+          : headerConfig;
+      } catch (err) {
+        if (err instanceof InvalidSessionHeaderError) {
+          if (!res.headersSent) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              error: { code: -32602, message: err.message },
+              id: null,
+            });
+          }
+          return;
+        }
+        throw err;
+      }
+      await httpCall.run({ req, res, sessionConfig }, () => runWithHarnessRequestCredentials(
         credentialsFor(sessionConfig, oauthCredential),
         () => modernHandler(req, res, req.body),
       ));
@@ -573,9 +616,23 @@ async function startHttp(config: Config, port: number): Promise<void> {
         });
         return;
       }
+      let requestCredentials: HarnessRequestCredentials;
+      try {
+        requestCredentials = liveCredentials(session, req.headers);
+      } catch (err) {
+        if (err instanceof InvalidSessionHeaderError) {
+          res.status(400).json({
+            jsonrpc: "2.0",
+            error: { code: -32602, message: err.message },
+            id: null,
+          });
+          return;
+        }
+        throw err;
+      }
       beginSessionRequest(session);
       try {
-        await runWithHarnessRequestCredentials(liveCredentials(session), () =>
+        await runWithHarnessRequestCredentials(requestCredentials, () =>
           session.transport.handleRequest(req, res, req.body));
       } catch (err) {
         log.error("Error handling session request", { sessionId, error: String(err) });
@@ -635,6 +692,16 @@ async function startHttp(config: Config, port: number): Promise<void> {
       await server.connect(transport);
       await runWithHarnessRequestCredentials(credentials, () => transport!.handleRequest(req, res, req.body));
     } catch (err) {
+      if (err instanceof InvalidSessionHeaderError) {
+        if (!res.headersSent) {
+          res.status(400).json({
+            jsonrpc: "2.0",
+            error: { code: -32602, message: err.message },
+            id: null,
+          });
+        }
+        return;
+      }
       if (err instanceof MissingSessionCredentialsError) {
         log.warn("Session rejected — missing credentials", { error: err.message });
         if (!res.headersSent) {
@@ -757,6 +824,31 @@ async function startHttp(config: Config, port: number): Promise<void> {
     destroySession(sessionId);
   });
 
+  const close = async (): Promise<void> => {
+    clearInterval(reaper);
+    await Promise.allSettled(
+      [...sessions.keys()].map((id) => destroySession(id)),
+    );
+    await sharedAuditManager.close().catch(() => {});
+  };
+
+  return {
+    app,
+    host,
+    port,
+    sessionCount: () => sessions.size,
+    close,
+  };
+}
+
+/**
+ * Start the server in HTTP mode — stateful, session-based for 2025 clients and stateless for 2026-07-28.
+ */
+async function startHttp(config: Config, port: number): Promise<void> {
+  const host = process.env.HOST || "127.0.0.1";
+  const runtime = await createHarnessHttpRuntime(config, { host, port });
+  const { app } = runtime;
+
   // Graceful shutdown — drain in-flight requests, then close all sessions
   const httpServer = app.listen(port, host, () => {
     log.info(`harness-mcp-server listening on http://${host}:${port}`);
@@ -788,11 +880,7 @@ async function startHttp(config: Config, port: number): Promise<void> {
     });
 
     // 3. Close all sessions (terminates SSE streams, notifies transports)
-    clearInterval(reaper);
-    await Promise.allSettled(
-      [...sessions.keys()].map((id) => destroySession(id)),
-    );
-    await sharedAuditManager.close().catch(() => {});
+    await runtime.close();
 
     // 4. Allow in-flight responses to flush, then exit
     const DRAIN_TIMEOUT_MS = 10_000;

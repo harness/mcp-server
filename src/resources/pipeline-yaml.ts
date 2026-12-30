@@ -24,7 +24,9 @@ export function registerPipelineYamlResource(server: McpServer, registry: Regist
         return { resources: [] };
       }
 
-      if (!pipelineDef.scopeOptional && !hasRequiredDiscoveryScope(pipelineDef.scope, config)) {
+      const effectiveOrgId = registry.orgId ?? config.HARNESS_ORG;
+      const effectiveProjectId = registry.projectId ?? config.HARNESS_PROJECT;
+      if (!pipelineDef.scopeOptional && !hasRequiredDiscoveryScope(pipelineDef.scope, { ...config, HARNESS_ORG: effectiveOrgId, HARNESS_PROJECT: effectiveProjectId })) {
         log.debug("Skipping pipeline resource discovery: missing required scope", {
           resourceType: pipelineResourceType,
           scope: pipelineDef.scope,
@@ -34,8 +36,8 @@ export function registerPipelineYamlResource(server: McpServer, registry: Regist
 
       try {
         const result = await registry.dispatch(client, pipelineResourceType, "list", {
-          org_id: config.HARNESS_ORG,
-          project_id: config.HARNESS_PROJECT ?? "",
+          org_id: effectiveOrgId,
+          project_id: effectiveProjectId ?? "",
           size: 20,
           page: 0,
         }, { tool: "pipeline_yaml_resource" });
@@ -68,8 +70,8 @@ export function registerPipelineYamlResource(server: McpServer, registry: Regist
       const parts = path.split("/");
 
       // URI format: pipeline:///pipelineId or pipeline:///orgId/projectId/pipelineId
-      let orgId = config.HARNESS_ORG;
-      let projectId = config.HARNESS_PROJECT ?? "";
+      let orgId = registry.orgId ?? config.HARNESS_ORG;
+      let projectId = registry.projectId ?? config.HARNESS_PROJECT ?? "";
       let pipelineId: string;
 
       if (parts.length >= 3) {

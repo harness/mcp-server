@@ -12,6 +12,10 @@ export interface HarnessRequestCredentials {
   appsecApiKey?: string;
   /** Verified OAuth / OAuth-proxy principal subject when authenticated via OAuth. */
   identitySubject?: string;
+  /** Request-scoped default organization from x-harness-org header. */
+  defaultOrg?: string;
+  /** Request-scoped default project from x-harness-project header. */
+  defaultProject?: string;
 }
 
 const requestCredentials = new AsyncLocalStorage<HarnessRequestCredentials>();

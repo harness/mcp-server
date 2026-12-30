@@ -11,6 +11,7 @@ import { confirmationArgsHash, confirmViaElicitation, describeElicitationFailure
 import { resolveConfirmNoteAsync, withConfirmNote } from "../utils/confirm-note.js";
 import { createLogger } from "../utils/logger.js";
 import { applyUrlDefaults } from "../utils/url-parser.js";
+import { resolveScopeValue } from "../registry/scope-utils.js";
 import { asRecord, asString, coerceRecord } from "../utils/type-guards.js";
 import { isFlatKeyValueInputs, isResolvableInputs, flattenInputs, resolveRuntimeInputs, resolveRuntimeInputsWithBaseYaml, type ResolutionResult } from "../utils/runtime-input-resolver.js";
 import { applyInputExpansions } from "../utils/input-expander.js";
@@ -403,8 +404,8 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
             typeof args.inputs === "string")
         ) {
           const pipelineId = asString(input.pipeline_id) ?? resourceId;
-          const orgId = asString(input.org_id) || registry.orgId;
-          const projectId = asString(input.project_id) || registry.projectId;
+          const orgId = resolveScopeValue(input.org_id, registry.orgId);
+          const projectId = resolveScopeValue(input.project_id, registry.projectId);
           if (!pipelineId) {
             return errorResult(
               "pipeline_id is required when using input_set_ids without inputs. Provide resource_id or params.pipeline_id.",
@@ -494,8 +495,8 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
               : flattenInputs(args.inputs);
             const resolveOptions = {
               pipelineId,
-              orgId: asString(input.org_id) || registry.orgId,
-              projectId: asString(input.project_id) || registry.projectId,
+              orgId: resolveScopeValue(input.org_id, registry.orgId),
+              projectId: resolveScopeValue(input.project_id, registry.projectId),
               branch: asString(input.pipeline_branch) ?? asString(input.branch),
               repoName: asString(input.repo_name),
               connectorRef: asString(input.connector_ref),
@@ -593,8 +594,8 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
             envelope.execution_id = executionId;
             const timeoutMs = (wait_timeout_seconds ?? DEFAULT_WAIT_TIMEOUT_SECONDS) * 1000;
             const initialIntervalMs = (wait_poll_interval_seconds ?? DEFAULT_WAIT_POLL_INTERVAL_SECONDS) * 1000;
-            const orgId = asString(input.org_id) || registry.orgId;
-            const projectId = asString(input.project_id) || registry.projectId;
+            const orgId = resolveScopeValue(input.org_id, registry.orgId);
+            const projectId = resolveScopeValue(input.project_id, registry.projectId);
 
             log.info("Waiting for execution to reach terminal status", {
               executionId,
@@ -711,8 +712,8 @@ function executionView(
   const planStatus = asString(asRecord(asRecord(result)?.planExecution)?.status);
   const interruptType = asString(input.interrupt_type);
   return buildPendingExecutionView(executionId, {
-    orgId: asString(input.org_id) || registry.orgId,
-    projectId: asString(input.project_id) || registry.projectId,
+    orgId: resolveScopeValue(input.org_id, registry.orgId),
+    projectId: resolveScopeValue(input.project_id, registry.projectId),
     deepLink: (template, params) => registry.deepLink(template, params),
     pipelineId: asString(input.pipeline_id) ?? (isRun ? asString(input.resource_id) : undefined),
     status: isRun ? asString(envelope.execution_status) ?? planStatus ?? "Queued" : undefined,
@@ -790,8 +791,8 @@ async function fetchInputSetHint(
       path: "/pipeline/api/inputSets",
       params: {
         pipelineIdentifier: pipelineId,
-        orgIdentifier: String(input.org_id || registry.orgId),
-        projectIdentifier: String(input.project_id || registry.projectId),
+        orgIdentifier: String(resolveScopeValue(input.org_id, registry.orgId)),
+        projectIdentifier: String(resolveScopeValue(input.project_id, registry.projectId)),
         size: "5",
       },
     });

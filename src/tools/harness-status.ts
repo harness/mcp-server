@@ -9,7 +9,7 @@ import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.
 import { createLogger } from "../utils/logger.js";
 import { sendProgress } from "../utils/progress.js";
 import { applyUrlDefaults } from "../utils/url-parser.js";
-import { asString } from "../utils/type-guards.js";
+import { resolveScopeValue } from "../registry/scope-utils.js";
 import { orgIdField, projectIdField } from "./input-schemas.js";
 import { statusOutputSchema, compactOutputSchema } from "./output-schemas.js";
 import { createAppViewContext } from "../apps/mcp-apps.js";
@@ -99,8 +99,8 @@ export function registerStatusTool(
       try {
         const signal = ctx.mcpReq.signal;
         const merged = applyUrlDefaults(args as Record<string, unknown>, args.url);
-        const orgId = asString(merged.org_id) ?? config.HARNESS_ORG;
-        const projectId = asString(merged.project_id) ?? config.HARNESS_PROJECT;
+        const orgId = resolveScopeValue(merged.org_id, registry.orgId ?? config.HARNESS_ORG);
+        const projectId = resolveScopeValue(merged.project_id, registry.projectId ?? config.HARNESS_PROJECT);
         const limit = Math.min(args.limit ?? 5, 20);
 
         if (!orgId) {

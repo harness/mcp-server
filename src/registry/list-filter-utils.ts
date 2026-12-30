@@ -4,8 +4,10 @@ function resolveScopeId(
   inputValue: unknown,
   configDefault: string | undefined,
 ): string | undefined {
-  if (typeof inputValue === "string" && inputValue.trim() !== "") {
-    return inputValue.trim();
+  if (inputValue !== undefined) {
+    return typeof inputValue === "string" && inputValue.trim() !== ""
+      ? inputValue.trim()
+      : undefined;
   }
   if (configDefault && configDefault.trim() !== "") {
     return configDefault.trim();
