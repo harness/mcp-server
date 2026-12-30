@@ -158,17 +158,17 @@ noise at this sample size.
 
 ## Vibe Mode v2 schema and describe budget
 
-Measured through the public stdio `harness_describe(resource_type=...)` response on PR merge-base `64cf5f7`, previous code head `8eb02a73`, and final code head `26dce64be38d9252f49c13371d9259e2b6a2692f`. Values are UTF-8 bytes of the JSON text in `content[0].text`. The merge-base does not register these v2 resources; the PR also removes legacy `vibe_project` and `vibe_app_lifecycle`. The final code head is code-identical to the following documentation-only revision.
+Measured through the public stdio `harness_describe(resource_type=...)` response on PR merge-base `64cf5f7`, previous code head `8eb02a73`, and final code head `050f20b1adeca2b57fd5f7c058438c664a5919b7`. Values are UTF-8 bytes of the JSON text in `content[0].text`. The merge-base does not register these v2 resources; the PR also removes legacy `vibe_project` and `vibe_app_lifecycle`. The final code head is code-identical to the following documentation-only revision.
 
 | resource | merge-base | previous code head | final code head |
 |---|---:|---:|---:|
 | `vibe_space` | not registered | 866 B | 866 B |
 | `vibe_app` | not registered | 10,769 B | 10,769 B |
-| `vibe_app_config` | not registered | 2,198 B | 2,198 B |
+| `vibe_app_config` | not registered | 2,198 B | 2,500 B |
 | `vibe_onboarding` | not registered | 4,769 B | 5,043 B |
 | `vibe_deployment` | not registered | 5,171 B | 5,445 B |
 
-This is the complete PR-level delta; intermediate per-commit tables are intentionally omitted. Optional stage-specific log downloads add 274 B each to `vibe_onboarding` and `vibe_deployment`; the other resource sizes are unchanged. The schema-profile and Vibe suites passed 222/222 integrated tests on final code head `26dce64be38d9252f49c13371d9259e2b6a2692f`. The full-mode schema hash remains `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`, and compact-mode output stays within the established budget. Since the integrated schema pin is unchanged and the new stage paths have direct public-test coverage, no duplicate 960-task canonical gate is required.
+This is the complete PR-level delta; intermediate per-commit tables are intentionally omitted. Optional stage-specific log downloads add 274 B each to `vibe_onboarding` and `vibe_deployment`; replacement-disclosure and partial-update wording adds 302 B to `vibe_app_config`. The schema-profile and Vibe suites passed 230/230 integrated tests on final code head `050f20b1adeca2b57fd5f7c058438c664a5919b7`. The full-mode schema hash remains `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`, and compact-mode output stays within the established budget. Since the integrated schema pin is unchanged and the new stage paths have direct public-test coverage, no duplicate 960-task canonical gate is required.
 
 ### Vibe Mode v2 canonical schema gate (`d1e7dab03425faac36f8f65b1742c0c147909951`)
 
