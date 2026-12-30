@@ -11,13 +11,12 @@ import { registerExecuteTool } from "../../src/tools/harness-execute.js";
 import { registerListTool } from "../../src/tools/harness-list.js";
 import { registerGetTool } from "../../src/tools/harness-get.js";
 import { registerUpdateTool } from "../../src/tools/harness-update.js";
-import { registerDeleteTool } from "../../src/tools/harness-delete.js";
+import { issuePreviewToken } from "../../src/code-engine/preview-token.js";import { registerDeleteTool } from "../../src/tools/harness-delete.js";
 import { registerDescribeTool } from "../../src/tools/harness-describe.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext } from "../helpers/request-context.js";
 import type { ConfirmationAnswer } from "../helpers/request-context.js";
 import { setLogLevel } from "../../src/utils/logger.js";
 import { AuditManager } from "../../src/audit/manager.js";
-import { issuePreviewToken, verifyPreviewToken } from "../../src/code-engine/preview-token.js";
 
 const appId = "08aff27b-6108-4589-bc39-eb32f94c8d5e";
 function setup(overrides: Partial<Config> = {}, supportsElicitation = false, auditManager?: AuditManager) {
@@ -1242,7 +1241,22 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
     expect(phase2Writes(fetchSpy)).toHaveLength(0);
   });
 
-  it("rejects preview-token revision metadata edits with zero PUTs", async () => {
+  it("rejects revision metadata edits during preview generation with zero PUTs", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockConfigApi(fetchSpy);
+    const result = await setup().call("harness_update", {
+      resource_type: "vibe_app_config", resource_id: v2AppId,
+      params: { space_id: spaceId, env: "default" },
+      patches: [{ op: "set", field: "revision", value: 5 }],
+      dry_run: true,
+    });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toContain("revision metadata cannot be patched");
+    expect(data(result).preview_token).toBeUndefined();
+    expect(phase2Writes(fetchSpy)).toHaveLength(0);
+  });
+
+  it("applies a verified preview token without metadata edits", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     mockConfigApi(fetchSpy);
     const preview = await setup().call("harness_update", {
@@ -1253,20 +1267,29 @@ describe("Vibe Mode v2 phase-four public config tools and live redeploy", () => 
     });
     expect(preview.isError, JSON.stringify(data(preview))).toBeUndefined();
     const token = data(preview).preview_token as string;
-    const payload = verifyPreviewToken(token, {
-      accountId: "account", orgId: "ambient-org", projectId: "ambient-project", resourceScope: "account",
-      resourceType: "vibe_app_config", resourceId: v2AppId,
+    const result = await setup().call("harness_update", {
+      resource_type: "vibe_app_config", resource_id: v2AppId,
+      params: { space_id: spaceId, env: "default" },
+      preview_token: token,
     });
+    expect(result.isError, JSON.stringify(data(result))).toBeUndefined();
+    expect(phase2Writes(fetchSpy)).toHaveLength(1);
+  });
+
+  it("rejects a signed preview token containing revision metadata with zero PUTs", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mockConfigApi(fetchSpy);
+    const preview = await setup().call("harness_update", {
+      resource_type: "vibe_app_config", resource_id: v2AppId,
+      params: { space_id: spaceId, env: "default" },
+      patches: [{ op: "set", field: "runtimeConfigs.CHANGE", value: "patched" }],
+      dry_run: true,
+    });
+    expect(preview.isError, JSON.stringify(data(preview))).toBeUndefined();
+    const token = data(preview).preview_token as string;
+    const payload = JSON.parse(Buffer.from(token.slice(3).split(".")[0]!, "base64url").toString("utf8"));
     const edited = issuePreviewToken({
-      accountId: payload.accountId,
-      orgId: payload.orgId,
-      projectId: payload.projectId,
-      resourceScope: payload.resourceScope,
-      resourceType: payload.resourceType,
-      resourceId: payload.resourceId,
-      baseRevision: payload.baseRevision,
-      baseSha256: payload.baseSha256,
-      candidateSha256: payload.candidateSha256,
+      ...payload,
       operations: [{ op: "set", field: "revision", value: 5 }],
     });
     const result = await setup().call("harness_update", {
