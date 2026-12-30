@@ -28,8 +28,7 @@ const VIBE_ID_FIELDS = [
   "workload_id",
   "workload_version_id",
 ] as const;
-const VIBE_SPACE_RESOLUTION_HINT =
-  "pass space_id or configure HARNESS_ORG and HARNESS_PROJECT; create the project space in the Vibe UI";
+const VIBE_SPACE_RESOLUTION_HINT = "pass space_id or create the account's space in the Vibe UI";
 
 export function validateVibeInput(requiredIds: readonly string[] = [], requiredStrings: readonly string[] = []) {
   return (input: Readonly<Record<string, unknown>>): void => {
@@ -71,25 +70,17 @@ export async function vibePreflightRequest<T>(
 
 export async function resolveVibeSpace(ctx: PreflightContext): Promise<void> {
   if (ctx.input.space_id !== undefined) return;
-  const organizationId = ctx.input.org_id ?? ctx.registry.orgId;
-  const projectId = ctx.input.project_id ?? ctx.registry.projectId;
-  if (typeof organizationId !== "string" || organizationId === "" || typeof projectId !== "string" || projectId === "") {
-    throw new Error(`org_id and project_id are required together; ${VIBE_SPACE_RESOLUTION_HINT}.`);
-  }
+  // Vibe is account-scoped with one space per account, so the lookup sends no org or project filter.
   const page = await vibePreflightRequest<unknown>(ctx, {
     method: "GET",
     path: VIBE_SPACES_PATH,
-    params: { organizationId, projectId },
     retryPolicy: "safe",
   });
   if (!isRecord(page) || !Array.isArray(page.content)) {
     throw new HarnessApiError("Unexpected Vibe space lookup response: content must be an array", 502);
   }
   if (page.content.length === 0) {
-    throw new Error(`No Vibe space matches the configured org and project; ${VIBE_SPACE_RESOLUTION_HINT}.`);
-  }
-  if (page.content.length !== 1) {
-    throw new Error(`Expected one Vibe space for the configured org and project, found ${page.content.length}; pass space_id explicitly.`);
+    throw new Error(`No Vibe space exists in this account; ${VIBE_SPACE_RESOLUTION_HINT}.`);
   }
   const space = page.content[0];
   if (!isRecord(space) || typeof space.id !== "string" || !VIBE_ID_PATTERN.test(space.id)) {

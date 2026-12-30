@@ -262,40 +262,49 @@ describe("Vibe Mode v2 wire contracts", () => {
     expect(init?.headers).toMatchObject({ "Harness-Account": "account", "x-api-key": cfg.HARNESS_API_KEY });
   });
 
-  it("resolves the configured scope's only space with both filters and returns its id", async () => {
+  it.each([
+    { name: "configured", env: {}, input: {} },
+    { name: "explicit", env: {}, input: { org_id: "explicit-org", project_id: "explicit-project" } },
+    { name: "absent", env: { HARNESS_ORG: undefined, HARNESS_PROJECT: undefined }, input: {} },
+    { name: "partial", env: { HARNESS_ORG: undefined, HARNESS_PROJECT: undefined }, input: { org_id: "org" } },
+  ])("resolves the account's space without org or project filters when scope is $name", async ({ env, input }) => {
     fetchSpy
       .mockResolvedValueOnce(response({ content: [{ id: spaceId, status: "ACTIVE" }] }))
       .mockResolvedValueOnce(response(emptyPage));
-    const cfg = config({ HARNESS_MAX_RETRIES: 0 });
-    const result = await new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_app", "list", { org_id: "explicit-org", project_id: "explicit-project" }) as Record<string, unknown>;
+    const cfg = config({ ...env, HARNESS_MAX_RETRIES: 0 });
+    const result = await new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_app", "list", input) as Record<string, unknown>;
     expect(result.space_id).toBe(spaceId);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const lookup = new URL(String(fetchSpy.mock.calls[0]![0]));
-    expect([...lookup.searchParams.keys()].sort()).toEqual(["organizationId", "projectId"]);
-    expect(lookup.searchParams.get("organizationId")).toBe("explicit-org");
-    expect(lookup.searchParams.get("projectId")).toBe("explicit-project");
+    expect(lookup.pathname).toMatch(/\/vibe-mode\/v2\/vibe-spaces$/);
+    expect([...lookup.searchParams.keys()]).toEqual([]);
     expect(String(fetchSpy.mock.calls[1]![0])).toContain(`/vibe-spaces/${spaceId}/apps`);
   });
 
-  it.each([{ org_id: "org" }, { project_id: "project" }])("rejects a partial org/project lookup without HTTP: %j", async input => {
+  it("skips the space lookup when space_id is explicit", async () => {
     fetchSpy.mockResolvedValue(response(emptyPage));
-    const cfg = config({ HARNESS_ORG: undefined, HARNESS_PROJECT: undefined, HARNESS_MAX_RETRIES: 0 });
-    await expect(new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_app", "list", input)).rejects.toThrow("pass space_id or configure HARNESS_ORG and HARNESS_PROJECT");
-    expect(fetchSpy).not.toHaveBeenCalled();
+    const cfg = config({ HARNESS_MAX_RETRIES: 0 });
+    await new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_app", "list", { space_id: spaceId });
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    expect(String(fetchSpy.mock.calls[0]![0])).toContain(`/vibe-spaces/${spaceId}/apps`);
   });
 
-  it("rejects an empty scoped space page with the actionable resolution hint", async () => {
+  it("rejects an empty account space page with the actionable resolution hint", async () => {
     fetchSpy.mockResolvedValue(response({ content: [] }));
     const cfg = config({ HARNESS_MAX_RETRIES: 0 });
-    await expect(new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_app", "list", {})).rejects.toThrow("No Vibe space matches");
+    await expect(new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_app", "list", {})).rejects.toThrow("No Vibe space exists in this account; pass space_id or create the account's space in the Vibe UI");
     expect(fetchSpy).toHaveBeenCalledOnce();
   });
 
-  it("does not choose arbitrarily when a scoped lookup returns several spaces", async () => {
-    fetchSpy.mockResolvedValue(response({ content: [{ id: spaceId }, { id: "t".repeat(22) }] }));
+  it("uses the first space when the account lookup returns several", async () => {
+    const otherSpaceId = "t".repeat(22);
+    fetchSpy
+      .mockResolvedValueOnce(response({ content: [{ id: spaceId }, { id: otherSpaceId }] }))
+      .mockResolvedValueOnce(response(emptyPage));
     const cfg = config({ HARNESS_MAX_RETRIES: 0 });
-    await expect(new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_app", "list", {})).rejects.toThrow("pass space_id explicitly");
-    expect(fetchSpy).toHaveBeenCalledOnce();
+    const result = await new Registry(cfg).dispatch(new HarnessClient(cfg), "vibe_app", "list", {}) as Record<string, unknown>;
+    expect(result.space_id).toBe(spaceId);
+    expect(String(fetchSpy.mock.calls[1]![0])).toContain(`/vibe-spaces/${spaceId}/apps`);
   });
 
   it("returns a signed log link without adding it to audit events", async () => {

@@ -1740,7 +1740,7 @@ The opt-in `vibe` toolset covers Vibe Mode v2 reads, onboarding, redeploys, app 
 
 The v2 resources follow the [curated Vibe Mode v2 contract](tests/fixtures/vibe-mode-v2-openapi.json). Space, app, source, source version, workload, onboarding, deployment, and workflow ids are 22-character base64url values; malformed ids fail locally before any request. List spaces with `harness_list(resource_type="vibe_space")`, optionally passing `org_id` and `project_id` to select the owning project.
 
-App and run operations accept `params.space_id`. When it is omitted, the server resolves the single space for the explicit or configured `HARNESS_ORG` and `HARNESS_PROJECT`, sending both as `organizationId` and `projectId` in one lookup. It never selects an arbitrary account-level space. If either scope value or a matching space is unavailable, pass `space_id` or create the project space in the Vibe UI. Scoped responses include the resolved `space_id` for reuse.
+App and run operations accept `params.space_id`. When it is omitted, the server lists the account's spaces without `organizationId` or `projectId` filters and uses the first one returned, so no org or project configuration is needed; each account is provisioned with a single Vibe space. If the account has no space, pass `space_id` or create the space in the Vibe UI. Scoped responses include the resolved `space_id` for reuse.
 
 ```text
 harness_list(resource_type="vibe_app", params={space_id: "<space_id>"}, filters={include_all_owners: false}, page=0)
