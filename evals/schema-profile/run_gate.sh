@@ -9,6 +9,14 @@ MODELS=${MODELS:-"claude-haiku-5-5 claude-sonnet-5-5"}
 LOGS=results/logs
 mkdir -p "$LOGS"
 
+golden_args=()
+if [[ -n "${GOLDEN_IDS:-}" ]]; then
+  read -r -a golden_ids <<< "$GOLDEN_IDS"
+  for id in "${golden_ids[@]}"; do
+    golden_args+=(--golden-id "$id")
+  done
+fi
+
 pids=()
 names=()
 for model in $MODELS; do
@@ -16,7 +24,7 @@ for model in $MODELS; do
     for instr in on off; do
       name="${model}_${mode}_instr-${instr}"
       $PY run_eval.py --repeats 2 --tag _gate --model "$model" --mode "$mode" --instructions "$instr" \
-        --concurrency 1 > "$LOGS/$name.log" 2>&1 &
+        --concurrency 1 ${golden_args[@]+"${golden_args[@]}"} > "$LOGS/$name.log" 2>&1 &
       pids+=($!)
       names+=("$name")
     done
