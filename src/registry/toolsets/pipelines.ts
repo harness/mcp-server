@@ -4,6 +4,7 @@ import { ngExtract, pipelineGetExtract, pageExtract, passthrough, v1ListExtract,
 import { asRecord, asString } from "../../utils/type-guards.js";
 import { buildV1RuntimeInputsBody } from "../../utils/pipeline-v1-runtime-inputs.js";
 import { stringifyRuntimeYaml } from "../../utils/runtime-yaml.js";
+import { wrapTriggerYaml } from "../../utils/trigger-yaml.js";
 import { assertPipelineDialectMatch } from "../../utils/pipeline-dialect-guard.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import { assertProjectScopeOnly, pipelineV1BasePathFromScope, pipelineV1ItemPath, SCOPE_BEHAVIOR_DOC } from "../scope-utils.js";
@@ -73,6 +74,14 @@ function normalizeTriggerBody(
   }
   // Flat shape: auto-wrap
   return { trigger: record };
+}
+
+/** Build the YAML body for trigger create/update from a JSON object or a YAML string. */
+function buildTriggerYaml(input: Record<string, unknown>): string {
+  const { body } = input;
+  if (body == null || body === "") return "";
+  const normalized = normalizeTriggerBody(body, input);
+  return typeof body === "string" ? wrapTriggerYaml(body) : stringifyRuntimeYaml(normalized);
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +437,7 @@ const pipelineV1GitUpdatePreflight = remoteGitUpdatePreflight({
  *   - Raw YAML string → pipeline_yaml, extracts identifier/name from YAML
  *   - Object with pipeline_yaml → use directly
  *   - Object with yamlPipeline → map to pipeline_yaml (backwards compat)
- *   - Object with pipeline (JSON) → YAML.stringify into pipeline_yaml
+ *   - Object with pipeline (JSON) → serialized into pipeline_yaml
  */
 function buildV1PipelineBody(input: Record<string, unknown>): Record<string, unknown> {
   const b = input.body as Record<string, unknown> | string | undefined;
@@ -450,10 +459,10 @@ function buildV1PipelineBody(input: Record<string, unknown>): Record<string, unk
     } else if (typeof obj.yamlPipeline === "string") {
       pipelineYaml = obj.yamlPipeline;
     } else if (obj.pipeline !== undefined && typeof obj.pipeline === "object") {
-      pipelineYaml = YAML.stringify({ pipeline: obj.pipeline });
+      pipelineYaml = stringifyRuntimeYaml({ pipeline: obj.pipeline });
     } else {
       // Assume the object itself describes the pipeline content
-      pipelineYaml = YAML.stringify({ pipeline: b });
+      pipelineYaml = stringifyRuntimeYaml({ pipeline: b });
     }
     identifier = obj.identifier as string | undefined;
     name = obj.name as string | undefined;
@@ -1058,7 +1067,7 @@ export const pipelinesToolset: ToolsetDefinition = {
             if (typeof yamlField === "string") {
               yaml = yamlField;
             } else if (yamlField && typeof yamlField === "object") {
-              yaml = YAML.stringify(yamlField);
+              yaml = stringifyRuntimeYaml(yamlField);
             }
             if (!yaml) {
               throw new Error("body.yaml is required and must be a YAML string or a JSON pipeline object (auto-serialized to YAML). Pass the full v0 pipeline YAML inside body.yaml — raw string bodies are not supported by harness_execute.");
@@ -1265,12 +1274,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           path: "/pipeline/api/triggers",
           operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
           queryParams: { pipeline_id: "targetIdentifier" },
-          bodyBuilder: (input) => {
-            const body = input.body;
-            if (body == null || body === "") return "";
-            const triggerObj = normalizeTriggerBody(body, input);
-            return YAML.stringify(triggerObj);
-          },
+          bodyBuilder: buildTriggerYaml,
           responseExtractor: ngExtract,
           description: "Create a new pipeline trigger. Requires pipeline_id to identify the target pipeline. Use harness_schema(resource_type='trigger') to discover the body structure.",
           bodySchema: {
@@ -1286,12 +1290,7 @@ export const pipelinesToolset: ToolsetDefinition = {
           operationPolicy: { risk: "low_write", retryPolicy: "safe" },
           pathParams: { trigger_id: "triggerIdentifier" },
           queryParams: { pipeline_id: "targetIdentifier" },
-          bodyBuilder: (input) => {
-            const body = input.body;
-            if (body == null || body === "") return "";
-            const triggerObj = normalizeTriggerBody(body, input);
-            return YAML.stringify(triggerObj);
-          },
+          bodyBuilder: buildTriggerYaml,
           responseExtractor: ngExtract,
           description: "Update a pipeline trigger. Use harness_schema(resource_type='trigger') to discover the body structure.",
           bodySchema: {
