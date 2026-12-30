@@ -156,75 +156,21 @@ tasks never load the catalog and the tool schemas still dominate. Models used `o
 20–56% of describe calls. Task success stayed at or above the before run. A couple of points is
 noise at this sample size.
 
-## Vibe Mode v2 read-model describe cost
+## Vibe Mode v2 schema and describe budget
 
-Measured through the public `harness_describe(resource_type=...)` handler on this PR head. The v2 resource types were not registered on the base, so their cost is new rather than a textual delta. `tools/list` remains unchanged by resource registration in compact mode.
+Measured through the public stdio `harness_describe(resource_type=...)` response on PR merge-base `64cf5f7` and final code head `8eb02a73`. Values are UTF-8 bytes of the JSON text in `content[0].text`. The merge-base does not register these v2 resources; the PR also removes legacy `vibe_project` and `vibe_app_lifecycle`.
 
-| resource | base | this PR | delta |
-|---|---:|---:|---:|
-| `vibe_space` | not registered | 863 B | +863 B |
-| `vibe_app` | not registered | 2,463 B | +2,463 B |
-| `vibe_onboarding` | not registered | 1,934 B | +1,934 B |
-| `vibe_deployment` | not registered | 2,366 B | +2,366 B |
+| resource | merge-base | final code head |
+|---|---:|---:|
+| `vibe_space` | not registered | 866 B |
+| `vibe_app` | not registered | 10,769 B |
+| `vibe_app_config` | not registered | 2,198 B |
+| `vibe_onboarding` | not registered | 4,769 B |
+| `vibe_deployment` | not registered | 5,171 B |
 
-## Vibe Mode v2 onboarding describe cost
+This is the complete PR-level delta; intermediate per-commit tables are intentionally omitted. The account-space wording changed `vibe_app` from 10,770 B to 10,769 B (-1 B) after the canonical gate. The schema-profile and Vibe suites passed 97/97 tests on `8eb02a73`; the full-mode schema hash remains `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`, and compact-mode output stays within the established budget. The existing canonical gate therefore remains applicable and no duplicate 960-task run is required.
 
-Measured through the public `harness_describe(resource_type=...)` handler on the read-model base and this PR head.
-
-| resource | read-model base | this PR | delta |
-|---|---:|---:|---:|
-| `vibe_space` | 863 B | 863 B | 0 B |
-| `vibe_app` | 2,463 B | 5,515 B | +3,052 B |
-| `vibe_onboarding` | 1,934 B | 4,763 B | +2,829 B |
-| `vibe_deployment` | 2,366 B | 2,366 B | 0 B |
-
-## Vibe Mode v2 operations describe cost
-
-Measured through the public `harness_describe(resource_type=...)` handler on the first-onboarding base and this PR head.
-
-| resource | onboarding base | this PR | delta |
-|---|---:|---:|---:|
-| `vibe_space` | 863 B | 863 B | 0 B |
-| `vibe_app` | 5,515 B | 9,827 B | +4,312 B |
-| `vibe_onboarding` | 4,763 B | 4,763 B | 0 B |
-| `vibe_deployment` | 2,366 B | 4,445 B | +2,079 B |
-
-## Vibe Mode v2 config describe cost
-
-Measured through the public `harness_describe(resource_type=...)` handler on the operations base and this PR head. `vibe_app_config` was not registered on the base.
-
-| resource | operations base | this PR | delta |
-|---|---:|---:|---:|
-| `vibe_space` | 863 B | 863 B | 0 B |
-| `vibe_app` | 9,827 B | 9,827 B | 0 B |
-| `vibe_app_config` | not registered | 2,619 B | +2,619 B |
-| `vibe_onboarding` | 4,763 B | 4,766 B | +3 B |
-| `vibe_deployment` | 4,445 B | 4,445 B | 0 B |
-
-## Vibe Mode v2 live redeploy describe cost
-
-Measured through the public stdio `harness_describe(resource_type=...)` response on pre-simplification `eb9dd8ff`, simplified `5fe9b403`, and rebased head `639012d5`. Values are UTF-8 bytes of the JSON text in `content[0].text`, which is the serialized `structuredContent`; no `tools/list` measurement is substituted.
-
-| resource | pre-simplification | simplified | rebased head | pre → current |
-|---|---:|---:|---:|---:|
-| `vibe_app_config` | 2,625 B | 2,198 B | 2,198 B | -427 B |
-| `vibe_deployment` | 4,448 B | 4,938 B | 5,171 B | +723 B |
-
-The simplification itself changed `vibe_app_config` by -427 B and `vibe_deployment` by +490 B. Workspace-binding guidance accounts for the additional +233 B in `vibe_deployment` between the simplified and rebased heads. The public describe/handler and `schema-profile` suites cover the revised action catalogs and confirmation copy. The rebased full-mode schema hash is `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`, and compact-mode output remains within the established budget.
-
-## Vibe Mode v2 workspace binding guidance
-
-Measured through the public stdio `harness_describe(resource_type=...)` response on integrated base `20bd0209`, initial workspace guidance `dbaedfdf`, and rebased head `639012d5`. Values use the same UTF-8 JSON-text measurement as the live-redeploy table above.
-
-| resource | integrated base | initial guidance | rebased head | base → current |
-|---|---:|---:|---:|---:|
-| `vibe_space` | 866 B | 866 B | 866 B | 0 B |
-| `vibe_app` | 9,830 B | 10,792 B | 10,770 B | +940 B |
-| `vibe_deployment` | 4,938 B | 5,421 B | 5,171 B | +233 B |
-
-The initial guidance added 962 B to `vibe_app` and 483 B to `vibe_deployment`. Concise conflict, resume, and recovery safeguards then reduced those resources by 22 B and 250 B respectively while retaining the binding contract. The rebased full-mode schema hash is `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`; compact-mode output stays within the existing budget.
-
-## Vibe Mode v2 canonical schema gate (`d1e7dab03425faac36f8f65b1742c0c147909951`)
+### Vibe Mode v2 canonical schema gate (`d1e7dab03425faac36f8f65b1742c0c147909951`)
 
 The canonical `evals/schema-profile` gate passed on the final rebased Vibe Mode v2 head
 `d1e7dab03425faac36f8f65b1742c0c147909951` (PR #1718, rebased onto `main` `64cf5f7`).
