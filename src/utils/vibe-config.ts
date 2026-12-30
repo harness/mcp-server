@@ -240,41 +240,12 @@ function isVibeErrorCode(error: unknown, code: string): boolean {
   return isVibeErrorCode(error.cause, code);
 }
 
-export const VIBE_CONFIRM_EXPECTED = "_vibe_confirm_expected";
-
-function vibeConfigEvidence(
-  ctx: PreflightContext,
-  items: Record<string, unknown>[],
-  workloadVersionId?: unknown,
-): string {
-  return JSON.stringify({
-    workloadId: ctx.input.workload_id,
-    ...(workloadVersionId === undefined ? {} : { workloadVersionId }),
-    revisions: items.map(item => ({ env: item.env, revision: item.revision })),
-  });
-}
-
-function vibeStaleConfirmationError(): Error {
-  return new Error("Vibe config or live version changed after confirmation; review the current values and retry before approving.");
-}
-
-function assertVibeConfigEvidenceCurrent(
-  ctx: PreflightContext,
-  items: Record<string, unknown>[],
-  workloadVersionId?: unknown,
-): void {
-  const expected = ctx.input[VIBE_CONFIRM_EXPECTED];
-  if (expected === undefined) return;
-  if (expected !== vibeConfigEvidence(ctx, items, workloadVersionId)) throw vibeStaleConfirmationError();
-}
-
 export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<{ result: unknown }> {
   await resolveVibePrimaryWorkload(ctx);
   const env = vibeConfigEnvironment(ctx.input, true)!;
   const body = vibeConfigUpdateBody(ctx.input);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const stored = await readVibeConfig(ctx, env);
-    assertVibeConfigEvidenceCurrent(ctx, [stored]);
     if (isRecord(stored.appConfigs) && "size" in stored.appConfigs) {
       const appConfigs = { ...stored.appConfigs };
       delete appConfigs.size;
@@ -297,29 +268,31 @@ export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<
         for (const block of VIBE_CONFIG_BLOCKS) if (updated[block] === undefined) updated[block] = merged[block];
       }
       const result = vibeAppConfigExtract(updated, { ...ctx.input, env });
-      return { result: { ...result as Record<string, unknown>, next: "Config saved but not applied by this call; use vibe_app_config apply to deploy with a gate. Deploy and rollback also use saved config with gates; scale, pause, and resume apply it without an approval gate." } };
+      return { result: { ...result as Record<string, unknown>, next: "Config saved but not applied by this call; use vibe_deployment redeploy to deploy the live version with a gate. Deploy and rollback also use saved config with gates; scale, pause, and resume apply it without an approval gate." } };
     } catch (error) {
-      if (attempt === 0 && isVibeErrorCode(error, "stale_version")) {
-        if (ctx.input[VIBE_CONFIRM_EXPECTED] !== undefined) throw vibeStaleConfirmationError();
-        continue;
-      }
+      if (attempt === 0 && isVibeErrorCode(error, "stale_version")) continue;
       throw error;
     }
   }
   throw new Error(`Updating ${env} config failed after one stale_version retry.`);
 }
 
-export async function applyVibeConfigPreflight(ctx: PreflightContext): Promise<void> {
-  if (ctx.input[VIBE_CONFIRM_EXPECTED] === undefined) await resolveVibeSpace(ctx);
-  else await resolveVibePrimaryWorkload(ctx);
+const VIBE_LIVE_VERSION_PAGE_SIZE = 100;
+const VIBE_LIVE_VERSION_PAGE_CAP = 50;
+
+/** Runs after confirmation: select the workload version that is live for this deployment POST. */
+export async function redeployVibeLiveVersionPreflight(ctx: PreflightContext): Promise<void> {
+  await resolveVibeSpace(ctx);
   const base = `${VIBE_SPACE_PATH}/apps/{app_id}/versions`
     .replace("{space_id}", encodePathSegment(String(ctx.input.space_id)))
     .replace("{app_id}", encodePathSegment(String(ctx.input.app_id)));
-  for (let pageNumber = 0; ; pageNumber += 1) {
+  let lastTotalPages: number | undefined;
+  let lastPageSize = 0;
+  for (let pageNumber = 0; pageNumber < VIBE_LIVE_VERSION_PAGE_CAP; pageNumber += 1) {
     const page = await vibePreflightRequest<unknown>(ctx, {
       method: "GET",
       path: base,
-      params: { page: pageNumber, size: 100 },
+      params: { page: pageNumber, size: VIBE_LIVE_VERSION_PAGE_SIZE },
       retryPolicy: "safe",
     });
     if (!isRecord(page) || !Array.isArray(page.content)) {
@@ -331,31 +304,16 @@ export async function applyVibeConfigPreflight(ctx: PreflightContext): Promise<v
         throw new HarnessApiError("Unexpected Vibe versions response: live version has an invalid id", 502);
       }
       ctx.input.workload_version_id = version.id;
-      if (ctx.input[VIBE_CONFIRM_EXPECTED] !== undefined) {
-        const items = await Promise.all(VIBE_CONFIG_ENVIRONMENTS.map(env => readVibeConfig(ctx, env)));
-        assertVibeConfigEvidenceCurrent(ctx, items, version.id);
-      }
       return;
     }
-    if (page.content.length < 100) break;
+    lastPageSize = page.content.length;
+    lastTotalPages = typeof page.totalPages === "number" && Number.isSafeInteger(page.totalPages) && page.totalPages >= 0
+      ? page.totalPages
+      : undefined;
+    if (lastTotalPages !== undefined ? pageNumber + 1 >= lastTotalPages : page.content.length < VIBE_LIVE_VERSION_PAGE_SIZE) break;
   }
-  throw new Error("No live version is available to apply the saved config; deploy a new source version first.");
-}
-
-export const VIBE_CONFIRM_CONFIG = "_vibe_confirm_config";
-
-export async function prefetchVibeConfigUpdate(ctx: PreflightContext): Promise<void> {
-  await resolveVibePrimaryWorkload(ctx);
-  const env = vibeConfigEnvironment(ctx.input, true)!;
-  const stored = await readVibeConfig(ctx, env);
-  ctx.input[VIBE_CONFIRM_CONFIG] = stored;
-  ctx.input[VIBE_CONFIRM_EXPECTED] = vibeConfigEvidence(ctx, [stored]);
-}
-
-export async function prefetchVibeConfigApply(ctx: PreflightContext): Promise<void> {
-  await resolveVibePrimaryWorkload(ctx);
-  await applyVibeConfigPreflight(ctx);
-  const items = await Promise.all(VIBE_CONFIG_ENVIRONMENTS.map(env => readVibeConfig(ctx, env)));
-  ctx.input[VIBE_CONFIRM_CONFIG] = { items };
-  ctx.input[VIBE_CONFIRM_EXPECTED] = vibeConfigEvidence(ctx, items, ctx.input.workload_version_id);
+  if (lastTotalPages !== undefined ? lastTotalPages > VIBE_LIVE_VERSION_PAGE_CAP : lastPageSize === VIBE_LIVE_VERSION_PAGE_SIZE) {
+    throw new Error(`Live version discovery is incomplete after ${VIBE_LIVE_VERSION_PAGE_CAP} pages with potentially unsearched pages; no deployment was started.`);
+  }
+  throw new Error("No live version is available to redeploy; deploy a new source version first.");
 }

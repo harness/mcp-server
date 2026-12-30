@@ -5,7 +5,7 @@ import type { HarnessClient } from "../client/harness-client.js";
 import type { Config } from "../config.js";
 import { jsonResult, errorResult, structuredErrorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.js";
-import { confirmationArgsHash, confirmationEvidenceHash, confirmViaElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../utils/elicitation.js";
+import { confirmationArgsHash, confirmViaElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../utils/elicitation.js";
 import { resolveConfirmNoteAsync, withConfirmNoteFirst } from "../utils/confirm-note.js";
 import { applyUrlDefaults } from "../utils/url-parser.js";
 import { asString, isRecord, coerceRecord } from "../utils/type-guards.js";
@@ -253,7 +253,6 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
             autoApproveRisk: config.HARNESS_AUTO_APPROVE_RISK,
             callerConfirmed: args.confirm === true,
             argsHash: confirmationArgsHash(rawArgs),
-            evidenceHash: confirmationEvidenceHash(def.operations.update, prepared.updateInput),
           });
           if (isConfirmationPrompt(elicitPatch)) return elicitPatch.needsInput;
           if (!elicitPatch.proceed) {
@@ -266,9 +265,6 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
             );
             return errorResult(describeElicitationFailure(elicitPatch));
           }
-
-          const evidenceKey = def.operations.update.confirmPrefetchEvidence;
-          if (elicitPatch.method !== "elicited" && evidenceKey) delete prepared.updateInput[evidenceKey];
 
           const applied = await commitPreparedPatch({
             registry,
@@ -304,7 +300,6 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
           autoApproveRisk: config.HARNESS_AUTO_APPROVE_RISK,
           callerConfirmed: args.confirm === true,
           argsHash: confirmationArgsHash(rawArgs),
-          evidenceHash: confirmationEvidenceHash(def.operations.update, input),
         });
         if (isConfirmationPrompt(elicit)) return elicit.needsInput;
         if (!elicit.proceed) {
@@ -317,9 +312,6 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
           );
           return errorResult(describeElicitationFailure(elicit));
         }
-        const evidenceKey = def.operations.update.confirmPrefetchEvidence;
-        if (elicit.method !== "elicited" && evidenceKey) delete input[evidenceKey];
-
         // Lift version_label from body when callers put it there instead of params.
         // Do not invent a default — template update requires an explicit version_label
         // (see paramsSchema / harness_describe); a silent "v1" default masked omissions.
