@@ -43,9 +43,9 @@ export function withConfirmNoteFirst(title: string, body: string, note: string |
 const PREFETCH_TIMEOUT_MS = 3_000;
 
 /**
- * resolveConfirmNote, after the operation's optional `confirmPrefetch` has run on a copy of the
+ * resolveConfirmNote, after the operation's `confirmPrefetch` (if any) has run on a copy of the
  * input. Operations without a prefetch behave exactly like resolveConfirmNote. A prefetch that
- * throws or exceeds its budget is dropped.
+ * throws or takes over 3s is dropped, and the note is built without what it would have added.
  */
 export async function resolveConfirmNoteAsync(
   spec: Pick<EndpointSpec, "confirmNote" | "confirmPrefetch"> | undefined,
