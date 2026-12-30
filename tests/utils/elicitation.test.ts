@@ -561,7 +561,7 @@ describe("confirmViaElicitation", () => {
     expect(result).toEqual({ proceed: false, reason: "cancelled", method: "blocked" });
   });
 
-  it("blocks acceptance when the bound confirmation evidence changes", async () => {
+  it("accepts older confirmation state containing evidence metadata when args still match", async () => {
     const mcpServer = makeServerStub({ elicitation: { form: {} } });
     const originalMessage = "Update config revision 4?";
     const ctx = {
@@ -575,28 +575,15 @@ describe("confirmViaElicitation", () => {
         }),
       },
     } as Parameters<typeof confirmViaElicitation>[0]["ctx"];
-    const unchanged = await confirmViaElicitation({
+    const result = await confirmViaElicitation({
       server: mcpServer,
       toolName: "harness_update",
       message: originalMessage,
       risk: "medium_write",
       ctx,
       argsHash: "same-args",
-      evidenceHash: confirmationArgsHash(originalMessage),
     });
-    expect(unchanged).toEqual({ proceed: true, method: "elicited" });
-
-    const stale = await confirmViaElicitation({
-      server: mcpServer,
-      toolName: "harness_update",
-      message: "Update config revision 5?",
-      risk: "medium_write",
-      ctx,
-      argsHash: "same-args",
-      evidenceHash: confirmationArgsHash("Update config revision 5?"),
-    });
-    expect(stale).toEqual({ proceed: false, reason: "stale", method: "blocked" });
-    expect(describeElicitationFailure(stale as never)).toContain("confirmation evidence changed");
+    expect(result).toEqual({ proceed: true, method: "elicited" });
   });
 
   it("still asks for medium_write when callerConfirmed is set and no answer has arrived", async () => {

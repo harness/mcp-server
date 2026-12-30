@@ -7,7 +7,7 @@ import { resolveOperationRisk } from "../registry/types.js";
 import type { Config } from "../config.js";
 import { jsonResult, errorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError } from "../utils/errors.js";
-import { confirmationArgsHash, confirmationEvidenceHash, confirmViaElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../utils/elicitation.js";
+import { confirmationArgsHash, confirmViaElicitation, describeElicitationFailure, describeBlockedAudit, isConfirmationPrompt } from "../utils/elicitation.js";
 import { resolveConfirmNoteAsync, withConfirmNote } from "../utils/confirm-note.js";
 import { createLogger } from "../utils/logger.js";
 import { applyUrlDefaults } from "../utils/url-parser.js";
@@ -312,7 +312,6 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           autoApproveRisk: config.HARNESS_AUTO_APPROVE_RISK,
           callerConfirmed: args.confirm === true,
           argsHash: confirmationArgsHash(rawArgs),
-          evidenceHash: confirmationEvidenceHash(actionSpec, input),
         });
         if (isConfirmationPrompt(elicit)) return elicit.needsInput;
         if (!elicit.proceed) {
@@ -325,9 +324,6 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
           );
           return errorResult(describeElicitationFailure(elicit));
         }
-
-        const evidenceKey = actionSpec.confirmPrefetchEvidence;
-        if (elicit.method !== "elicited" && evidenceKey) delete input[evidenceKey];
 
         // Batch HQL path — fan out queries in parallel through the registry
         if (batchQueries && batchQueries.length > 0) {
@@ -563,7 +559,7 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
         // (input resolution hints, wait results).
         const envelope: Record<string, unknown> = {};
 
-        result = await registry.dispatchExecute(client, resourceType, args.action, input, auditCtx);
+        result = await registry.dispatchExecute(client, resourceType, args.action, input, auditCtx, ctx.mcpReq.signal);
 
         if (stageIdentifiers) {
           envelope.stage_identifiers = stageIdentifiers;

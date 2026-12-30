@@ -5602,7 +5602,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "release_process_input.create", "release_process_input.delete", "release_process_input.update",
       "version_metadata.create", "version_metadata.delete", "version_metadata.replace",
       "vibe_app.create", "vibe_app.delete", "vibe_app.deploy", "vibe_app.pause", "vibe_app.resume",
-      "vibe_app.rollback", "vibe_app.scale", "vibe_app.set_subdomain", "vibe_app.update", "vibe_app_config.apply", "vibe_app_config.update", "vibe_deployment.approve", "vibe_deployment.create", "vibe_deployment.reject",
+      "vibe_app.rollback", "vibe_app.scale", "vibe_app.set_subdomain", "vibe_app.update", "vibe_app_config.update", "vibe_deployment.approve", "vibe_deployment.create", "vibe_deployment.redeploy", "vibe_deployment.reject",
       "vibe_onboarding.approve", "vibe_onboarding.create", "vibe_onboarding.reject",
     ]);
   });
