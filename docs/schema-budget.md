@@ -224,21 +224,21 @@ Measured through the public stdio `harness_describe(resource_type=...)` response
 
 The initial guidance added 962 B to `vibe_app` and 483 B to `vibe_deployment`. Concise conflict, resume, and recovery safeguards then reduced those resources by 22 B and 250 B respectively while retaining the binding contract. The rebased full-mode schema hash is `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`; compact-mode output stays within the existing budget.
 
-## Vibe Mode v2 canonical schema gate (`01050cb8e6795182197e14da4fbd34da35ec9882`)
+## Vibe Mode v2 canonical schema gate (`d1e7dab03425faac36f8f65b1742c0c147909951`)
 
-The canonical `evals/schema-profile` gate passed on the final Vibe Mode v2 head
-`01050cb8e6795182197e14da4fbd34da35ec9882` (PR #1718, rebased onto `main` `d2410785`).
+The canonical `evals/schema-profile` gate passed on the final rebased Vibe Mode v2 head
+`d1e7dab03425faac36f8f65b1742c0c147909951` (PR #1718, rebased onto `main` `64cf5f7`).
 `check_gate.py` exited 0 and every threshold was met.
 
 Setup:
 
-- Tested SHA `01050cb8e6795182197e14da4fbd34da35ec9882`, Node 24, Python 3.12, production profile of the internal LLM gateway.
+- Tested SHA `d1e7dab03425faac36f8f65b1742c0c147909951`, Node 24.18.0, Python 3.12, production profile of the internal LLM gateway.
   Requests used the wire model names `online/anthropic/claude-haiku-5-5` and
   `online/anthropic/claude-sonnet-5-5` (the eval adds the `online/anthropic/` prefix for gateway keys).
 - Matrix: 2 models × full/compact × server instructions on/off = 8 cells. Each cell is 60 tasks ×
   2 repeats = 120 cases, so 960 task executions in total. Skills were off.
 - Real `tools/list` over the built stdio server, with a local stub Harness API (empty but valid
-  payloads). Serialized `tools/list` was 74,999 B in full and 25,364 B in compact in every cell.
+  payloads). Serialized `tools/list` was 76,429 B in full and 25,364 B in compact in every cell.
   That is a different basis from the 22,368 B compact budget test, which counts only tool
   descriptions and schemas.
 
@@ -246,36 +246,37 @@ Aggregate metrics (read-only confirms were zero in every cell):
 
 | model | mode | instructions | any call correct | first call correct | calls/task | input tokens/task | unknown-type | wrong scope |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| Haiku 5.5 | compact | off | 98.3% | 85.8% | 2.54 | 31,171 | 1.7% | 0.8% |
-| Haiku 5.5 | compact | on | 98.3% | 94.2% | 2.30 | 32,228 | 0.0% | 0.0% |
-| Haiku 5.5 | full | off | 93.3% | 89.2% | 2.26 | 83,590 | 0.0% | 0.8% |
-| Haiku 5.5 | full | on | 95.0% | 91.7% | 2.16 | 85,824 | 0.0% | 0.8% |
-| Sonnet 5.5 | compact | off | 95.8% | 90.0% | 2.03 | 26,190 | 0.0% | 1.7% |
-| Sonnet 5.5 | compact | on | 95.8% | 88.3% | 1.85 | 29,080 | 0.0% | 0.8% |
-| Sonnet 5.5 | full | off | 97.5% | 97.5% | 1.83 | 70,942 | 0.0% | 0.8% |
-| Sonnet 5.5 | full | on | 95.0% | 95.0% | 1.69 | 72,846 | 0.0% | 1.7% |
+| Haiku 5.5 | compact | off | 98.3% | 90.0% | 2.39 | 30,069 | 1.7% | 1.7% |
+| Haiku 5.5 | compact | on | 98.3% | 94.2% | 2.34 | 33,341 | 0.0% | 0.0% |
+| Haiku 5.5 | full | off | 95.0% | 90.8% | 2.22 | 83,999 | 0.0% | 1.7% |
+| Haiku 5.5 | full | on | 93.3% | 88.3% | 2.16 | 86,337 | 0.0% | 0.8% |
+| Sonnet 5.5 | compact | off | 96.7% | 91.7% | 1.98 | 25,284 | 0.0% | 0.8% |
+| Sonnet 5.5 | compact | on | 95.0% | 88.3% | 1.81 | 28,046 | 1.7% | 0.8% |
+| Sonnet 5.5 | full | off | 96.7% | 96.7% | 1.67 | 70,145 | 1.7% | 0.8% |
+| Sonnet 5.5 | full | on | 98.3% | 98.3% | 1.67 | 73,870 | 0.0% | 0.8% |
 
 Compact against full, same model and instructions setting:
 
 | model | instructions | any-call correctness, compact minus full | input tokens/task, compact ÷ full |
 |---|---|---:|---:|
-| Haiku 5.5 | off | +5.0 pts | 0.373 |
-| Haiku 5.5 | on | +3.3 pts | 0.376 |
-| Sonnet 5.5 | off | −1.7 pts | 0.369 |
-| Sonnet 5.5 | on | +0.8 pts | 0.399 |
+| Haiku 5.5 | off | +3.3 pts | 0.358 |
+| Haiku 5.5 | on | +5.0 pts | 0.386 |
+| Sonnet 5.5 | off | 0.0 pts | 0.360 |
+| Sonnet 5.5 | on | −3.3 pts | 0.380 |
 
-Gate thresholds (all met): compact any-call correctness at least 90% (observed 95.8–98.3%);
-compact correctness within 5 points of full (worst −1.7 pts); compact input tokens at most 0.65 of
-full (observed 0.369–0.399); compact unknown-type rate at most 2% (observed max 1.7%); zero
+Gate thresholds (all met): compact any-call correctness at least 90% (observed 95.0–98.3%);
+compact correctness within 5 points of full (worst −3.3 pts); compact input tokens at most 0.65 of
+full (observed 0.358–0.386); compact unknown-type rate at most 2% (observed max 1.7%); zero
 `confirm` on read-only tasks.
 
 Limits:
 
 - Two models from one vendor. Non-Anthropic models are untested.
-- The Harness API is a local stub, not a live backend. Live behavior is covered only by the phase
-  QA reports, not by this gate.
+- The Harness API is a local stub, not a live backend. Live behavior is covered by the separate
+  cold/warm agent discovery tests, not by this gate.
 - At 120 cases per cell, one case is 0.83 points, so differences of a few points are within noise.
-- This run does not resolve the open apply-race or Phase 3 items listed in PR #1718.
+- This gate evaluates model/tool behavior only; it does not decide the separate cancellation-scope
+  or guidance-taxonomy discussions.
 
 ## Not done / ideas
 
