@@ -18,12 +18,11 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import ClassVar
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import JSONRPCRequest
-from pydantic import BaseModel
+from pydantic import AnyUrl, BaseModel
 from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 
 from harness_evals.core.eval_case import EvalCase
@@ -90,7 +89,6 @@ def find(obj: object, key: str, value: object) -> bool:
 
 
 class _SkillsListRequest(BaseModel):
-    name_param: ClassVar[None] = None
     method: str = "skills/list"
     params: dict = {}
 
@@ -215,7 +213,7 @@ async def run_case(client: AsyncAnthropic, session: ClientSession, model: str, t
             args = tu.input if isinstance(tu.input, dict) else {}
             try:
                 if tu.name == "open_skill_file":
-                    rr = await session.read_resource(str(args.get("uri", "")))
+                    rr = await session.read_resource(AnyUrl(str(args.get("uri", ""))))
                     text = "".join(getattr(c, "text", "") for c in rr.contents)[:tool_result_chars]
                     is_error = False
                 else:
@@ -237,7 +235,6 @@ async def main() -> None:
     ap.add_argument("--skills", choices=["off", "on"], default="off", help="Enable SEP-2640 Skills over MCP catalog to measure routing & false-activation rate")
     ap.add_argument("--model", default="claude-haiku-5-5")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--golden-id", action="append", default=[], help="Run only this golden ID; repeat for multiple IDs")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--out", default="")
     ap.add_argument("--repeats", type=int, default=1)
@@ -247,12 +244,6 @@ async def main() -> None:
     args = ap.parse_args()
 
     goldens = [json.loads(line) for line in (HERE / "goldens.jsonl").read_text().splitlines() if line.strip()]
-    if args.golden_id:
-        wanted = set(args.golden_id)
-        goldens = [g for g in goldens if g["id"] in wanted]
-        missing = wanted - {g["id"] for g in goldens}
-        if missing:
-            ap.error(f"unknown golden ID(s): {', '.join(sorted(missing))}")
     if args.limit:
         goldens = goldens[: args.limit]
     goldens = [{**g, "id": g["id"] if r == 0 else f"{g['id']}#{r}"} for r in range(args.repeats) for g in goldens]
