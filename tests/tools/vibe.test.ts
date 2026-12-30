@@ -333,6 +333,32 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(list?.description).toContain("retain the app_id returned by create");
   });
 
+  it("documents V2 workspace link persistence and cross-session recovery", async () => {
+    const tools = setup();
+    const app = data(await tools.call("harness_describe", { resource_type: "vibe_app" }));
+    const create = (app.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "create");
+    expect(create?.description).toContain(".harness/vibeapp.yaml");
+    for (const field of ["space_id", "app_id", "source_id"]) expect(create?.description).toContain(`${field}: <${field}>`);
+    expect(create?.description).toContain("gitignored");
+    expect(create?.description).toContain("ask before replacing");
+
+    const prepare = (app.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "prepare_upload");
+    expect(prepare?.description).toContain("source.id");
+    expect(prepare?.description).toContain("never substitute a source-version ID");
+    expect(prepare?.description).toContain("Conflicting explicit and linked app or space IDs");
+
+    const deployment = data(await tools.call("harness_describe", { resource_type: "vibe_deployment" }));
+    const redeploy = (deployment.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "redeploy");
+    expect(redeploy?.description).toContain(".harness/vibeapp.yaml");
+    expect(redeploy?.description).toContain("whenever `app_id` or `space_id` is missing");
+    expect(redeploy?.description).toContain("require explicit IDs to match the link");
+    expect(redeploy?.description).toContain("params.space_id");
+    expect(redeploy?.description).toContain("source_id` is not a redeploy input");
+    expect(redeploy?.description).toContain("Missing or incomplete V2 target information");
+    expect(redeploy?.description).toContain("Never guess from app or space listings");
+    expect(JSON.stringify({ create, prepare, redeploy })).not.toMatch(/\bV1\b|app-only/);
+  });
+
   it.each(["vibe_project", "vibe_app_lifecycle"])("does not describe removed legacy resource %s", async resource_type => {
     const result = data(await setup().call("harness_describe", { resource_type }));
     expect(result.error).toContain(`Unknown resource_type "${resource_type}"`);
@@ -456,7 +482,9 @@ describe("Vibe Mode v2 phase-two public tool writes", () => {
       const result = await tools.call(testCase.tool, testCase.args, new AbortController().signal, ACCEPTED_CONFIRMATION);
       expect(result.isError, `${testCase.name}: ${JSON.stringify(data(result))}`).toBeUndefined();
       expect(phase2Writes(fetchSpy), testCase.name).toHaveLength(1);
-      if (testCase.name === "app create") expect(data(result).upload).toEqual(phase2Upload);
+      if (testCase.name === "app create") {
+        expect(data(result)).toMatchObject({ space_id: spaceId, app_id: v2AppId, source_id: sourceId, upload: phase2Upload });
+      }
       if (testCase.name === "onboarding create") expect(data(result).next).toBe("not started, call create again with the same source_version_id");
     }
   });
