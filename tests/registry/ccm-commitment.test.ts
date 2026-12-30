@@ -150,6 +150,17 @@ describe("cost_commitment analytics routes", () => {
     expectCall(await dispatch(expected), expected);
   });
 
+  it("rejects an unknown aspect instead of silently returning compute coverage", async () => {
+    const registry = makeRegistry();
+    const { client, request } = makeClient();
+    await expect(registry.dispatch(client, "cost_commitment", "get", {
+      aspect: "unknown",
+      start_date: "2026-12-01",
+      end_date: "2026-12-30",
+    })).rejects.toThrow(/Unsupported aspect/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("gets the landing summary without a request body", async () => {
     const expected: Call = {
       resource: "cost_commitment",
@@ -301,6 +312,27 @@ describe("cost_commitment_setup routes and payloads", () => {
       cloud_account_id: "connector-1",
       body: { cloud_account_id: "connector-2", config: { total_coverage: 0.5 } },
     })).rejects.toThrow(/must match/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rejects mismatched setup services before network I/O", async () => {
+    const registry = makeRegistry();
+    const { client, request } = makeClient();
+    await expect(registry.dispatch(client, "cost_commitment_setup", "update", {
+      cloud_account_id: "connector-1",
+      service: "Amazon Elastic Compute Cloud - Compute",
+      body: { cloud_account_id: "connector-1", service: "Amazon Relational Database Service", config: { total_coverage: 0.5 } },
+    })).rejects.toThrow(/service in params and body must match/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("requires an explicit service for setup updates", async () => {
+    const registry = makeRegistry();
+    const { client, request } = makeClient();
+    await expect(registry.dispatch(client, "cost_commitment_setup", "update", {
+      cloud_account_id: "connector-1",
+      body: { cloud_account_id: "connector-1", config: { total_coverage: 0.5 } },
+    })).rejects.toThrow(/service is required for setup update/);
     expect(request).not.toHaveBeenCalled();
   });
 });
@@ -512,6 +544,22 @@ describe("cost_commitment_event routes and payloads", () => {
     expectCall(actual, expected);
     expect(actual.params?.start_date).toBeUndefined();
     expect(actual.params?.end_date).toBeUndefined();
+  });
+});
+
+describe("commitment pagination validation", () => {
+  it.each([
+    ["cost_commitment_inventory", { commitment_type: "ri", page: -1 }, /non-negative integer/],
+    ["cost_commitment_inventory", { commitment_type: "ri", size: 0.5 }, /positive integer/],
+    ["cost_commitment_recommendation", { page: -1 }, /non-negative integer/],
+    ["cost_commitment_recommendation", { size: 1.5 }, /positive integer/],
+    ["cost_commitment_event", { page: -1 }, /non-negative integer/],
+    ["cost_commitment_event", { size: 0.5 }, /positive integer/],
+  ])("rejects invalid pagination for %s before network I/O", async (resourceType, input, message) => {
+    const registry = makeRegistry();
+    const { client, request } = makeClient();
+    await expect(registry.dispatch(client, resourceType, "list", input)).rejects.toThrow(message);
+    expect(request).not.toHaveBeenCalled();
   });
 });
 

@@ -79,14 +79,21 @@ function copyPresent(target: Body, input: Input, fields: readonly string[]): voi
 }
 
 function positiveInteger(value: unknown, fallback: number): number {
+  if (value === undefined || value === "") return fallback;
   const number = typeof value === "string" && value.trim() ? Number(value) : value;
-  return typeof number === "number" && Number.isFinite(number) && number > 0 ? Math.trunc(number) : fallback;
+  if (typeof number !== "number" || !Number.isFinite(number) || !Number.isInteger(number) || number < 1) {
+    throw new Error("Pagination page/limit must be a positive integer");
+  }
+  return number;
 }
 
 function oneIndexedPage(value: unknown, fallback = 1): number {
   if (value === undefined || value === "") return fallback;
   const number = Number(value);
-  return Number.isFinite(number) && number >= 0 ? Math.trunc(number) + 1 : fallback;
+  if (!Number.isFinite(number) || !Number.isInteger(number) || number < 0) {
+    throw new Error("page must be a non-negative integer");
+  }
+  return number + 1;
 }
 
 function commitmentFilterBody(input: Input): Body {
@@ -171,15 +178,28 @@ const SETUP_BODY_SCHEMA: BodySchema = {
   ],
 };
 
-function setupWriteBody(input: Input): Body {
-  const body = { ...bodyOf(input) };
-  for (const field of ["id", "account_id", "created_at", "updated_at"]) delete body[field];
+function validateSetupWriteInput(input: Readonly<Input>, requireService: boolean): void {
+  const body = isObject(input.body) ? input.body : {};
   const fromParams = input.cloud_account_id;
   const fromBody = body.cloud_account_id;
+  if (fromParams === undefined && fromBody === undefined) throw new Error("cloud_account_id is required");
   if (fromParams !== undefined && fromBody !== undefined && fromParams !== fromBody) {
     throw new Error("cloud_account_id in params and body must match");
   }
-  body.cloud_account_id = cloudAccountID({ cloud_account_id: fromParams ?? fromBody });
+  if (input.service !== undefined && body.service !== undefined && input.service !== body.service) {
+    throw new Error("service in params and body must match");
+  }
+  if (requireService && input.service === undefined && body.service === undefined) {
+    throw new Error("service is required for setup update");
+  }
+}
+
+function setupWriteBody(input: Input): Body {
+  validateSetupWriteInput(input, false);
+  const body = { ...bodyOf(input) };
+  for (const field of ["id", "account_id", "created_at", "updated_at"]) delete body[field];
+  body.cloud_account_id = cloudAccountID({ cloud_account_id: input.cloud_account_id ?? body.cloud_account_id });
+  if (body.service === undefined && input.service !== undefined) body.service = input.service;
   return body;
 }
 
@@ -340,6 +360,19 @@ const RENEWAL_EVENTS_SCHEMA: BodySchema = {
   ],
 };
 
+const COMMITMENT_ASPECTS = new Set([
+  "coverage", "savings", "utilisation", "analysis", "coverage_overview", "coverage_detail",
+  "coverage_savingsplans", "coverage_reservedinstances", "savings_overview", "savings_detail",
+  "spend_overview", "utilisation_overview",
+]);
+
+function validateCommitmentAspect(input: Readonly<Input>): void {
+  const aspect = (input.aspect as string) || "coverage";
+  if (!COMMITMENT_ASPECTS.has(aspect)) {
+    throw new Error(`Unsupported aspect "${aspect}". Valid aspects: ${[...COMMITMENT_ASPECTS].join(", ")}`);
+  }
+}
+
 const commitmentResource: ResourceDefinition = {
   resourceType: "cost_commitment",
   displayName: "Cost Commitment",
@@ -377,6 +410,7 @@ const commitmentResource: ResourceDefinition = {
         }
       },
       operationPolicy: READ_POLICY,
+      validateInput: validateCommitmentAspect,
       queryParams: { start_date: "start_date", end_date: "end_date" },
       skipScopeBodyInjection: true,
       bodyBuilder: commitmentFilterBody,
@@ -414,7 +448,7 @@ const setupResource: ResourceDefinition = {
   description: "Commitment Orchestrator configuration for a cloud connector and service. Setup create/update are high-risk because they can enable automated commitment purchases.",
   toolset: "ccm",
   scope: "account",
-  identifierFields: ["cloud_account_id", "service"],
+  identifierFields: ["service", "cloud_account_id"],
   deepLinkTemplate: DEEP_LINK,
   searchAliases: ["commitment setup", "autocud setup", "commitment configuration"],
   relatedResources: [{ resourceType: "cost_commitment", relationship: "related", description: "Coverage and savings produced by the setup" }],
@@ -439,6 +473,7 @@ const setupResource: ResourceDefinition = {
       path: "/lw/co/api/accounts/{accountId}/v1/setup",
       pathBuilder: staticPath("/v1/setup"),
       operationPolicy: WRITE_POLICY,
+      validateInput: (input) => validateSetupWriteInput(input, false),
       skipScopeBodyInjection: true,
       bodyBuilder: setupWriteBody,
       bodySchema: SETUP_BODY_SCHEMA,
@@ -451,6 +486,7 @@ const setupResource: ResourceDefinition = {
       path: "/lw/co/api/accounts/{accountId}/v1/setup/{cloudAccountID}",
       pathBuilder: cloudAccountPath(),
       operationPolicy: WRITE_POLICY,
+      validateInput: (input) => validateSetupWriteInput(input, true),
       skipScopeBodyInjection: true,
       bodyBuilder: setupWriteBody,
       bodySchema: SETUP_UPDATE_BODY_SCHEMA,
@@ -458,7 +494,10 @@ const setupResource: ResourceDefinition = {
       confirmNote: "This changes Commitment Orchestrator automation and can lead to cloud commitment purchases.",
       description: "Update a full setup; cloud_account_id must match in params and body",
       paramsSchema: {
-        fields: [{ name: "cloud_account_id", required: true, description: "Harness cloud connector ID to update" }],
+        fields: [
+          { name: "cloud_account_id", required: true, description: "Harness cloud connector ID to update" },
+          { name: "service", required: false, description: "Service to update; must match body.service when both are provided" },
+        ],
       },
     },
   },
@@ -533,7 +572,7 @@ const inventoryResource: ResourceDefinition = {
   description: "Reserved Instance and Savings Plan inventory. Set commitment_type=ri or sp for list/get and the overview/filters actions.",
   toolset: "ccm",
   scope: "account",
-  identifierFields: ["commitment_id", "commitment_type"],
+  identifierFields: ["commitment_type", "commitment_id"],
   deepLinkTemplate: DEEP_LINK,
   searchAliases: ["reserved instance inventory", "savings plan inventory", "RI inventory", "SP inventory"],
   listFilterFields: INVENTORY_LIST_FILTERS,
@@ -600,13 +639,29 @@ const inventoryResource: ResourceDefinition = {
   },
 };
 
+function approvalConfirmNote(input: Input): string {
+  const actions = bodyOf(input).actions;
+  if (!Array.isArray(actions) || actions.length === 0) {
+    return "Approving a recommendation can initiate a cloud commitment purchase; rejection cancels the proposed action.";
+  }
+  const previews = actions.slice(0, 5).map((action) => {
+    if (!isObject(action)) return "invalid action";
+    const details = [String(action.status ?? "UNKNOWN")];
+    if (action.term_seconds !== undefined) details.push(`term_seconds=${String(action.term_seconds)}`);
+    if (action.payment_option !== undefined) details.push(`payment_option=${String(action.payment_option)}`);
+    return `event ${String(action.id ?? "unknown")}: ${details.join(", ")}`;
+  });
+  const remainder = actions.length > previews.length ? `; and ${actions.length - previews.length} more` : "";
+  return `Review ${actions.length} recommendation action(s): ${previews.join("; ")}${remainder}. Approval can initiate a cloud commitment purchase; rejection cancels the proposed action.`;
+}
+
 const recommendationResource: ResourceDefinition = {
   resourceType: "cost_commitment_recommendation",
   displayName: "Cost Commitment Recommendation",
   description: "Commitment purchase recommendations and approval decisions. Approval updates are high-risk and may initiate cloud purchases.",
   toolset: "ccm",
   scope: "account",
-  identifierFields: ["event_id", "cloud_account_id"],
+  identifierFields: ["cloud_account_id", "event_id"],
   deepLinkTemplate: DEEP_LINK,
   searchAliases: ["commitment approval", "pending actions", "purchase recommendation"],
   compactItem: (item) => compactFields(item, [
@@ -663,7 +718,7 @@ const recommendationResource: ResourceDefinition = {
       bodyBuilder: (input) => ({ ...bodyOf(input) }),
       bodySchema: APPROVAL_UPDATE_SCHEMA,
       responseExtractor: lwActionExtract,
-      confirmNote: "Approving a recommendation can initiate a cloud commitment purchase; rejection cancels the proposed action.",
+      confirmNote: approvalConfirmNote,
       actionDescription: "Approve or reject recommendation event IDs, optionally selecting SP term and payment option",
     },
     overview: {

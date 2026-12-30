@@ -256,7 +256,6 @@ describe("registry paths through the real HTTP client", () => {
       ["utilisation", "/v1/detail/commitment_utilisation"],
       ["analysis", "/v2/spend/detail"],
       [undefined, "/v1/detail/compute_coverage"],
-      ["unknown", "/v1/detail/compute_coverage"],
     ])("pins the %j path to the resolved account", async (aspect, suffix) => {
       const account = mode === "single-user" ? config.HARNESS_ACCOUNT_ID : "session-account";
       const isOAuth = mode === "oauth" || mode === "oauth-proxy";
