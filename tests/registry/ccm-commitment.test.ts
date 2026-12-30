@@ -640,4 +640,30 @@ describe("public commitment metadata discovery", () => {
     expect(create?.bodySchema?.fields.map((field) => field.name)).toEqual(expect.arrayContaining(["cloud_account_id", "config", "approval_mode", "notification"]));
     expect(setup.executeActions.map((action) => action.action).sort()).toEqual(["config", "cost_coverage", "filters", "instance_types", "list_master_accounts"]);
   });
+
+  it("describes the setup update service requirement without advertising a default", async () => {
+    const registry = makeRegistry();
+    const server = makeServer(registry);
+    registerDescribeTool(server as unknown as McpServer, registry);
+
+    const result = await server.call("harness_describe", { resource_type: "cost_commitment_setup" });
+    const setup = JSON.parse(result.content[0]!.text) as {
+      operations: Array<{
+        operation: string;
+        bodySchema?: { description: string; fields: Array<{ name: string; required: boolean; description: string }> };
+        paramsSchema?: { fields: Array<{ name: string; required: boolean; description: string }> };
+      }>;
+    };
+    const create = setup.operations.find((operation) => operation.operation === "create");
+    const update = setup.operations.find((operation) => operation.operation === "update");
+    const createService = create?.bodySchema?.fields.find((field) => field.name === "service");
+    const updateService = update?.bodySchema?.fields.find((field) => field.name === "service");
+    const updateParamService = update?.paramsSchema?.fields.find((field) => field.name === "service");
+
+    expect(createService?.description).toContain("defaults to EC2");
+    expect(updateService?.required).toBe(false);
+    expect(updateService?.description).toBe("Service to update; required in body.service or params.service, with no update default; must match when both are provided");
+    expect(updateParamService?.description).toBe("Service to update; required in params.service or body.service, with no update default; must match when both are provided");
+    expect(update?.bodySchema?.description).toContain("service is required in body.service or params.service");
+  });
 });

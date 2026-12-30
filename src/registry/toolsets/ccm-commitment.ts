@@ -205,8 +205,14 @@ function setupWriteBody(input: Input): Body {
 
 const SETUP_UPDATE_BODY_SCHEMA: BodySchema = {
   ...SETUP_BODY_SCHEMA,
-  description: "Full AutoCUDSetup replacement. approval_mode is required by the update API; server-owned fields are omitted.",
-  fields: SETUP_BODY_SCHEMA.fields.map((field) => field.name === "approval_mode" ? { ...field, required: true } : field),
+  description: "Full AutoCUDSetup replacement. approval_mode is required by the update API; service is required in body.service or params.service; server-owned fields are omitted.",
+  fields: SETUP_BODY_SCHEMA.fields.map((field) => {
+    if (field.name === "approval_mode") return { ...field, required: true };
+    if (field.name === "service") {
+      return { ...field, description: "Service to update; required in body.service or params.service, with no update default; must match when both are provided" };
+    }
+    return field;
+  }),
 };
 
 const INSTANCE_TYPES_BODY_SCHEMA: BodySchema = {
@@ -496,7 +502,7 @@ const setupResource: ResourceDefinition = {
       paramsSchema: {
         fields: [
           { name: "cloud_account_id", required: true, description: "Harness cloud connector ID to update" },
-          { name: "service", required: false, description: "Service to update; must match body.service when both are provided" },
+          { name: "service", required: false, description: "Service to update; required in params.service or body.service, with no update default; must match when both are provided" },
         ],
       },
     },
