@@ -1753,6 +1753,19 @@ Use `vibe_app` actions for status summaries, versions, preview/production enviro
 
 `complete_upload`, `detect_framework`, and app display-metadata updates are low-write operations and do not prompt; every other v2 write uses the existing confirmation flow, and app deletion is destructive. Every write is sent at most once by the client, including on conflicts, rate limits, server errors, and timeouts; the only exception is one re-read and second PUT after a config `stale_version`. Read-only mode blocks all writes. Create an app with `harness_create(resource_type="vibe_app", params={space_id: "<space_id>"}, body={name: "<name>"})`. It always sends `includeUpload: true` and `source: "zip"`, returning the app, source, initial version, and signed upload. The upload object has exactly `method`, `url`, `contentType`, and `expiresAt`; PUT the ZIP with that method and Content-Type, without Harness credentials or additional signed headers. Signed upload URLs are returned unchanged to the agent but are redacted from debug logs and excluded from audit events.
 
+For coding-agent workflows, the client-side agent persists the returned workspace binding at the Git project root so a later session can recover the workspace target:
+
+```yaml
+# .harness/vibeapp.yaml
+space_id: <space_id>
+app_id: <app_id>
+source_id: <source_id>
+```
+
+The agent creates `.harness/` if necessary and leaves `.gitignore` unchanged; the link contains only resource IDs and can be tracked or ignored under the user's existing Git policy. `space_id` selects the app's space-nested routes without depending on later org/project configuration, `app_id` identifies the app, and `source_id` identifies its stable source for future uploads. Do not add source-version or run IDs, account/org/project scope, URLs, credentials, or mutable app state. The MCP server does not read or write the workspace file, so this also works when the server is remote.
+
+For linked workspaces, agents always read the link before `prepare_upload` or redeploy, even when every target ID is explicit. `prepare_upload` fills missing inputs from all three linked IDs and requires every explicit input, including `source_id`, to match. Live-version redeploy uses only `app_id` and `space_id`, filling missing inputs and requiring every explicit app or space ID to match before confirmation. A conflict or missing/incomplete target stops for clarification with no upload or deployment write; never guess from app or space listings.
+
 For another source version, use `prepare_upload`, or use `resume_upload` to select the newest `RECEIVING` version and obtain a fresh upload URL. `complete_upload` requires `READY` and returns `failureCode` and `failureMessage` when storage rejects the ZIP. `detect_framework` starts detection with one POST; while it is `PENDING`, poll the read-only `framework_status`. Pass the single detected framework to onboarding, or omit `framework` when detection fails or is ambiguous. Calling `detect_framework` again restarts a failed detection.
 
 Create onboarding with `harness_create(resource_type="vibe_onboarding", params={space_id: "<space_id>", app_id: "<app_id>", source_version_id: "<version_id>"}, body={configs: {default: {runtimeConfigs: {LOG_LEVEL: "info"}}}})`. Initial `configs` accept only `default`, `preview`, and `production`, with `appConfigs`, `runtimeConfigs`, and `runtimeSecrets` blocks. App config keys are `hpa`, `resources`, `replicas`, and `workloads`; runtime secrets are Harness references, never literal values. Invalid configs fail locally before any request. Initial configs are stored only on the first onboarding; later changes, including corrections after a failed run, require `vibe_app_config.update` rather than another onboarding create. A `PENDING_UPLOAD` response means onboarding has not started: make a separate identical create call after the upload is visible.

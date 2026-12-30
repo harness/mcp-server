@@ -203,6 +203,18 @@ Measured through the public `harness_describe(resource_type=...)` handler on the
 
 Live redeploy simplification: `vibe_app_config` now exposes only get/update, while `vibe_deployment` also exposes `redeploy`. The public describe/handler and `schema-profile` suites cover the revised action catalogs and confirmation copy. The full-mode schema hash remains `f8281689e4bf4f8ad7527675c979fa2d116d9b76c18cfd5cf99d3cac269e1508`, and compact-mode output remains within the established budget.
 
+## Vibe Mode v2 workspace binding guidance
+
+Measured through the public stdio `harness_describe(resource_type=...)` response on the integrated Vibe base `20bd0209` and the workspace-binding change. The added text tells client-side agents to persist and recover the three-field workspace link at `.harness/vibeapp.yaml`.
+
+| resource | integrated base | this change | delta |
+|---|---:|---:|---:|
+| `vibe_space` | 863 B | 863 B | 0 B |
+| `vibe_app` | 9,827 B | 10,789 B | +962 B |
+| `vibe_deployment` | 4,935 B | 5,418 B | +483 B |
+
+The full-mode schema hash remains `f8281689e4bf4f8ad7527675c979fa2d116d9b76c18cfd5cf99d3cac269e1508`; compact-mode output stays within the existing budget.
+
 ## Vibe Mode v2 canonical schema gate (`01050cb8e6795182197e14da4fbd34da35ec9882`)
 
 The canonical `evals/schema-profile` gate passed on the final Vibe Mode v2 head
