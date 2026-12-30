@@ -2,7 +2,7 @@
 
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fharness%2Fmcp-server.svg)](https://mcptoplist.com/server/glama%2Fharness%2Fmcp-server)
 
-An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 311 resource types.
+An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 315 resource types.
 
 ## Why Use This MCP Server
 
@@ -10,10 +10,10 @@ Most MCP servers map one tool per API endpoint. For a platform as broad as Harne
 
 This server is built differently:
 
-- **11 tools, 311 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
+- **11 tools, 315 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
 - **Full platform coverage.** 45 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
-- **36 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
+- **37 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
 - **Works everywhere.** Stdio transport for local clients (Claude Desktop, Cursor, Devin Desktop), HTTP transport for remote/shared deployments, Docker and Kubernetes ready.
 - **Zero-config start.** Just provide a Harness API key. Account ID is auto-extracted from PAT and SAT tokens, org/project defaults are optional, and toolset filtering lets you expose only what you need.
 - **Extensible by design.** Adding a new Harness resource means adding a declarative data file — no new tool registration, no schema changes, no prompt updates.
@@ -1336,7 +1336,7 @@ Harness pipelines can be stored in three ways:
 
 ## Resource Types
 
-311 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
+315 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
 
 ### Platform
 
@@ -1652,6 +1652,10 @@ RMG calls use `${HARNESS_BASE_URL}/gateway/rmg` with account scoping via the `Ha
 
 | Resource Type                         | List | Get | Create | Update | Delete | Execute Actions |
 | ------------------------------------- | ---- | --- | ------ | ------ | ------ | --------------- |
+| `release_artifact_tracker_settings`   | x    | x   | x      | x      | x      |                 |
+| `release_artifact_tracker_service_mapping` | x | x   | x      | x      | x      | `list_tags`     |
+| `release_changeset`                   | x    |     |        | x      |        | `retry`, `list_commits` |
+| `release_artifact`                    | x    |     |        |        |        | `latest_per_service` |
 | `release_process`                     | x    | x   | x      | x      | x      | `get_expanded`, `list_attached_release_groups` |
 | `release_process_blueprint`           | x    | x   | x      |        | x      | `list_versions`, `add_version` |
 | `release_process_blueprint_input`     | x    | x   | x      | x      | x      |                 |
@@ -1866,7 +1870,7 @@ In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARN
 | `chaos_component_variable`       |      | x   |        |        |        |                                                                              |
 | `chaos_input_set`                | x    | x   | x      | x      | x      |                                                                              |
 | `chaos_experiment_template`      | x    | x   | x      | x      | x      | `create_from_template`, `list_revisions`, `get_variables`, `get_yaml`, `compare_revisions` |
-| `chaos_probe`                    | x    | x   | x      |        | x      | `list_metadata`, `enable`, `verify`, `get_manifest`                          |
+| `chaos_probe`                    | x    | x   | x      |        | x      | `list_metadata`, `enable`, `verify`, `get_manifest`, `recommend_apm`, `list_apm_queries`, `create_apm`, `recommend_apm_comparator` |
 | `chaos_probe_in_run`             | x    |     |        |        |        |                                                                              |
 | `chaos_probe_template`           | x    | x   | x      | x      | x      | `get_variables`                                                              |
 | `chaos_infrastructure`           | x    | x   | x      | x      | x      |                                                                              |
@@ -2083,6 +2087,7 @@ Security exemption execute workflow:
 | `dora-metrics-review`          | Review DORA metrics (deployment frequency, change failure rate, MTTR, lead time) with Elite/High/Medium/Low classification and improvement recommendations                                                                                                                                                                                                                            | `teamRefId` (optional), `dateStart` (optional), `dateEnd` (optional)                                 |
 | `setup-gitops-application`     | Guide through onboarding a GitOps application — verify agent, cluster, repo, and create the application                                                                                                                                                                                                                                                                               | `agentId` (required), `projectId` (optional)                                                         |
 | `chaos-resilience-test`        | Design a chaos experiment to test service resilience with fault injection, probes, and expected outcomes                                                                                                                                                                                                                                                                              | `serviceName` (required), `projectId` (optional)                                                     |
+| `create-apm-probe`             | Start the `harness-chaos` APM probe authoring workflow                                                                                                                                                                                                               | `check` (optional), `projectId` (optional)                                                           |
 | `feature-flag-rollout`         | Plan and execute a progressive feature flag rollout across environments with safety gates                                                                                                                                                                                                                                                                                             | `flagIdentifier` (required), `projectId` (optional)                                                  |
 | `migrate-pipeline-to-template` | Analyze an existing pipeline and extract reusable stage/step templates from it                                                                                                                                                                                                                                                                                                        | `pipelineId` (required), `projectId` (optional)                                                      |
 | `delegate-health-check`        | Check delegate connectivity, health, token status, and troubleshoot infrastructure issues                                                                                                                                                                                                                                                                                             | `projectId` (optional)                                                                               |
@@ -2245,7 +2250,7 @@ Available toolset names:
 | `alerts`                | alert                                                                                                                                                                                                                                                                                           |
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
-| `release-management`  | release_process, release_process_blueprint, release_process_blueprint_input, release_process_execution, release_promotion, release_promotion_environment, release_process_input, release_activity, release_catalog, release_catalog_bundle, release_group, release_conflict, release_freeze, release, release_approval, release_report, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
+| `release-management`  | release_artifact_tracker_settings, release_artifact_tracker_service_mapping, release_changeset, release_artifact, release_process, release_process_blueprint, release_process_blueprint_input, release_process_execution, release_promotion, release_promotion_environment, release_process_input, release_activity, release_catalog, release_catalog_bundle, release_group, release_conflict, release_freeze, release, release_approval, release_report, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
 | `vibe`                | vibe_project, vibe_app_lifecycle |
 | `timelines`           | activity_timeline |
 | `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype |
@@ -2267,7 +2272,7 @@ Available toolset names:
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
                 | 54 Toolsets (45 default) |
-                |  311 Resource Types|
+                |  315 Resource Types|
                  +--------+---------+
                           |
                  +--------v---------+
@@ -2409,6 +2414,7 @@ src/
     dora-metrics.ts                 # DevOps: DORA metrics review
     setup-gitops.ts                 # DevOps: GitOps application setup
     chaos-resilience.ts             # DevOps: chaos experiment design
+    create-apm-probe.ts             # DevOps: APM probe from connector + query recommendations
     feature-flag-rollout.ts         # DevOps: progressive flag rollout
     migrate-to-template.ts          # DevOps: extract templates from pipeline
     delegate-health.ts              # DevOps: delegate health check

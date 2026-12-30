@@ -15,6 +15,7 @@ import { registerUpdateTool } from "../../../src/tools/harness-update.js";
 import { registerDeleteTool } from "../../../src/tools/harness-delete.js";
 import { registerExecuteTool } from "../../../src/tools/harness-execute.js";
 import {
+  releaseArtifactServiceGroupListExtract,
   releaseEnvironmentListExtract,
   releaseExecutionActivityListExtract,
   releaseFreezeListExtract,
@@ -3836,6 +3837,814 @@ describe("release lifecycle public tool paths", () => {
       processInputIdentifier: "input-1",
     });
     expect(put.body).not.toHaveProperty("processGitBranch");
+  });
+});
+
+describe("release-management artifact tracker resources", () => {
+  const settingsResource = resource("release_artifact_tracker_settings");
+  const mappingResource = resource("release_artifact_tracker_service_mapping");
+  const changesetResource = resource("release_changeset");
+  const artifactResource = resource("release_artifact");
+  const scope = { org_id: "org1", project_id: "proj1" };
+  const scopeQuery = { orgIdentifier: "org1", projectIdentifier: "proj1" };
+
+  it("registers exactly the packet's four resources and 17 operations with explicit policies", () => {
+    expect(Object.keys(settingsResource.operations)).toEqual(["list", "get", "create", "update", "delete"]);
+    expect(Object.keys(mappingResource.operations)).toEqual(["list", "get", "create", "update", "delete"]);
+    expect(Object.keys(mappingResource.executeActions ?? {})).toEqual(["list_tags"]);
+    expect(Object.keys(changesetResource.operations)).toEqual(["list", "update"]);
+    expect(Object.keys(changesetResource.executeActions ?? {})).toEqual(["retry", "list_commits"]);
+    expect(Object.keys(artifactResource.operations)).toEqual(["list"]);
+    expect(Object.keys(artifactResource.executeActions ?? {})).toEqual(["latest_per_service"]);
+
+    for (const definition of [settingsResource, mappingResource, changesetResource, artifactResource]) {
+      expect(definition.supportedScopes).toEqual(["account", "org", "project"]);
+      expect(definition.scopeOptional).toBe(true);
+      expect(definition.headerBasedScoping).toBe(true);
+    }
+    expect(settingsResource.operations.update?.method).toBe("PUT");
+    expect(settingsResource.operations.update?.bodySchema?.description).toContain("Create or replace");
+    expect(settingsResource.operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+    expect(mappingResource.operations.delete?.operationPolicy).toEqual({ risk: "destructive", retryPolicy: "do_not_retry" });
+    expect(changesetResource.executeActions?.retry.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
+    expect(changesetResource.executeActions?.retry.userFixableStatuses).toContain(409);
+    expect(changesetResource.operations.list?.queryParams?.sha).toBe("sha");
+    expect(artifactResource.operations.list?.queryParams?.commit_sha).toBe("commitSha");
+    expect(settingsResource.operations.list?.responseExtractor).toBe(springPageExtract);
+    expect(mappingResource.executeActions?.list_tags.responseExtractor).toBe(springPageExtract);
+    expect(changesetResource.executeActions?.list_commits.responseExtractor).toBe(springPageExtract);
+    expect(artifactResource.executeActions?.latest_per_service.responseExtractor).toBe(releaseArtifactServiceGroupListExtract);
+  });
+
+  it("dispatches settings CRUD with exact Git serialization and PUT upsert semantics", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({});
+
+    const harnessCodeBody = {
+      identifier: "tracker-hc",
+      name: "Harness Code tracker",
+      defaultGitProviderType: "HARNESS_CODE",
+      defaultUseSemanticVersion: false,
+      unexpected: "drop",
+    };
+    expect((await server.call("harness_create", {
+      resource_type: "release_artifact_tracker_settings",
+      ...scope,
+      body: harnessCodeBody,
+    })).isError).not.toBe(true);
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "POST",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings",
+      params: scopeQuery,
+      body: {
+        identifier: "tracker-hc",
+        name: "Harness Code tracker",
+        defaultGitProviderType: "HARNESS_CODE",
+        defaultUseSemanticVersion: false,
+      },
+      retryPolicy: "do_not_retry",
+      headerBasedScoping: true,
+    });
+    expect(server.request.mock.calls[0]?.[0].body).not.toHaveProperty("defaultGitConnectorRef");
+
+    const thirdPartyBody = {
+      name: "Third-party tracker",
+      defaultGitProviderType: "THIRD_PARTY",
+      defaultGitConnectorRef: "account.git-connector",
+      defaultTicketConnectorRef: "org.tickets",
+      defaultTicketRegex: "[A-Z]+-[0-9]+",
+      defaultK8sConnectorRef: "project.k8s",
+      defaultDockerConnectorRef: "project.docker",
+      defaultK8sNamespace: "release-tracking",
+      defaultUseSemanticVersion: false,
+      identifier: "tracker-third-party",
+    };
+    expect((await server.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker-third-party",
+      ...scope,
+      body: thirdPartyBody,
+    })).isError).not.toBe(true);
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-third-party",
+      params: scopeQuery,
+      body: {
+        name: "Third-party tracker",
+        defaultGitProviderType: "THIRD_PARTY",
+        defaultGitConnectorRef: "account.git-connector",
+        defaultTicketConnectorRef: "org.tickets",
+        defaultTicketRegex: "[A-Z]+-[0-9]+",
+        defaultK8sConnectorRef: "project.k8s",
+        defaultDockerConnectorRef: "project.docker",
+        defaultK8sNamespace: "release-tracking",
+        defaultUseSemanticVersion: false,
+      },
+      retryPolicy: "do_not_retry",
+    });
+
+    await server.call("harness_get", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker/third-party",
+      ...scope,
+    });
+    expect(server.request.mock.calls[3]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker%2Fthird-party",
+      params: scopeQuery,
+      retryPolicy: "safe",
+    });
+
+    await server.call("harness_list", {
+      resource_type: "release_artifact_tracker_settings",
+      ...scope,
+      filters: { page: 2, size: 25 },
+    });
+    expect(server.request.mock.calls[4]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings",
+      params: { ...scopeQuery, page: 2, size: 25 },
+      retryPolicy: "safe",
+    });
+
+    await server.call("harness_delete", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker-third-party",
+      ...scope,
+    });
+    expect(server.request.mock.calls[5]?.[0]).toMatchObject({
+      method: "DELETE",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-third-party",
+      params: scopeQuery,
+      retryPolicy: "do_not_retry",
+    });
+  });
+
+  it("dispatches mapping CRUD with provider overrides and false booleans intact", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({});
+
+    await server.call("harness_create", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      ...scope,
+      body: {
+        identifier: "payments-mapping",
+        artifactPath: "harness/payments",
+        serviceRef: "payments",
+        serviceOrgIdentifier: "service-org",
+        serviceProjectIdentifier: "service-project",
+        artifactRegistry: "dockerhub",
+        settingsIdentifier: "tracker-third-party",
+        gitProviderTypeOverride: "THIRD_PARTY",
+        gitConnectorRefOverride: "account.mapping-git",
+        ticketConnectorRefOverride: "account.mapping-tickets",
+        ticketRegexOverride: "PAY-[0-9]+",
+        k8sConnectorRefOverride: "project.mapping-k8s",
+        dockerConnectorRefOverride: "project.mapping-docker",
+        k8sNamespaceOverride: "payments",
+        useSemanticVersionOverride: false,
+      },
+    });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "POST",
+      path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings",
+      params: scopeQuery,
+      body: {
+        identifier: "payments-mapping",
+        artifactPath: "harness/payments",
+        serviceRef: "payments",
+        serviceOrgIdentifier: "service-org",
+        serviceProjectIdentifier: "service-project",
+        artifactRegistry: "dockerhub",
+        settingsIdentifier: "tracker-third-party",
+        gitProviderTypeOverride: "THIRD_PARTY",
+        gitConnectorRefOverride: "account.mapping-git",
+        ticketConnectorRefOverride: "account.mapping-tickets",
+        ticketRegexOverride: "PAY-[0-9]+",
+        k8sConnectorRefOverride: "project.mapping-k8s",
+        dockerConnectorRefOverride: "project.mapping-docker",
+        k8sNamespaceOverride: "payments",
+        useSemanticVersionOverride: false,
+      },
+      retryPolicy: "do_not_retry",
+    });
+
+    await server.call("harness_update", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "payments-mapping",
+      ...scope,
+      body: {
+        settingsIdentifier: "tracker-hc",
+        gitProviderTypeOverride: "HARNESS_CODE",
+        useSemanticVersionOverride: false,
+      },
+    });
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/payments-mapping",
+      params: scopeQuery,
+      body: {
+        settingsIdentifier: "tracker-hc",
+        gitProviderTypeOverride: "HARNESS_CODE",
+        useSemanticVersionOverride: false,
+      },
+      retryPolicy: "do_not_retry",
+    });
+    expect(server.request.mock.calls[2]?.[0].body).not.toHaveProperty("gitConnectorRefOverride");
+
+    await server.call("harness_get", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "payments-mapping",
+      ...scope,
+    });
+    expect(server.request.mock.calls[3]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/payments-mapping",
+      params: scopeQuery,
+    });
+
+    await server.call("harness_list", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      ...scope,
+      filters: { settings_identifier: "tracker-hc", page: 1, size: 10 },
+    });
+    expect(server.request.mock.calls[4]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings",
+      params: { ...scopeQuery, settingsIdentifier: "tracker-hc", page: 1, size: 10 },
+    });
+
+    await server.call("harness_delete", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "payments-mapping",
+      ...scope,
+    });
+    expect(server.request.mock.calls[5]?.[0]).toMatchObject({
+      method: "DELETE",
+      path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/payments-mapping",
+      params: scopeQuery,
+      retryPolicy: "do_not_retry",
+    });
+  });
+
+  it("applies writable JSON patches and rejects identifier edits without silently dropping changes", async () => {
+    const settingsServer = makePublicServer();
+    const currentSettings = {
+      identifier: "tracker-hc",
+      name: "Before",
+      defaultGitProviderType: "HARNESS_CODE",
+      defaultUseSemanticVersion: false,
+      builtInDefaultDockerConnectorRef: "account.builtin",
+      createdAt: 10,
+      lastUpdatedAt: 20,
+    };
+    settingsServer.request
+      .mockResolvedValueOnce(currentSettings)
+      .mockResolvedValueOnce(currentSettings)
+      .mockResolvedValueOnce({ ...currentSettings, name: "After" })
+      .mockResolvedValueOnce(currentSettings);
+
+    const applied = await settingsServer.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker-hc",
+      ...scope,
+      patches: [{ op: "set", target: "root", field: "name", value: "After" }],
+    });
+    expect(applied.isError, resultText(applied)).not.toBe(true);
+    expect(resultJson(applied).status).toBe("applied");
+    expect(settingsServer.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-hc",
+    });
+    expect(settingsServer.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/v1/artifact-tracker/settings/tracker-hc",
+      body: {
+        name: "After",
+        defaultGitProviderType: "HARNESS_CODE",
+        defaultUseSemanticVersion: false,
+      },
+    });
+    expect(settingsServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("identifier");
+    expect(settingsServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("builtInDefaultDockerConnectorRef");
+    expect(settingsServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("createdAt");
+
+    const identifierEdit = await settingsServer.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker-hc",
+      ...scope,
+      patches: [{ op: "set", target: "root", field: "identifier", value: "renamed" }],
+    });
+    expect(identifierEdit.isError).toBe(true);
+    expect(resultText(identifierEdit)).toContain("artifact tracker identifiers cannot be changed");
+    expect(settingsServer.request).toHaveBeenCalledTimes(4);
+    expect(settingsServer.request.mock.calls[3]?.[0].method).toBe("GET");
+
+    const mappingServer = makePublicServer();
+    const currentMapping = {
+      identifier: "mapping-1",
+      artifactPath: "harness/payments",
+      settingsIdentifier: "tracker-hc",
+      useSemanticVersionOverride: true,
+      createdAt: 10,
+      lastUpdatedAt: 20,
+    };
+    mappingServer.request
+      .mockResolvedValueOnce(currentMapping)
+      .mockResolvedValueOnce(currentMapping)
+      .mockResolvedValueOnce({ ...currentMapping, useSemanticVersionOverride: false })
+      .mockResolvedValueOnce(currentMapping);
+    const mappingApplied = await mappingServer.call("harness_update", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "mapping-1",
+      ...scope,
+      patches: [{ op: "set", target: "root", field: "useSemanticVersionOverride", value: false }],
+    });
+    expect(mappingApplied.isError, resultText(mappingApplied)).not.toBe(true);
+    expect(mappingServer.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "PUT",
+      path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/mapping-1",
+      body: {
+        artifactPath: "harness/payments",
+        settingsIdentifier: "tracker-hc",
+        useSemanticVersionOverride: false,
+      },
+    });
+    expect(mappingServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("identifier");
+    expect(mappingServer.request.mock.calls[2]?.[0].body).not.toHaveProperty("createdAt");
+
+    const mappingIdentifierEdit = await mappingServer.call("harness_update", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "mapping-1",
+      ...scope,
+      patches: [{ op: "set", target: "root", field: "identifier", value: "renamed" }],
+    });
+    expect(mappingIdentifierEdit.isError).toBe(true);
+    expect(resultText(mappingIdentifierEdit)).toContain("artifact tracker identifiers cannot be changed");
+    expect(mappingServer.request).toHaveBeenCalledTimes(4);
+    expect(mappingServer.request.mock.calls[3]?.[0].method).toBe("GET");
+  });
+
+  it("previews stored values replaced or cleared by settings and mapping PUTs", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({
+        identifier: "tracker-hc",
+        name: "Before",
+        defaultGitConnectorRef: "account.git",
+        defaultUseSemanticVersion: false,
+      })
+      .mockResolvedValueOnce({
+        identifier: "mapping-1",
+        settingsIdentifier: "old-settings",
+        gitConnectorRefOverride: "account.old-git",
+        useSemanticVersionOverride: false,
+      })
+      .mockRejectedValueOnce(new HarnessApiError("Not found", 404));
+
+    const settingsPrompt = await server.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "tracker-hc",
+      ...scope,
+      body: { name: "Name only" },
+    }, false);
+    expect(confirmationMessage(settingsPrompt)).toContain("Create or fully replace settings");
+    expect(confirmationMessage(settingsPrompt)).toContain('"name":{"from":"Before","to":"Name only"}');
+    expect(confirmationMessage(settingsPrompt)).toContain('"defaultGitConnectorRef":"account.git"');
+    expect(confirmationMessage(settingsPrompt)).toContain('"defaultUseSemanticVersion":false');
+    expect(confirmationMessage(settingsPrompt)).toContain("are cleared");
+    expect(confirmationMessage(settingsPrompt)).toContain("harness_get");
+
+    const mappingPrompt = await server.call("harness_update", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      resource_id: "mapping-1",
+      ...scope,
+      body: { settingsIdentifier: "tracker-hc" },
+    }, false);
+    expect(confirmationMessage(mappingPrompt)).toContain("Fully replace service mapping");
+    expect(confirmationMessage(mappingPrompt)).toContain('"settingsIdentifier":{"from":"old-settings","to":"tracker-hc"}');
+    expect(confirmationMessage(mappingPrompt)).toContain('"gitConnectorRefOverride":"account.old-git"');
+    expect(confirmationMessage(mappingPrompt)).toContain('"useSemanticVersionOverride":false');
+    expect(confirmationMessage(mappingPrompt)).toContain("are cleared");
+
+    const createPrompt = await server.call("harness_update", {
+      resource_type: "release_artifact_tracker_settings",
+      resource_id: "new-settings",
+      ...scope,
+      params: {
+        _artifactTrackerCurrentValue: {
+          name: "Spoofed stored name",
+          defaultGitConnectorRef: "account.spoofed-git",
+        },
+      },
+      body: { name: "New settings" },
+    }, false);
+    expect(confirmationMessage(createPrompt)).toContain("Create or fully replace settings");
+    expect(confirmationMessage(createPrompt)).toContain("No stored-value diff is available");
+    expect(confirmationMessage(createPrompt)).not.toContain("Spoofed stored name");
+    expect(confirmationMessage(createPrompt)).not.toContain("account.spoofed-git");
+    expect(server.request.mock.calls.map(([request]) => request.method)).toEqual(["GET", "GET", "GET"]);
+  });
+
+  it("forwards every changeset and artifact list filter without ambient scope leakage", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ content: [], totalElements: 0 });
+
+    await server.call("harness_list", {
+      resource_type: "release_artifact_tracker_settings",
+      filters: { page: 0, size: 5 },
+    });
+    expect(server.request.mock.calls[0]?.[0].params).toEqual({ page: 0, size: 5 });
+
+    await server.call("harness_list", {
+      resource_type: "release_changeset",
+      ...scope,
+      filters: {
+        release_id: "release-1",
+        artifact_path: "harness/payments",
+        artifact_registry: "dockerhub",
+        sha: "abc123",
+        ticket_key: "PAY-42",
+        service: "payments",
+        tag: "1.2.3",
+        page: 3,
+        size: 15,
+      },
+    });
+    expect(server.request.mock.calls[1]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/changesets",
+      params: {
+        ...scopeQuery,
+        releaseId: "release-1",
+        artifactPath: "harness/payments",
+        artifactRegistry: "dockerhub",
+        sha: "abc123",
+        ticketKey: "PAY-42",
+        service: "payments",
+        tag: "1.2.3",
+        page: 3,
+        size: 15,
+      },
+      retryPolicy: "safe",
+    });
+
+    await server.call("harness_list", {
+      resource_type: "release_artifact",
+      ...scope,
+      filters: {
+        registry: "dockerhub",
+        artifact_path: "harness/payments",
+        tag: "1.2.3",
+        service: "payments",
+        commit_sha: "def456",
+        service_mapping_id: "mapping-uuid",
+        page: 4,
+        size: 30,
+      },
+    });
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifacts",
+      params: {
+        ...scopeQuery,
+        registry: "dockerhub",
+        artifactPath: "harness/payments",
+        tag: "1.2.3",
+        service: "payments",
+        commitSha: "def456",
+        serviceMappingId: "mapping-uuid",
+        page: 4,
+        size: 30,
+      },
+      retryPolicy: "safe",
+    });
+
+    await server.call("harness_list", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      ...scope,
+      filters: { settings_identifier: "tracker-hc", page: 0, size: 20 },
+    });
+    expect(server.request.mock.calls[3]?.[0].params).toEqual({
+      ...scopeQuery,
+      settingsIdentifier: "tracker-hc",
+      page: 0,
+      size: 20,
+    });
+  });
+
+  it("reads tags, parent-scope commits, and latest-per-service including empty latestArtifact", async () => {
+    const server = makePublicServer();
+    const tag = {
+      tag: "1.2.3",
+      commitSha: "abc123",
+      repoName: "harness/payments",
+      branch: "main",
+      registry: "dockerhub",
+      artifactPath: "harness/payments",
+    };
+    const commit = {
+      id: "commit-1",
+      sha: "abc123",
+      message: "Fix payments",
+      authorName: "Developer",
+      authorEmail: "developer@example.com",
+      authorDate: 0,
+      committerName: "Developer",
+      committerEmail: "developer@example.com",
+      committerDate: 0,
+      url: "https://example.com/commit/abc123",
+      repoName: "harness/payments",
+      parentShas: ["parent-1", "parent-2"],
+      tickets: [{ key: "PAY-42", url: "https://example.com/PAY-42", type: "JIRA", source: "commit" }],
+    };
+    const latestArtifact = {
+      id: "artifact-1",
+      registry: "dockerhub",
+      artifactPath: "harness/payments",
+      tag: "1.2.3",
+      buildPipeline: {
+        commitSha: "abc123",
+        repoName: "harness/payments",
+        branch: "main",
+        pipelineIdentifier: "build-payments",
+        orgId: "org1",
+        projectId: "proj1",
+        buildPlanExecutionId: "execution-1",
+      },
+    };
+    server.request
+      .mockResolvedValueOnce({ content: [tag], totalElements: 1 })
+      .mockResolvedValueOnce({ content: [commit], totalElements: 1 })
+      .mockResolvedValueOnce({
+        content: [
+          {
+            serviceMappingId: "mapping-1",
+            serviceRef: "payments",
+            artifactPath: "harness/payments",
+            artifactRegistry: "dockerhub",
+            latestArtifact: {
+              ...latestArtifact,
+              releases: [{ id: "release-1", name: "Bulky release relationship" }],
+              changesets: [{ id: "changeset-1", fromArtifactTag: "1.2.2", toArtifactTag: "1.2.3" }],
+              internalDetail: "drop",
+            },
+          },
+          {
+            serviceMappingId: "mapping-2",
+            artifactPath: "harness/empty",
+            artifactRegistry: "dockerhub",
+          },
+        ],
+        totalElements: 2,
+      });
+
+    const tags = resultJson(await server.call("harness_execute", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      action: "list_tags",
+      resource_id: "payments-mapping",
+      ...scope,
+      params: { page: 0, size: 10 },
+    }));
+    expect(tags).toEqual({ items: [tag], total: 1 });
+    expect(tags.items[0]).toMatchObject({ commitSha: "abc123", repoName: "harness/payments", branch: "main" });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifact-tracker/service-mappings/payments-mapping/tags",
+      params: { ...scopeQuery, page: 0, size: 10 },
+      retryPolicy: "safe",
+    });
+
+    const commits = resultJson(await server.call("harness_execute", {
+      resource_type: "release_changeset",
+      action: "list_commits",
+      resource_id: "changeset-1",
+      ...scope,
+      params: { release_id: "release-1", page: 1, size: 20 },
+    }));
+    expect(commits).toEqual({ items: [commit], total: 1 });
+    expect(commits.items[0]).toMatchObject({
+      sha: "abc123",
+      repoName: "harness/payments",
+      parentShas: ["parent-1", "parent-2"],
+      url: "https://example.com/commit/abc123",
+    });
+    expect(server.request.mock.calls[1]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/changesets/changeset-1/commits",
+      params: { ...scopeQuery, releaseId: "release-1", page: 1, size: 20 },
+      retryPolicy: "safe",
+    });
+
+    const latest = resultJson(await server.call("harness_execute", {
+      resource_type: "release_artifact",
+      action: "latest_per_service",
+      ...scope,
+      params: {
+        service_ref: "payments",
+        artifact_registry: "dockerhub",
+        artifact_path: "harness/payments",
+        settings_identifier: "tracker-hc",
+        page: 0,
+        size: 50,
+      },
+    }));
+    expect(latest.items[0].latestArtifact).toEqual(latestArtifact);
+    expect(latest.items[1]).toEqual({
+      serviceMappingId: "mapping-2",
+      artifactPath: "harness/empty",
+      artifactRegistry: "dockerhub",
+    });
+    expect(latest.items[1]).not.toHaveProperty("latestArtifact");
+    expect(server.request.mock.calls[2]?.[0]).toMatchObject({
+      method: "GET",
+      path: "/gateway/rmg/api/v1/artifacts/latest-per-service",
+      params: {
+        ...scopeQuery,
+        serviceRef: "payments",
+        artifactRegistry: "dockerhub",
+        artifactPath: "harness/payments",
+        settingsIdentifier: "tracker-hc",
+        page: 0,
+        size: 50,
+      },
+      retryPolicy: "safe",
+    });
+  });
+
+  it("updates changeset tags and gates the high-side-effect 202 retry with conflict handling", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({ id: "changeset-1", status: "PENDING" });
+    const retryArgs = {
+      resource_type: "release_changeset",
+      action: "retry",
+      resource_id: "changeset-1",
+      ...scope,
+      params: { release_id: "release-1" },
+    };
+
+    const prompt = await server.call("harness_execute", retryArgs, false);
+    expect(confirmationMessage(prompt)).toContain("202");
+    expect(confirmationMessage(prompt)).toContain("409");
+    expect(server.request).not.toHaveBeenCalled();
+
+    await server.call("harness_update", {
+      resource_type: "release_changeset",
+      resource_id: "changeset-1",
+      ...scope,
+      body: { fromArtifactTag: "1.2.2", toArtifactTag: "1.2.3", unexpected: "drop" },
+    });
+    expect(server.request.mock.calls[0]?.[0]).toMatchObject({
+      method: "PATCH",
+      path: "/gateway/rmg/api/v1/changesets/changeset-1",
+      params: scopeQuery,
+      body: { fromArtifactTag: "1.2.2", toArtifactTag: "1.2.3" },
+      retryPolicy: "do_not_retry",
+    });
+
+    const retry = resultJson(await server.call("harness_execute", retryArgs));
+    expect(retry).toMatchObject({ id: "changeset-1", status: "PENDING" });
+    expect(server.request.mock.calls[1]?.[0]).toMatchObject({
+      method: "POST",
+      path: "/gateway/rmg/api/v1/changesets/changeset-1/retry",
+      params: { ...scopeQuery, releaseId: "release-1" },
+      body: undefined,
+      retryPolicy: "do_not_retry",
+      headerBasedScoping: true,
+    });
+
+    const invalidBody = await server.call("harness_execute", {
+      ...retryArgs,
+      body: { unexpected: "reject" },
+    });
+    expect(invalidBody.isError).toBe(true);
+    expect(resultText(invalidBody)).toContain("does not accept a request body");
+    expect(server.request).toHaveBeenCalledTimes(2);
+
+    server.request.mockRejectedValueOnce(new HarnessApiError("Changeset pipeline is already running", 409));
+    const conflict = await server.call("harness_execute", retryArgs);
+    expect(conflict.isError).toBe(true);
+    expect(resultText(conflict)).toContain("Changeset pipeline is already running");
+    expect(server.request).toHaveBeenCalledTimes(3);
+  });
+
+  it("compacts bulky artifact relationships while preserving exact Git build provenance", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      content: [{
+        id: "artifact-1",
+        registry: "dockerhub",
+        artifactPath: "harness/payments",
+        tag: "1.2.3",
+        serviceRef: "payments",
+        serviceMappingId: "mapping-uuid",
+        createdAt: 0,
+        buildPipeline: {
+          commitSha: "abc123",
+          repoName: "harness/payments",
+          branch: "main",
+          pipelineIdentifier: "build-payments",
+          orgId: "org1",
+          projectId: "proj1",
+          buildPlanExecutionId: "execution-1",
+          internalDetail: "drop",
+        },
+        releases: [{ id: "release-1", name: "Large release relationship" }],
+        changesets: [{ id: "changeset-1", fromArtifactTag: "1.2.2", toArtifactTag: "1.2.3" }],
+        internalDetail: "drop",
+      }],
+      totalElements: 1,
+    });
+
+    const result = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_artifact",
+      ...scope,
+      filters: { page: 0, size: 20 },
+    }));
+    expect(result.items).toEqual([{
+      id: "artifact-1",
+      registry: "dockerhub",
+      artifactPath: "harness/payments",
+      tag: "1.2.3",
+      serviceRef: "payments",
+      serviceMappingId: "mapping-uuid",
+      createdAt: 0,
+      buildPipeline: {
+        commitSha: "abc123",
+        repoName: "harness/payments",
+        branch: "main",
+        pipelineIdentifier: "build-payments",
+        orgId: "org1",
+        projectId: "proj1",
+        buildPlanExecutionId: "execution-1",
+      },
+    }]);
+  });
+
+  it("preserves a changeset's parent release ID through compaction", async () => {
+    const server = makePublicServer();
+    server.request.mockResolvedValue({
+      content: [{
+        id: "changeset-1",
+        releaseId: "release-1",
+        artifactPath: "harness/payments",
+        registry: "dockerhub",
+        serviceRef: "payments",
+        fromArtifactTag: "1.2.2",
+        toArtifactTag: "1.2.3",
+        commitCount: 2,
+        status: "FAILED",
+        pipelineExecutionId: "execution-1",
+        createdAt: 0,
+        lastUpdatedAt: 0,
+        internalDetail: "drop",
+      }],
+      totalElements: 1,
+    });
+
+    const result = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_changeset",
+      ...scope,
+    }));
+    expect(result.items[0]).toMatchObject({
+      id: "changeset-1",
+      releaseId: "release-1",
+      pipelineExecutionId: "execution-1",
+    });
+    expect(result.items[0]).not.toHaveProperty("internalDetail");
+  });
+
+  it("retains false configuration values in compacted settings and mapping lists", async () => {
+    const server = makePublicServer();
+    server.request
+      .mockResolvedValueOnce({
+        content: [{ identifier: "tracker-hc", name: "Harness Code", defaultUseSemanticVersion: false, internalDetail: "drop" }],
+        totalElements: 1,
+      })
+      .mockResolvedValueOnce({
+        content: [{
+          identifier: "mapping-1",
+          artifactPath: "harness/payments",
+          settingsIdentifier: "tracker-hc",
+          useSemanticVersionOverride: false,
+          internalDetail: "drop",
+        }],
+        totalElements: 1,
+      });
+
+    const settings = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_artifact_tracker_settings",
+      ...scope,
+    }));
+    expect(settings.items[0]).toMatchObject({ identifier: "tracker-hc", defaultUseSemanticVersion: false });
+    expect(settings.items[0]).not.toHaveProperty("internalDetail");
+
+    const mappings = parseToolResult(await server.call("harness_list", {
+      resource_type: "release_artifact_tracker_service_mapping",
+      ...scope,
+    }));
+    expect(mappings.items[0]).toMatchObject({ identifier: "mapping-1", useSemanticVersionOverride: false });
+    expect(mappings.items[0]).not.toHaveProperty("internalDetail");
   });
 });
 

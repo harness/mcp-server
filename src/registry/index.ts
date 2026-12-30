@@ -465,6 +465,7 @@ const RESOURCE_TYPE_ALIASES: Record<string, string> = mergeResourceTypeAliases([
     pipeline_execution: "execution",
     env: "environment",
     svc: "service",
+    probe: "chaos_probe",
     inputset: "input_set",
   }],
   ["deprecated aliases", DEPRECATED_RESOURCE_TYPE_ALIASES],
