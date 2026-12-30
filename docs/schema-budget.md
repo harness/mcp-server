@@ -205,13 +205,13 @@ Live redeploy simplification: `vibe_app_config` now exposes only get/update, whi
 
 ## Vibe Mode v2 workspace binding guidance
 
-Measured through the public stdio `harness_describe(resource_type=...)` response on the integrated Vibe base `20bd0209` and the workspace-binding change. The added text tells client-side agents to persist and recover the three-field V2 link at `.harness/vibeapp.yaml`.
+Measured through the public stdio `harness_describe(resource_type=...)` response on the integrated Vibe base `20bd0209` and the workspace-binding change. The added text tells client-side agents to persist and recover the three-field workspace link at `.harness/vibeapp.yaml`.
 
 | resource | integrated base | this change | delta |
 |---|---:|---:|---:|
 | `vibe_space` | 863 B | 863 B | 0 B |
-| `vibe_app` | 9,827 B | 10,778 B | +951 B |
-| `vibe_deployment` | 4,935 B | 5,417 B | +482 B |
+| `vibe_app` | 9,827 B | 10,789 B | +962 B |
+| `vibe_deployment` | 4,935 B | 5,418 B | +483 B |
 
 The full-mode schema hash remains `f8281689e4bf4f8ad7527675c979fa2d116d9b76c18cfd5cf99d3cac269e1508`; compact-mode output stays within the existing budget.
 

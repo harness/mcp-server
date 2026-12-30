@@ -333,7 +333,7 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(list?.description).toContain("retain the app_id returned by create");
   });
 
-  it("documents V2 workspace link persistence and cross-session recovery", async () => {
+  it("documents workspace link persistence and cross-session recovery", async () => {
     const tools = setup();
     const app = data(await tools.call("harness_describe", { resource_type: "vibe_app" }));
     const create = (app.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "create");
@@ -358,10 +358,10 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     expect(redeploy?.description).toContain("require every explicit app or space ID to match the link");
     expect(redeploy?.description).toContain("params.space_id");
     expect(redeploy?.description).toContain("source_id` is not a redeploy input");
-    expect(redeploy?.description).toContain("Missing, incomplete, or conflicting V2 target information");
+    expect(redeploy?.description).toContain("Missing, incomplete, or conflicting target information");
     expect(redeploy?.description).toContain("no deployment write");
     expect(redeploy?.description).toContain("Never guess from app or space listings");
-    expect(JSON.stringify({ create, prepare, redeploy })).not.toMatch(/\bV1\b|app-only/);
+    expect(JSON.stringify({ create, prepare, redeploy })).not.toMatch(/\bV1\b|\bV2\b|app-only/);
   });
 
   it.each(["vibe_project", "vibe_app_lifecycle"])("does not describe removed legacy resource %s", async resource_type => {
