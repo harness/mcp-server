@@ -201,19 +201,28 @@ Measured through the public `harness_describe(resource_type=...)` handler on the
 | `vibe_onboarding` | 4,763 B | 4,766 B | +3 B |
 | `vibe_deployment` | 4,445 B | 4,445 B | 0 B |
 
-Live redeploy simplification: `vibe_app_config` now exposes only get/update, while `vibe_deployment` also exposes `redeploy`. The public describe/handler and `schema-profile` suites cover the revised action catalogs and confirmation copy. The full-mode schema hash remains `f8281689e4bf4f8ad7527675c979fa2d116d9b76c18cfd5cf99d3cac269e1508`, and compact-mode output remains within the established budget.
+## Vibe Mode v2 live redeploy describe cost
+
+Measured through the public stdio `harness_describe(resource_type=...)` response on pre-simplification `eb9dd8ff`, simplified `5fe9b403`, and rebased head `639012d5`. Values are UTF-8 bytes of the JSON text in `content[0].text`, which is the serialized `structuredContent`; no `tools/list` measurement is substituted.
+
+| resource | pre-simplification | simplified | rebased head | pre → current |
+|---|---:|---:|---:|---:|
+| `vibe_app_config` | 2,625 B | 2,198 B | 2,198 B | -427 B |
+| `vibe_deployment` | 4,448 B | 4,938 B | 5,171 B | +723 B |
+
+The simplification itself changed `vibe_app_config` by -427 B and `vibe_deployment` by +490 B. Workspace-binding guidance accounts for the additional +233 B in `vibe_deployment` between the simplified and rebased heads. The public describe/handler and `schema-profile` suites cover the revised action catalogs and confirmation copy. The rebased full-mode schema hash is `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`, and compact-mode output remains within the established budget.
 
 ## Vibe Mode v2 workspace binding guidance
 
-Measured through the public stdio `harness_describe(resource_type=...)` response on the integrated Vibe base `20bd0209` and the workspace-binding change. The added text tells client-side agents to persist and recover the three-field workspace link at `.harness/vibeapp.yaml`.
+Measured through the public stdio `harness_describe(resource_type=...)` response on integrated base `20bd0209`, initial workspace guidance `dbaedfdf`, and rebased head `639012d5`. Values use the same UTF-8 JSON-text measurement as the live-redeploy table above.
 
-| resource | integrated base | this change | delta |
-|---|---:|---:|---:|
-| `vibe_space` | 863 B | 863 B | 0 B |
-| `vibe_app` | 9,827 B | 10,789 B | +962 B |
-| `vibe_deployment` | 4,935 B | 5,418 B | +483 B |
+| resource | integrated base | initial guidance | rebased head | base → current |
+|---|---:|---:|---:|---:|
+| `vibe_space` | 866 B | 866 B | 866 B | 0 B |
+| `vibe_app` | 9,830 B | 10,792 B | 10,770 B | +940 B |
+| `vibe_deployment` | 4,938 B | 5,421 B | 5,171 B | +233 B |
 
-The full-mode schema hash remains `f8281689e4bf4f8ad7527675c979fa2d116d9b76c18cfd5cf99d3cac269e1508`; compact-mode output stays within the existing budget.
+The initial guidance added 962 B to `vibe_app` and 483 B to `vibe_deployment`. Concise conflict, resume, and recovery safeguards then reduced those resources by 22 B and 250 B respectively while retaining the binding contract. The rebased full-mode schema hash is `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`; compact-mode output stays within the existing budget.
 
 ## Vibe Mode v2 canonical schema gate (`01050cb8e6795182197e14da4fbd34da35ec9882`)
 
