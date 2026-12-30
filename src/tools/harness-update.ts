@@ -211,7 +211,7 @@ export function registerUpdateTool(server: McpServer, registry: Registry, client
             registry,
             client,
             def,
-            input,
+            input: { ...input, patches: operationsToApply },
             resourceId: resolvedResourceId,
             operations: operationsToApply,
             expectedRevision: effectiveExpectedRev,

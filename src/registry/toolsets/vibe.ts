@@ -359,7 +359,13 @@ function vibeAppConfirmation(action: VibeAppConfirmationAction): Pick<EndpointSp
       if (action === "resume") return `Immediately resumes Vibe app ${app} with backend-managed autoscaling, discards custom HPA/replica overrides, and applies saved config changes to preview and production without an approval gate.`;
       if (action === "scale") return `Immediately changes the resource size of Vibe app ${app} to ${vibeScaleSize(input)} and applies any saved config changes to preview and production without an approval gate.`;
       if (action === "set_subdomain") return `Changes the subdomain of Vibe app ${app} to ${vibeSubdomain(input)}; its preview and production URLs change when the workflow succeeds.`;
-      if (action === "config_update") return `Saves the ${String(input.env)} config for Vibe app ${app} by merging the requested changes into the latest saved config after approval; no deployment is started by this call, and concurrent changes may be included. A later deploy, rollback, scale, pause, or resume can apply the saved config.`;
+      if (action === "config_update") {
+        const isFullReplacement = input.patches !== undefined || (isRecord(input.body) && input.body.env !== undefined && input.body.revision !== undefined);
+        if (isFullReplacement) {
+          return `Replaces the entire ${String(input.env)} config for Vibe app ${app} using the prepared revision; omitted blocks are removed and stale replacement fails without merge or retry. No deployment is started by this call.`;
+        }
+        return `Saves the ${String(input.env)} config for Vibe app ${app} by merging the requested changes into the latest saved config after approval; no deployment is started by this call, and concurrent changes may be included. A later deploy, rollback, scale, pause, or resume can apply the saved config.`;
+      }
       if (action === "update") return `Updates the display metadata of Vibe app ${app}; no source or runtime settings are changed.`;
       return `Archives Vibe app ${app}, removing it and its sources, workloads, onboarding runs, and deployments from normal reads. Version lists omit archived apps.`;
     },
@@ -779,7 +785,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           { name: "env", required: true, description: "Environment to update: default, preview, or production." },
         ] },
         bodySchema: {
-          description: "Changes merged into the selected environment. appConfigs merge deeply, variables merge by name, and arrays/scalars replace. A nested null deletes an appConfig key.",
+          description: "For a partial config update, appConfigs merge deeply, variables merge by name, and arrays/scalars replace; a nested null deletes an appConfig key. A revisioned document or JSON Patch instead replaces the entire environment config, removes omitted blocks, and fails stale_version without merging or retrying.",
           fields: [
             { name: "appConfigs", type: "object", required: false, description: "Only hpa, resources, replicas, and workloads; nested objects merge and nested null deletes." },
             { name: "runtimeConfigs", type: "object", required: false, description: "Environment variables by name. Null hides a default in preview/production and is invalid in default." },
@@ -787,7 +793,7 @@ const vibeV2Resources: ResourceDefinition[] = [
             { name: "unset", type: "array", itemType: "string", required: false, description: "Variable names to delete in default or set null in preview/production." },
           ],
         },
-        description: "Merge the requested changes into the latest saved config after approval, preserving revision protection and one stale_version retry. Saving starts no deployment.",
+        description: "Apply a partial config update by merging it into the latest saved config with revision protection and one stale_version retry. A revisioned document or JSON Patch instead replaces the entire environment config; omitted blocks are removed and stale_version fails without merging or retrying. Saving starts no deployment.",
       }, "medium_write"),
     },
   },

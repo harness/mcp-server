@@ -131,6 +131,18 @@ export function validateVibeConfigUpdateInput(input: Readonly<Record<string, unk
   if (rawBody.env !== undefined && rawBody.env !== env) {
     throw new Error(`body.env "${String(rawBody.env)}" conflicts with params.env "${env}".`);
   }
+  if (Array.isArray(input.patches)) {
+    for (const patch of input.patches) {
+      if (!isRecord(patch) || typeof patch.field !== "string") continue;
+      const root = patch.field.split(".")[0]!;
+      if (["revision", "app_id", "workload_id"].includes(root)) {
+        throw new Error(`${root} metadata cannot be patched; it must match the target document.`);
+      }
+    }
+  }
+  if (rawBody.app_id !== undefined && rawBody.app_id !== input.app_id) {
+    throw new Error(`body.app_id "${String(rawBody.app_id)}" does not match the target app "${String(input.app_id)}".`);
+  }
   const body = vibeConfigUpdateBody(input);
   const blocks: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(body)) {
@@ -248,6 +260,9 @@ export async function updateVibeConfigPreflight(ctx: PreflightContext): Promise<
   await resolveVibePrimaryWorkload(ctx);
   const env = vibeConfigEnvironment(ctx.input, true)!;
   const inputBody = objectBody(ctx.input as Record<string, unknown>);
+  if (inputBody.workload_id !== undefined && inputBody.workload_id !== ctx.input.workload_id) {
+    throw new Error(`body.workload_id "${String(inputBody.workload_id)}" does not match the target workload "${String(ctx.input.workload_id)}".`);
+  }
   const isFullReplacement = ctx.input.patches !== undefined || (inputBody.env !== undefined && inputBody.revision !== undefined);
   const body = vibeConfigUpdateBody(ctx.input);
   const sendUpdate = async (revision: unknown, config: Record<string, unknown>) => {
