@@ -346,7 +346,7 @@ const commitmentResource: ResourceDefinition = {
   description: "Commitment coverage, savings, spend and utilisation analytics. Use harness_get with an aspect and date range, or the landing action for account summaries.",
   toolset: "ccm",
   scope: "account",
-  identifierFields: ["aspect", "cloud_account_id"],
+  identifierFields: ["aspect"],
   deepLinkTemplate: DEEP_LINK,
   searchAliases: ["commitment orchestrator", "reserved instance coverage", "savings plan savings"],
   relatedResources: [
@@ -365,8 +365,6 @@ const commitmentResource: ResourceDefinition = {
           case "savings": return `${base}/v1/detail/savings`;
           case "utilisation": return `${base}/v1/detail/commitment_utilisation`;
           case "analysis": return `${base}/v2/spend/detail`;
-          case "estimated_savings":
-            return `${base}/v2/setup/${encodePathSegment(cloudAccountID(input))}/estimated_savings`;
           case "coverage_overview": return `${base}/v2/coverage/overview`;
           case "coverage_detail": return `${base}/v2/coverage/detail`;
           case "coverage_savingsplans": return `${base}/v2/coverage/details/savingsplans`;
@@ -390,9 +388,8 @@ const commitmentResource: ResourceDefinition = {
           {
             name: "aspect",
             required: false,
-            description: "coverage|savings|utilisation|analysis|estimated_savings|coverage_overview|coverage_detail|coverage_savingsplans|coverage_reservedinstances|savings_overview|savings_detail|spend_overview|utilisation_overview",
+            description: "coverage|savings|utilisation|analysis|coverage_overview|coverage_detail|coverage_savingsplans|coverage_reservedinstances|savings_overview|savings_detail|spend_overview|utilisation_overview",
           },
-          { name: "cloud_account_id", required: false, description: "Required only for aspect=estimated_savings" },
           ...DATE_PARAMS,
         ],
       },
@@ -570,7 +567,7 @@ const inventoryResource: ResourceDefinition = {
       responseExtractor: lwResponseExtract,
       description: "Get one RI or SP inventory detail",
       paramsSchema: {
-        fields: [COMMITMENT_TYPE_PARAM, { name: "commitment_id", required: true, description: "RI or SP inventory ID returned by list" }],
+        fields: [COMMITMENT_TYPE_PARAM, { name: "commitment_id", required: true, description: "RI inventory ID or SP inventory UUID; when list returns a full SP ARN, pass only its trailing UUID" }],
       },
     },
   },

@@ -81,7 +81,6 @@ const customRoutes: Array<[string, string, string, Record<string, unknown>]> = [
   ["ai_budget_override_request", "get", "override_request_id", { budget_id: "budget" }],
   ["ai_budget_override_request", "approve", "budget_id", {}],
   ["ai_budget_override_request", "reject", "budget_id", {}],
-  ["cost_commitment", "get", "cloud_account_id", { aspect: "estimated_savings" }],
   ["scs_component_enrichment", "get", "org_id", { artifact_id: "artifact" }],
   ["scs_component_enrichment", "get", "project_id", { artifact_id: "artifact" }],
   ["scs_component_enrichment", "get", "artifact_id", {}],
@@ -256,7 +255,6 @@ describe("registry paths through the real HTTP client", () => {
       ["savings", "/v1/detail/savings"],
       ["utilisation", "/v1/detail/commitment_utilisation"],
       ["analysis", "/v2/spend/detail"],
-      ["estimated_savings", "/v2/setup/cloud%2Faccount/estimated_savings"],
       [undefined, "/v1/detail/compute_coverage"],
       ["unknown", "/v1/detail/compute_coverage"],
     ])("pins the %j path to the resolved account", async (aspect, suffix) => {

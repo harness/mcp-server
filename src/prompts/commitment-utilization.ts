@@ -24,8 +24,7 @@ Steps:
 2. **Utilization check**: Call harness_get with resource_type="cost_commitment"${projectFilter}, params={aspect: "utilisation"} to see how well existing commitments are being used
 3. **Savings realized**: Call harness_get with resource_type="cost_commitment"${projectFilter}, params={aspect: "savings"} to quantify actual savings from commitments
 4. **Detailed analysis**: Call harness_get with resource_type="cost_commitment"${projectFilter}, params={aspect: "analysis"} for detailed breakdown by commitment type
-5. **Estimated savings**: Call harness_get with resource_type="cost_commitment"${projectFilter}, params={aspect: "estimated_savings", cloud_account_id: "<cloud_account_id>"} to see potential additional savings (pass cloud_account_id for a specific cloud account)
-6. **Present findings**:
+5. **Present findings**:
    - **Utilization rate**: Percentage of commitments being used (target >80%)
    - **Coverage rate**: Percentage of eligible compute covered (identify gaps)
    - **Wasted spend**: Dollar value of underutilized commitments
