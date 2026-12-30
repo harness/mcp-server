@@ -1,0 +1,595 @@
+import { describe, expect, it, vi } from "vitest";
+import type { McpServer } from "@modelcontextprotocol/server";
+import { Registry } from "../../src/registry/index.js";
+import { requiresConfirmation } from "../../src/registry/types.js";
+import type { Config } from "../../src/config.js";
+import type { HarnessClient } from "../../src/client/harness-client.js";
+import { lwEventListExtract } from "../../src/registry/extractors.js";
+import { registerDescribeTool } from "../../src/tools/harness-describe.js";
+import type { ToolResult } from "../../src/utils/response-formatter.js";
+
+const ACCOUNT = "resolved-account";
+const BASE = `/lw/co/api/accounts/${ACCOUNT}`;
+
+function makeConfig(overrides: Partial<Config> = {}): Config {
+  return {
+    HARNESS_API_KEY: "[redacted]]",
+    HARNESS_ACCOUNT_ID: ACCOUNT,
+    HARNESS_BASE_URL: "https://app.harness.io",
+    HARNESS_ORG: "default",
+    HARNESS_PROJECT: "test-project",
+    HARNESS_API_TIMEOUT_MS: 30000,
+    HARNESS_MAX_RETRIES: 3,
+    LOG_LEVEL: "info",
+    HARNESS_MAX_BODY_SIZE_MB: 10,
+    HARNESS_RATE_LIMIT_RPS: 10,
+    HARNESS_READ_ONLY: false,
+    HARNESS_SKIP_ELICITATION: false,
+    HARNESS_ALLOW_HTTP: false,
+    HARNESS_FME_BASE_URL: "https://api.split.io",
+    HARNESS_TOOLSETS: "ccm",
+    ...overrides,
+  } as Config;
+}
+
+function makeClient(response: unknown = { success: true, response: {} }) {
+  const request = vi.fn().mockResolvedValue(response);
+  return { client: { request, account: ACCOUNT } as unknown as HarnessClient, request };
+}
+
+function makeRegistry() {
+  return new Registry(makeConfig(), { accountIdResolver: () => ACCOUNT });
+}
+
+type Call = {
+  resource: string;
+  operation?: "list" | "get" | "create" | "update";
+  action?: string;
+  input?: Record<string, unknown>;
+  method: string;
+  path: string;
+  body?: unknown;
+  query?: Record<string, unknown>;
+};
+
+async function dispatch(call: Call) {
+  const registry = makeRegistry();
+  const { client, request } = makeClient();
+  if (call.action) {
+    await registry.dispatchExecute(client, call.resource, call.action, call.input ?? {});
+  } else {
+    await registry.dispatch(client, call.resource, call.operation!, call.input ?? {});
+  }
+  expect(request).toHaveBeenCalledOnce();
+  return request.mock.calls[0]![0] as {
+    method: string;
+    path: string;
+    body?: unknown;
+    params?: Record<string, unknown>;
+  };
+}
+
+function expectCall(actual: Awaited<ReturnType<typeof dispatch>>, expected: Call) {
+  expect(actual.method).toBe(expected.method);
+  expect(actual.path).toBe(expected.path);
+  if (expected.body !== undefined) expect(actual.body).toEqual(expected.body);
+  if (expected.query) expect(actual.params).toMatchObject(expected.query);
+}
+
+describe("commitment orchestrator registration and safety", () => {
+  const registry = makeRegistry();
+  const types = [
+    "cost_commitment",
+    "cost_commitment_setup",
+    "cost_commitment_inventory",
+    "cost_commitment_recommendation",
+    "cost_commitment_event",
+  ];
+
+  it("registers five cohesive account-scoped resources", () => {
+    for (const type of types) {
+      expect(registry.getResource(type)).toMatchObject({ resourceType: type, toolset: "ccm", scope: "account" });
+    }
+  });
+
+  it("requires confirmation and no automatic retry for exactly the three writes", () => {
+    const writes = [
+      registry.getResource("cost_commitment_setup").operations.create!,
+      registry.getResource("cost_commitment_setup").operations.update!,
+      registry.getResource("cost_commitment_recommendation").executeActions!.update!,
+    ];
+    for (const spec of writes) {
+      expect(spec.operationPolicy).toEqual({ risk: "high_write", retryPolicy: "do_not_retry" });
+      expect(requiresConfirmation(spec.operationPolicy.risk)).toBe(true);
+    }
+
+    for (const type of types) {
+      const def = registry.getResource(type);
+      for (const [name, spec] of Object.entries(def.operations)) {
+        if (type === "cost_commitment_setup" && (name === "create" || name === "update")) continue;
+        expect(spec.operationPolicy, `${type}.${name}`).toEqual({ risk: "read", retryPolicy: "safe" });
+      }
+      for (const [name, spec] of Object.entries(def.executeActions ?? {})) {
+        if (type === "cost_commitment_recommendation" && name === "update") continue;
+        expect(spec.operationPolicy, `${type}.${name}`).toEqual({ risk: "read", retryPolicy: "safe" });
+      }
+    }
+  });
+});
+
+describe("cost_commitment analytics routes", () => {
+  it.each([
+    ["coverage_overview", "/v2/coverage/overview"],
+    ["coverage_detail", "/v2/coverage/detail"],
+    ["coverage_savingsplans", "/v2/coverage/details/savingsplans"],
+    ["coverage_reservedinstances", "/v2/coverage/details/reservedinstances"],
+    ["savings_overview", "/v2/savings/overview"],
+    ["savings_detail", "/v2/savings/detail"],
+    ["spend_overview", "/v2/spend/overview"],
+    ["utilisation_overview", "/v2/utilisation/overview"],
+  ])("maps aspect=%s with the AutoCudAPIFilter body", async (aspect, suffix) => {
+    const expected: Call = {
+      resource: "cost_commitment",
+      operation: "get",
+      input: {
+        aspect,
+        start_date: "2026-12-01",
+        end_date: "2026-12-30",
+        body: { regions: ["us-east-1"], is_harness_managed: false, is_hour: false },
+      },
+      method: "POST",
+      path: `${BASE}${suffix}`,
+      body: {
+        regions: ["us-east-1"],
+        is_harness_managed: false,
+        is_hour: false,
+        Service: "Amazon Elastic Compute Cloud - Compute",
+      },
+      query: { start_date: "2026-12-01", end_date: "2026-12-30" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("gets the landing summary without a request body", async () => {
+    const expected: Call = {
+      resource: "cost_commitment",
+      action: "landing",
+      method: "GET",
+      path: `${BASE}/v2/landing`,
+    };
+    const actual = await dispatch(expected);
+    expectCall(actual, expected);
+    expect(actual.body).toBeUndefined();
+  });
+});
+
+describe("cost_commitment_setup routes and payloads", () => {
+  it("gets availability and connector configuration", async () => {
+    const expected: Call = { resource: "cost_commitment_setup", action: "config", method: "GET", path: `${BASE}/v1/setup/config` };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("lists master accounts with an empty JSON body", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_setup", action: "list_master_accounts", method: "POST", path: `${BASE}/v1/setup/listMasterAccounts`, body: {},
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("gets instance types with required dates and exclusion filters", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_setup",
+      action: "instance_types",
+      input: {
+        cloud_account_id: "cloud/account",
+        start_date: "2026-12-01",
+        end_date: "2026-12-30",
+        body: { regions: ["us-east-1"], instance_families: ["m7i"], excluded_cloud_accounts: [], service: "Amazon ElastiCache" },
+      },
+      method: "POST",
+      path: `${BASE}/v1/setup/cloud%2Faccount/instance_types`,
+      body: { regions: ["us-east-1"], instance_families: ["m7i"], excluded_cloud_accounts: [], service: "Amazon ElastiCache" },
+      query: { start_date: "2026-12-01", end_date: "2026-12-30" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("gets setup filters with optional date and service query parameters", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_setup",
+      action: "filters",
+      input: { service: "VirtualMachines", start_date: "2026-12-01", end_date: "2026-12-30" },
+      method: "POST",
+      path: `${BASE}/v1/filters`,
+      body: {},
+      query: { service: "VirtualMachines", start_date: "2026-12-01", end_date: "2026-12-30" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("calculates setup cost coverage with its dedicated payload", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_setup",
+      action: "cost_coverage",
+      input: {
+        cloud_account_id: "connector-1",
+        body: { instance_types: ["m7i.large"], linked_accounts: ["123"], regions: [], service: "Amazon Relational Database Service" },
+      },
+      method: "POST",
+      path: `${BASE}/v2/setup/connector-1/cost_coverage`,
+      body: { instance_types: ["m7i.large"], linked_accounts: ["123"], regions: [], service: "Amazon Relational Database Service" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("gets setup by cloud connector and required service", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_setup",
+      operation: "get",
+      input: { cloud_account_id: "connector-1", service: "VirtualMachines" },
+      method: "GET",
+      path: `${BASE}/v1/setup/connector-1`,
+      query: { service: "VirtualMachines" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  const setupBody = {
+    cloud_account_id: "connector-1",
+    account_id: "untrusted-account",
+    id: 99,
+    created_at: "2026-01-01",
+    config: {
+      billing_data_connector_id: "billing-1",
+      total_coverage: 0.8,
+      savings_plan_renewal_rate: 0,
+      max_sp_hourly_commitment: 0,
+      seed_config: { start_with: "seed_auto_discovery", monthly_purchase_enabled: false },
+      savings_plan_layering: { enabled: false, aggressiveness: "slow" },
+    },
+    enabled: false,
+    dry_run_mode: true,
+    approval_mode: "manual",
+    service: "Amazon Elastic Compute Cloud - Compute",
+    notification: {
+      email_list: ["owner@example.com"],
+      timezone: "UTC",
+      sp_notif_range: 0,
+      schedule_time: "09:30",
+      purchase_notifications_enabled: false,
+      recommendations_notifications_enabled: false,
+    },
+  };
+
+  it("creates setup with the AutoCUDSetup payload and strips server-owned fields without dropping falsy values", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_setup",
+      operation: "create",
+      input: { body: setupBody },
+      method: "POST",
+      path: `${BASE}/v1/setup`,
+      body: {
+        cloud_account_id: "connector-1",
+        config: setupBody.config,
+        enabled: false,
+        dry_run_mode: true,
+        approval_mode: "manual",
+        service: setupBody.service,
+        notification: setupBody.notification,
+      },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("updates setup at the encoded cloud-account path and injects the matching body ID", async () => {
+    const { account_id: _account, id: _id, created_at: _created, cloud_account_id: _cloud, ...body } = setupBody;
+    const expected: Call = {
+      resource: "cost_commitment_setup",
+      operation: "update",
+      input: { cloud_account_id: "connector/1", body },
+      method: "PUT",
+      path: `${BASE}/v1/setup/connector%2F1`,
+      body: { ...body, cloud_account_id: "connector/1" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("rejects mismatched setup IDs before network I/O", async () => {
+    const registry = makeRegistry();
+    const { client, request } = makeClient();
+    await expect(registry.dispatch(client, "cost_commitment_setup", "update", {
+      cloud_account_id: "connector-1",
+      body: { cloud_account_id: "connector-2", config: { total_coverage: 0.5 } },
+    })).rejects.toThrow(/must match/);
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("cost_commitment_inventory routes and payloads", () => {
+  it.each(["ri", "sp"] as const)("gets %s inventory overview with optional dates and filters", async (type) => {
+    const expected: Call = {
+      resource: "cost_commitment_inventory",
+      action: "overview",
+      input: {
+        commitment_type: type,
+        start_date: "2026-12-01",
+        end_date: "2026-12-30",
+        is_harness_managed: false,
+        body: { regions: ["us-east-1"] },
+      },
+      method: "POST",
+      path: `${BASE}/v2/inventory/${type}/overview`,
+      body: { regions: ["us-east-1"], is_harness_managed: false },
+      query: { start_date: "2026-12-01", end_date: "2026-12-30" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it.each(["ri", "sp"] as const)("lists %s inventory with nested filters and 1-based backend pagination", async (type) => {
+    const expected: Call = {
+      resource: "cost_commitment_inventory",
+      operation: "list",
+      input: {
+        commitment_type: type,
+        page: 1,
+        size: 25,
+        search_term: "production",
+        status: ["active"],
+        is_harness_managed: false,
+        sort_by: "start_date",
+        sort_order: "asc",
+      },
+      method: "POST",
+      path: `${BASE}/v2/inventory/${type}/list`,
+      body: {
+        filters: { query: "production", status: ["active"], is_harness_managed: false },
+        pagination: { page: 2, limit: 25 },
+        sort_by: "start_date",
+        sort_order: "asc",
+      },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it.each([
+    ["ri", "ri/id"],
+    ["sp", "sp/id"],
+  ])("gets one %s inventory item with encoded ID", async (type, id) => {
+    const expected: Call = {
+      resource: "cost_commitment_inventory",
+      operation: "get",
+      input: { commitment_type: type, commitment_id: id },
+      method: "GET",
+      path: `${BASE}/v2/inventory/${type}/${encodeURIComponent(id)}/detail`,
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it.each(["ri", "sp"] as const)("gets %s filter choices", async (type) => {
+    const expected: Call = {
+      resource: "cost_commitment_inventory",
+      action: "filters",
+      input: { commitment_type: type, service: "Amazon OpenSearch Service" },
+      method: "GET",
+      path: `${BASE}/v2/filters/${type}`,
+      query: { service: "Amazon OpenSearch Service" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("rejects an unsupported commitment type before network I/O", async () => {
+    const registry = makeRegistry();
+    const { client, request } = makeClient();
+    await expect(registry.dispatch(client, "cost_commitment_inventory", "list", { commitment_type: "other" })).rejects.toThrow(/ri or sp/);
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("cost_commitment_recommendation routes and payloads", () => {
+  it("gets approval overview with AutoCudAPIFilter", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_recommendation",
+      action: "overview",
+      input: { start_date: "2026-12-01", end_date: "2026-12-30", body: { service: "VirtualMachines", is_hour: false } },
+      method: "POST",
+      path: `${BASE}/v2/approvals/overview`,
+      body: { service: "VirtualMachines", is_hour: false },
+      query: { start_date: "2026-12-01", end_date: "2026-12-30" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("lists recommendations with ApprovalsListRequestV2 and preserves empty filters", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_recommendation",
+      operation: "list",
+      input: {
+        page: 0,
+        size: 50,
+        start_date: "2026-12-01",
+        end_date: "2026-12-30",
+        statuses: ["APPROVAL_PENDING"],
+        cloud_account_ids: [],
+        event_types: ["RI Event"],
+        regions: [],
+        service: "Amazon Relational Database Service",
+      },
+      method: "POST",
+      path: `${BASE}/v2/approvals/list`,
+      body: {
+        pagination: { page: 1, limit: 50 },
+        statuses: ["APPROVAL_PENDING"],
+        cloud_account_ids: [],
+        event_types: ["RI Event"],
+        regions: [],
+        service: "Amazon Relational Database Service",
+      },
+      query: { start_date: "2026-12-01", end_date: "2026-12-30" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("gets recommendation usage by event and cloud account", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_recommendation",
+      operation: "get",
+      input: { event_id: 12345, cloud_account_id: "connector-1" },
+      method: "GET",
+      path: `${BASE}/v1/approvals/usage/12345`,
+      query: { cloud_account_id: "connector-1" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("sends batch approval decisions including optional term and payment selection", async () => {
+    const actions = [
+      { id: 1, status: "APPROVED", term_seconds: 31536000, payment_option: "No Upfront" },
+      { id: 2, status: "REJECTED" },
+    ];
+    const expected: Call = {
+      resource: "cost_commitment_recommendation",
+      action: "update",
+      input: { body: { actions } },
+      method: "POST",
+      path: `${BASE}/v1/approvals/update`,
+      body: { actions },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+});
+
+describe("cost_commitment_event routes and payloads", () => {
+  it("gets RI recommendation schedule with optional service", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_event",
+      action: "ri_recommendation_schedule",
+      input: { service: "Amazon ElastiCache" },
+      method: "GET",
+      path: `${BASE}/v1/events/ri_recommendation_schedule`,
+      query: { service: "Amazon ElastiCache" },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("lists event logs with root pagination and independent query filters", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_event",
+      operation: "list",
+      input: {
+        page: 2,
+        size: 40,
+        cloud_account_id: "connector-1",
+        start_date: "2026-12-01",
+        end_date: "2026-12-30",
+        event_type: "RI Event",
+        service: "VirtualMachines",
+      },
+      method: "POST",
+      path: `${BASE}/v1/events/logs`,
+      body: { page: 3, limit: 40 },
+      query: {
+        cloud_account_id: "connector-1",
+        start_date: "2026-12-01",
+        end_date: "2026-12-30",
+        event_type: "RI Event",
+        service: "VirtualMachines",
+      },
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+
+  it("gets renewal events with dates inside the request body", async () => {
+    const body = { cloud_account_ids: [], start_date: "2026-12-01", end_date: "2026-12-30", regions: [], service: "VirtualMachines" };
+    const expected: Call = {
+      resource: "cost_commitment_event",
+      action: "renewal_events",
+      input: { body },
+      method: "POST",
+      path: `${BASE}/v1/events/renewal_events`,
+      body,
+    };
+    const actual = await dispatch(expected);
+    expectCall(actual, expected);
+    expect(actual.params?.start_date).toBeUndefined();
+    expect(actual.params?.end_date).toBeUndefined();
+  });
+});
+
+describe("commitment response extraction and account isolation", () => {
+  it("unwraps event lists and preserves pagination and event-type metadata", () => {
+    expect(lwEventListExtract({
+      success: true,
+      response: { events: [{ id: 1 }], total: 11, pages: 6, event_types: ["RI Event"] },
+    })).toEqual({ items: [{ id: 1 }], total: 11, pages: 6, event_types: ["RI Event"] });
+    expect(lwEventListExtract({ success: true, response: { events: [] } })).toEqual({ items: [], total: 0 });
+    expect(lwEventListExtract({ success: true, response: null })).toEqual({ items: [], total: 0 });
+  });
+
+  it("keeps default list rows actionable while dropping bulky metadata", () => {
+    const registry = makeRegistry();
+    expect(registry.getResource("cost_commitment_inventory").compactItem!({
+      id: "ri-1", status: "active", is_harness_managed: false, metadata: { large: true },
+    })).toEqual({ id: "ri-1", status: "active", is_harness_managed: false });
+    expect(registry.getResource("cost_commitment_recommendation").compactItem!({
+      id: 7, cloud_account_id: "connector-1", status: "APPROVAL_PENDING", potential_savings: 0, metadata: { large: true },
+    })).toEqual({ id: 7, cloud_account_id: "connector-1", status: "APPROVAL_PENDING", potential_savings: 0 });
+    expect(registry.getResource("cost_commitment_event").compactItem!({
+      id: 8, event_type: "RI Event", description: "purchase", metadata: { large: true },
+    })).toEqual({ id: 8, event_type: "RI Event", description: "purchase" });
+  });
+
+  it("uses the registry-resolved tenant rather than caller account_id", async () => {
+    const expected: Call = {
+      resource: "cost_commitment_setup",
+      action: "config",
+      input: { account_id: "other-tenant" },
+      method: "GET",
+      path: `${BASE}/v1/setup/config`,
+    };
+    expectCall(await dispatch(expected), expected);
+  });
+});
+
+describe("public commitment metadata discovery", () => {
+  function makeServer(registry: Registry) {
+    const tools = new Map<string, (args: Record<string, unknown>) => Promise<ToolResult>>();
+    return {
+      registerTool: vi.fn((name: string, _schema: unknown, handler: (args: Record<string, unknown>) => Promise<ToolResult>) => {
+        tools.set(name, handler);
+      }),
+      call(name: string, args: Record<string, unknown>) {
+        const handler = tools.get(name);
+        if (!handler) throw new Error(`Tool ${name} not registered`);
+        return handler(args);
+      },
+    };
+  }
+
+  it("describes all five resources with their payload schemas and actions", async () => {
+    const registry = makeRegistry();
+    const server = makeServer(registry);
+    registerDescribeTool(server as unknown as McpServer, registry);
+    for (const resource_type of [
+      "cost_commitment",
+      "cost_commitment_setup",
+      "cost_commitment_inventory",
+      "cost_commitment_recommendation",
+      "cost_commitment_event",
+    ]) {
+      const result = await server.call("harness_describe", { resource_type });
+      expect(result.isError).toBeUndefined();
+      const data = JSON.parse(result.content[0]!.text) as Record<string, unknown>;
+      expect(data.resource_type).toBe(resource_type);
+      expect(data.operations).toBeDefined();
+    }
+
+    const setupResult = await server.call("harness_describe", { resource_type: "cost_commitment_setup" });
+    const setup = JSON.parse(setupResult.content[0]!.text) as {
+      operations: Array<{ operation: string; bodySchema?: { fields: Array<{ name: string }> } }>;
+      executeActions: Array<{ action: string }>;
+    };
+    const create = setup.operations.find((operation) => operation.operation === "create");
+    expect(create?.bodySchema?.fields.map((field) => field.name)).toEqual(expect.arrayContaining(["cloud_account_id", "config", "approval_mode", "notification"]));
+    expect(setup.executeActions.map((action) => action.action).sort()).toEqual(["config", "cost_coverage", "filters", "instance_types", "list_master_accounts"]);
+  });
+});

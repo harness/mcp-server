@@ -9,9 +9,9 @@ import {
 } from "./ccm-cost-category.js";
 import { ccmAutostoppingResources } from "./ccm-autostopping.js";
 import { ccmGovernanceResources } from "./ccm-governance.js";
+import { ccmCommitmentResources } from "./ccm-commitment.js";
 import {
   ngExtract,
-  passthrough,
   gqlExtract,
   ccmViewsExtract,
   anomalyListExtract,
@@ -2443,72 +2443,8 @@ For cost time-series data, use harness_get with start_time and end_time.`,
       },
     },
 
-    // ------------------------------------------------------------------
-    // 13. cost_commitment — consolidated Lightwing commitment data
-    //    Replaces: cost_commitment_coverage, cost_commitment_savings,
-    //              cost_commitment_utilisation, cost_commitment_analysis,
-    //              cost_estimated_savings
-    // ------------------------------------------------------------------
-    {
-      resourceType: "cost_commitment",
-      displayName: "Cost Commitment",
-      description: `Commitment (RI/savings plan) data. harness_get with aspect: coverage | savings | utilisation | analysis | estimated_savings. For estimated_savings, pass cloud_account_id.`,
-      toolset: "ccm",
-      scope: "account",
-      identifierFields: ["aspect", "cloud_account_id"],
-      deepLinkTemplate: "/ng/account/{accountId}/ce/commitment-orchestration",
-      operations: {
-        get: {
-          method: "POST",
-          path: "/lw/co/api/accounts/{accountId}/v1/detail/compute_coverage",
-          pathBuilder: (input, config) => {
-            // Registry dispatch supplies the resolved session account in config.
-            // Caller-controlled account_id must never select a different tenant.
-            const accountId = config.HARNESS_ACCOUNT_ID;
-            if (!accountId) {
-              throw new Error("Harness account ID is required for commitment APIs");
-            }
-            const aspect = (input.aspect as string) || "coverage";
-            const base = `/lw/co/api/accounts/${encodePathSegment(accountId)}`;
-            switch (aspect) {
-              case "coverage": return `${base}/v1/detail/compute_coverage`;
-              case "savings": return `${base}/v1/detail/savings`;
-              case "utilisation": return `${base}/v1/detail/commitment_utilisation`;
-              case "analysis": return `${base}/v2/spend/detail`;
-              case "estimated_savings": {
-                const cloudAccountId = input.cloud_account_id as string;
-                if (!cloudAccountId) {
-                  throw new Error("cloud_account_id is required for aspect=estimated_savings");
-                }
-                return `${base}/v2/setup/${encodePathSegment(cloudAccountId)}/estimated_savings`;
-              }
-              default: return `${base}/v1/detail/compute_coverage`;
-            }
-          },
-          operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: {
-            start_date: "start_date",
-            end_date: "end_date",
-          },
-          bodyBuilder: (input) => {
-            const body = (input.body as Record<string, unknown>) ?? {};
-            if (!body.Service) body.Service = "Amazon Elastic Compute Cloud - Compute";
-            return body;
-          },
-          responseExtractor: passthrough,
-          description:
-            "Get commitment data. Pass aspect: coverage, savings, utilisation, analysis, or estimated_savings. Requires start_date and end_date (YYYY-MM-DD). For estimated_savings, cloud_account_id is required.",
-          paramsSchema: {
-            fields: [
-              { name: "aspect", required: false, description: "Which commitment aspect to fetch (coverage | savings | utilisation | analysis | estimated_savings)" },
-              { name: "cloud_account_id", required: false, description: "Required for aspect=estimated_savings" },
-              { name: "start_date", required: true, description: "Start date for commitment data (YYYY-MM-DD)" },
-              { name: "end_date", required: true, description: "End date for commitment data (YYYY-MM-DD)" },
-            ],
-          } satisfies ParamsSchema,
-        },
-      },
-    },
+    // Commitment Orchestrator analytics, setup, inventory, recommendations and events.
+    ...ccmCommitmentResources,
 
     // ------------------------------------------------------------------
     // 14. unit_metric — Unit Cost Metrics API

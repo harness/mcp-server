@@ -194,6 +194,18 @@ export const lwPaginatedExtract = (raw: unknown): { items: unknown[]; total: num
   return { items: [], total: 0 };
 };
 
+/** Lightwing approval and activity-log lists use `events` instead of `items`. */
+export const lwEventListExtract = (raw: unknown): Record<string, unknown> => {
+  const inner = lwResponseExtract(raw);
+  if (!isRecord(inner) || !Array.isArray(inner.events)) return { items: [], total: 0 };
+  return {
+    items: inner.events,
+    total: typeof inner.total === "number" ? inner.total : inner.events.length,
+    ...(typeof inner.pages === "number" ? { pages: inner.pages } : {}),
+    ...(Array.isArray(inner.event_types) ? { event_types: inner.event_types } : {}),
+  };
+};
+
 /** Caller AI budget rows from ListMyBudgets (`budgets`, optional `warnings`). */
 export const aiBudgetConsumptionExtract = (raw: unknown): unknown => {
   const inner = lwResponseExtract(raw);

@@ -5576,6 +5576,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "autostopping_rule.disable_dry_run", "autostopping_rule.enable_dry_run", "autostopping_rule.update",
       "autostopping_schedule.create", "autostopping_schedule.update",
       "chaos_loadtest.update",
+      "cost_commitment_recommendation.update", "cost_commitment_setup.create", "cost_commitment_setup.update",
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
