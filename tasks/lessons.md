@@ -282,7 +282,7 @@
 - **Issue**: Recursive response redaction handled objects and arrays but returned nested string values unchanged, while unsafe-body logging could truncate before redaction.
 - **Rule**: Apply signed-URL redaction to every string leaf and before any debug-body truncation. Cover nested JSON, malformed text, unsafe-body mode, returned links, and audit events with separate assertions.
 
-## Recover Every Missing Workspace Identifier Independently
-- **Issue**: Vibe redeploy guidance read the workspace link only when no app ID was explicit. An explicit app with no explicit space could therefore bypass the linked space and resolve through ambient org/project configuration instead.
-- **Fix**: Read the V2 link whenever either app or space is missing, fill only the missing input, and require every explicit ID to match the link. Added discovery assertions and fresh-agent coverage for fully linked, partially explicit, incomplete, and conflicting targets.
-- **Rule**: Workspace-link recovery must handle every required identifier independently. When a linked identity exists, do not silently replace one of its fields through ambient scope; test partial explicit input and conflicts with zero writes on rejection.
+## Validate Complete Workspace Targets Without Changing Git Policy
+- **Issue**: Workspace-link guidance initially recovered only missing app/space IDs, letting fully explicit redeploy targets skip comparison and explicit upload sources conflict silently. Its directory-wide `.harness/` ignore instruction could also hide remote pipeline YAML.
+- **Fix**: Always read the V2 link for linked workspaces, fill only missing inputs, and compare every explicit target field, including `source_id` for uploads. Removed Git-ignore instructions entirely; agents leave `.gitignore` unchanged. Added discovery assertions and fresh-agent controls for fully explicit matching/conflicting targets, partial recovery, and Git visibility.
+- **Rule**: A linked target must be validated even when every identifier is explicit. Compare all operation-specific IDs before confirmation and reject conflicts with zero writes. Do not change a user's Git-ignore policy when persisting non-secret workspace bindings.

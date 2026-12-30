@@ -210,8 +210,8 @@ Measured through the public stdio `harness_describe(resource_type=...)` response
 | resource | integrated base | this change | delta |
 |---|---:|---:|---:|
 | `vibe_space` | 863 B | 863 B | 0 B |
-| `vibe_app` | 9,827 B | 10,581 B | +754 B |
-| `vibe_deployment` | 4,935 B | 5,384 B | +449 B |
+| `vibe_app` | 9,827 B | 10,778 B | +951 B |
+| `vibe_deployment` | 4,935 B | 5,417 B | +482 B |
 
 The full-mode schema hash remains `f8281689e4bf4f8ad7527675c979fa2d116d9b76c18cfd5cf99d3cac269e1508`; compact-mode output stays within the existing budget.
 

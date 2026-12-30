@@ -421,7 +421,7 @@ const vibeV2Resources: ResourceDefinition[] = [
             { name: "description", type: "string", required: false, description: "Optional app description, up to 512 characters." },
           ],
         },
-        description: "Create an app and its first ZIP source version with a signed upload target. After success, the client-side agent must write `.harness/vibeapp.yaml` at the Git project root with exactly `space_id: <space_id>`, `app_id: <app_id>`, and `source_id: <source_id>` from the response, and ensure `.harness/` is gitignored. This V2 link restores the workspace target in later sessions. If an existing link names another app or space, ask before replacing it.",
+        description: "Create an app and its first ZIP source version with a signed upload target. After success, the client-side agent must write `.harness/vibeapp.yaml` at the Git project root with exactly `space_id: <space_id>`, `app_id: <app_id>`, and `source_id: <source_id>` from the response. Do not change `.gitignore`; this V2 link contains only resource IDs and may be tracked under the user's existing Git policy. It restores the workspace target in later sessions. If an existing link names another app or space, ask before replacing it.",
       }, "medium_write"),
       list: vibeRead({
         method: "GET",
@@ -597,7 +597,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           { name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." },
           { name: "source_id", required: true, description: "22-character ZIP source id returned by app create." },
         ] },
-        actionDescription: "Create the next ZIP source version and return its signed upload target. Does not deploy it. For a linked workspace, read `.harness/vibeapp.yaml` and pass its V2 `space_id`, `app_id`, and `source_id`. If the link lacks `source_id`, use `vibe_app.get` to recover the current app's `source.id`; never substitute a source-version ID. Conflicting explicit and linked app or space IDs, or missing target information, require clarification or relinking through current V2 reads.",
+        actionDescription: "Create the next ZIP source version and return its signed upload target. Does not deploy it. For a linked workspace, always read `.harness/vibeapp.yaml` before selecting target IDs. Use its V2 `space_id`, `app_id`, and `source_id` only to fill missing inputs, and require every explicit input, including `source_id`, to match the link. If the link lacks `source_id`, use `vibe_app.get` to recover the current app's `source.id` after validating the app and space; never substitute a source-version ID. Conflicting or insufficient target information requires clarification with no upload write.",
       },
       resume_upload: {
         ...vibeWrite({
@@ -984,7 +984,7 @@ const vibeV2Resources: ResourceDefinition[] = [
           bodySchema: { description: "No user-supplied body; the current live workload version is discovered after confirmation and sent as workloadVersionId.", fields: [] },
         }, "high_write"),
         paramsSchema: { fields: [{ name: "app_id", required: true, description: "22-character app id; resource_id is also accepted." }] },
-        actionDescription: "Redeploy the current live workload version with the saved config captured at deployment creation; security and production approval may follow. For a linked workspace, read `.harness/vibeapp.yaml` at the Git project root whenever `app_id` or `space_id` is missing, fill the missing input from its V2 IDs (`app_id` as `resource_id`, `space_id` as `params.space_id`), and require explicit IDs to match the link; `source_id` is not a redeploy input. Missing or incomplete V2 target information requires clarification or relinking through current V2 reads. Never guess from app or space listings.",
+        actionDescription: "Redeploy the current live workload version with the saved config captured at deployment creation; security and production approval may follow. For a linked workspace, always read `.harness/vibeapp.yaml` at the Git project root before confirmation, even when both IDs are explicit. Fill missing inputs from its V2 IDs (`app_id` as `resource_id`, `space_id` as `params.space_id`) and require every explicit app or space ID to match the link; `source_id` is not a redeploy input. Missing, incomplete, or conflicting V2 target information stops for clarification with no deployment write. Never guess from app or space listings.",
       },
       approve: {
         ...vibeWrite({

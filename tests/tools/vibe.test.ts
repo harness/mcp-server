@@ -339,22 +339,27 @@ describe("Vibe Mode v2 generic MCP tools", () => {
     const create = (app.operations as Array<{ operation: string; description?: string }>).find(operation => operation.operation === "create");
     expect(create?.description).toContain(".harness/vibeapp.yaml");
     for (const field of ["space_id", "app_id", "source_id"]) expect(create?.description).toContain(`${field}: <${field}>`);
-    expect(create?.description).toContain("gitignored");
+    expect(create?.description).toContain("Do not change `.gitignore`");
+    expect(create?.description).not.toContain("gitignored");
+    expect(create?.description).not.toContain("ignore `.harness/");
     expect(create?.description).toContain("ask before replacing");
 
     const prepare = (app.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "prepare_upload");
+    expect(prepare?.description).toContain("always read `.harness/vibeapp.yaml`");
+    expect(prepare?.description).toContain("require every explicit input, including `source_id`, to match the link");
     expect(prepare?.description).toContain("source.id");
     expect(prepare?.description).toContain("never substitute a source-version ID");
-    expect(prepare?.description).toContain("Conflicting explicit and linked app or space IDs");
+    expect(prepare?.description).toContain("no upload write");
 
     const deployment = data(await tools.call("harness_describe", { resource_type: "vibe_deployment" }));
     const redeploy = (deployment.executeActions as Array<{ action: string; description?: string }>).find(action => action.action === "redeploy");
-    expect(redeploy?.description).toContain(".harness/vibeapp.yaml");
-    expect(redeploy?.description).toContain("whenever `app_id` or `space_id` is missing");
-    expect(redeploy?.description).toContain("require explicit IDs to match the link");
+    expect(redeploy?.description).toContain("always read `.harness/vibeapp.yaml`");
+    expect(redeploy?.description).toContain("even when both IDs are explicit");
+    expect(redeploy?.description).toContain("require every explicit app or space ID to match the link");
     expect(redeploy?.description).toContain("params.space_id");
     expect(redeploy?.description).toContain("source_id` is not a redeploy input");
-    expect(redeploy?.description).toContain("Missing or incomplete V2 target information");
+    expect(redeploy?.description).toContain("Missing, incomplete, or conflicting V2 target information");
+    expect(redeploy?.description).toContain("no deployment write");
     expect(redeploy?.description).toContain("Never guess from app or space listings");
     expect(JSON.stringify({ create, prepare, redeploy })).not.toMatch(/\bV1\b|app-only/);
   });
