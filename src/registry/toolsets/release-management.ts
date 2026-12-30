@@ -13,6 +13,9 @@ import {
   releaseActivityExecutionListExtract,
   releaseActivityInputGetExtract,
   releaseActivityOutputGetExtract,
+  releaseArtifactServiceGroupListExtract,
+  releaseArtifactTrackerEntityExtract,
+  releaseArtifactVersionCompact,
   releaseBlueprintAddVersionBody,
   releaseBlueprintConfirmNote,
   releaseBlueprintContentListExtract,
@@ -1018,6 +1021,183 @@ function releaseExecutionActivityDetailTarget(input: Record<string, unknown>): v
   }
 }
 
+const ARTIFACT_TRACKER_GIT_PROVIDER_TYPES = ["THIRD_PARTY", "HARNESS_CODE"] as const;
+
+const ARTIFACT_TRACKER_SETTINGS_WRITE_FIELDS = [
+  "name",
+  "defaultGitConnectorRef",
+  "defaultGitProviderType",
+  "defaultTicketConnectorRef",
+  "defaultTicketRegex",
+  "defaultK8sConnectorRef",
+  "defaultDockerConnectorRef",
+  "defaultK8sNamespace",
+  "defaultUseSemanticVersion",
+] as const;
+
+const ARTIFACT_TRACKER_SERVICE_MAPPING_WRITE_FIELDS = [
+  "artifactPath",
+  "serviceRef",
+  "serviceOrgIdentifier",
+  "serviceProjectIdentifier",
+  "artifactRegistry",
+  "settingsIdentifier",
+  "gitConnectorRefOverride",
+  "gitProviderTypeOverride",
+  "ticketConnectorRefOverride",
+  "ticketRegexOverride",
+  "k8sConnectorRefOverride",
+  "dockerConnectorRefOverride",
+  "k8sNamespaceOverride",
+  "useSemanticVersionOverride",
+] as const;
+
+const artifactTrackerSettingsBodyFields: BodySchema["fields"] = [
+  { name: "name", type: "string", required: true, description: "Human-readable settings name" },
+  { name: "defaultGitConnectorRef", type: "string", required: false, description: "Default connector for THIRD_PARTY Git; omit for HARNESS_CODE" },
+  {
+    name: "defaultGitProviderType",
+    type: "string",
+    required: false,
+    enum: [...ARTIFACT_TRACKER_GIT_PROVIDER_TYPES],
+    description: "Git provider used by changeset pipelines; defaults to THIRD_PARTY when unset. HARNESS_CODE needs no connector",
+  },
+  { name: "defaultTicketConnectorRef", type: "string", required: false, description: "Default ticket connector reference" },
+  { name: "defaultTicketRegex", type: "string", required: false, description: "Default regular expression for ticket keys in commit messages" },
+  { name: "defaultK8sConnectorRef", type: "string", required: false, description: "Default Kubernetes connector reference" },
+  { name: "defaultDockerConnectorRef", type: "string", required: false, description: "Default Docker/container registry connector reference" },
+  { name: "defaultK8sNamespace", type: "string", required: false, description: "Default Kubernetes namespace" },
+  { name: "defaultUseSemanticVersion", type: "boolean", required: false, description: "Default semantic-version-aware previous-artifact resolution for linked mappings" },
+];
+
+const artifactTrackerSettingsCreateSchema: BodySchema = {
+  description: "Create artifact tracker settings. Git defaults are inherited by linked service mappings.",
+  fields: [
+    { name: "identifier", type: "string", required: true, description: "Unique settings identifier" },
+    ...artifactTrackerSettingsBodyFields,
+  ],
+};
+
+const artifactTrackerSettingsUpsertSchema: BodySchema = {
+  description: "Create or replace settings at resource_id using the PUT upsert endpoint; name is required and identifier is taken from the path.",
+  fields: artifactTrackerSettingsBodyFields,
+};
+
+const artifactTrackerServiceMappingBodyFields: BodySchema["fields"] = [
+  { name: "artifactPath", type: "string", required: false, description: "Artifact path or image name to track" },
+  { name: "serviceRef", type: "string", required: false, description: "Referenced CD service identifier" },
+  { name: "serviceOrgIdentifier", type: "string", required: false, description: "Organization of a cross-scope CD service; empty means the mapping scope" },
+  { name: "serviceProjectIdentifier", type: "string", required: false, description: "Project of the CD service; requires serviceOrgIdentifier" },
+  { name: "artifactRegistry", type: "string", required: false, description: "Artifact registry to track" },
+  { name: "settingsIdentifier", type: "string", required: true, description: "Linked artifact tracker settings identifier" },
+  { name: "gitConnectorRefOverride", type: "string", required: false, description: "THIRD_PARTY Git connector override; otherwise resolved from linked settings. Omit for HARNESS_CODE" },
+  {
+    name: "gitProviderTypeOverride",
+    type: "string",
+    required: false,
+    enum: [...ARTIFACT_TRACKER_GIT_PROVIDER_TYPES],
+    description: "Git provider override; otherwise resolved from linked settings. HARNESS_CODE needs no connector",
+  },
+  { name: "ticketConnectorRefOverride", type: "string", required: false, description: "Ticket connector override for linked settings" },
+  { name: "ticketRegexOverride", type: "string", required: false, description: "Ticket regular-expression override for linked settings" },
+  { name: "k8sConnectorRefOverride", type: "string", required: false, description: "Kubernetes connector override for linked settings" },
+  { name: "dockerConnectorRefOverride", type: "string", required: false, description: "Docker/container registry connector override for linked settings" },
+  { name: "k8sNamespaceOverride", type: "string", required: false, description: "Kubernetes namespace override for linked settings" },
+  { name: "useSemanticVersionOverride", type: "boolean", required: false, description: "Semantic-versioning override; false explicitly disables the linked settings default" },
+];
+
+const artifactTrackerServiceMappingCreateSchema: BodySchema = {
+  description: "Create a service mapping. Connector and provider overrides take precedence over linked settings defaults.",
+  fields: [
+    { name: "identifier", type: "string", required: false, description: "Optional identifier; auto-generated from service, registry, and path when omitted" },
+    { ...artifactTrackerServiceMappingBodyFields[0]!, required: true },
+    ...artifactTrackerServiceMappingBodyFields.slice(1),
+  ],
+};
+
+const artifactTrackerServiceMappingUpdateSchema: BodySchema = {
+  description: "Replace a service mapping. settingsIdentifier is required; false boolean overrides are preserved.",
+  fields: artifactTrackerServiceMappingBodyFields,
+};
+
+const changesetTagsUpdateSchema: BodySchema = {
+  description: "Edit the changeset's from/to artifact tags.",
+  fields: [
+    { name: "fromArtifactTag", type: "string", required: false, description: "Starting artifact tag" },
+    { name: "toArtifactTag", type: "string", required: false, description: "Ending artifact tag" },
+  ],
+};
+
+const artifactTrackerPageParams: ParamsSchema["fields"] = [
+  { name: "page", required: false, description: "Zero-based page number" },
+  { name: "size", required: false, description: "Page size" },
+];
+
+function validateArtifactTrackerUpdateIdentifier(input: Readonly<Record<string, unknown>>): void {
+  const body = input.body;
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return;
+  const identifier = (body as Record<string, unknown>).identifier;
+  if (identifier === undefined) return;
+  const target = input.settings_id ?? input.mapping_id ?? input.resource_id;
+  if (identifier !== target) {
+    throw new Error(`body.identifier must match resource_id ${JSON.stringify(target)}; artifact tracker identifiers cannot be changed`);
+  }
+}
+
+const ARTIFACT_TRACKER_CURRENT_VALUE = "_artifactTrackerCurrentValue";
+
+function artifactTrackerUpdatePrefetch(resourceType: string) {
+  return async ({ input, client, registry, signal }: PreflightContext): Promise<void> => {
+    delete input[ARTIFACT_TRACKER_CURRENT_VALUE];
+    const getInput = { ...input };
+    delete getInput.body;
+    input[ARTIFACT_TRACKER_CURRENT_VALUE] = await registry.dispatch(client, resourceType, "get", getInput, signal);
+  };
+}
+
+function artifactTrackerReplacementPreview(input: Record<string, unknown>, fields: readonly string[]): string | undefined {
+  const body = input.body;
+  const current = input[ARTIFACT_TRACKER_CURRENT_VALUE];
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return undefined;
+  if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined;
+  const next = body as Record<string, unknown>;
+  const previous = current as Record<string, unknown>;
+  const replacing: Record<string, { from: unknown; to: unknown }> = {};
+  const clearing: Record<string, unknown> = {};
+  for (const field of fields) {
+    const before = previous[field];
+    const after = next[field];
+    if (after === undefined && before !== undefined) clearing[field] = before;
+    if (after !== undefined && before !== undefined && JSON.stringify(after) !== JSON.stringify(before)) {
+      replacing[field] = { from: before, to: after };
+    }
+  }
+  if (Object.keys(replacing).length === 0 && Object.keys(clearing).length === 0) return undefined;
+  return releaseConfirmJson({ replacing, clearing });
+}
+
+function artifactTrackerSettingsUpdateConfirmNote(input: Record<string, unknown>): string {
+  const preview = artifactTrackerReplacementPreview(input, ARTIFACT_TRACKER_SETTINGS_WRITE_FIELDS);
+  return `Create or fully replace settings "${String(input.settings_id ?? input.resource_id)}". ` +
+    (preview ? `Stored changes: ${preview}. ` : "No stored-value diff is available. ") +
+    "Existing connector, ticket, Kubernetes, Docker, and semantic-versioning defaults omitted from this body are cleared; " +
+    "call harness_get first and resupply every value to preserve.";
+}
+
+function artifactTrackerMappingUpdateConfirmNote(input: Record<string, unknown>): string {
+  const preview = artifactTrackerReplacementPreview(input, ARTIFACT_TRACKER_SERVICE_MAPPING_WRITE_FIELDS);
+  return `Fully replace service mapping "${String(input.mapping_id ?? input.resource_id)}". ` +
+    (preview ? `Stored changes: ${preview}. ` : "No stored-value diff is available. ") +
+    "Existing fields and overrides omitted from this body are cleared; call harness_get first and resupply every value to preserve.";
+}
+
+function validateChangesetRetryBody(input: Readonly<Record<string, unknown>>): void {
+  const body = input.body;
+  if (body !== null && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length > 0) {
+    throw new Error("release_changeset.retry does not accept a request body");
+  }
+}
+
 const releaseCatalogBodySchema: BodySchema = {
   description:
     "Complete catalog YAML. Git blocks under catalog.components[].git are opaque YAML only; Git components are not supported yet and no successful Git activation is advertised.",
@@ -1257,6 +1437,454 @@ export const releaseManagementToolset: ToolsetDefinition = {
     "or GET /gateway/rmg/api/yamlSchema?entityType=PROCESS|ACTIVITY|PROCESS_INPUT|CATALOG.",
   optIn: false,
   resources: [
+    {
+      resourceType: "release_artifact_tracker_settings",
+      displayName: "Release Artifact Tracker Settings",
+      description:
+        "Artifact tracker defaults for Git, tickets, Kubernetes, Docker, and semantic versioning. " +
+        "Update uses the settings PUT endpoint, which creates or replaces the settings at resource_id.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["settings_id"],
+      searchAliases: ["artifact tracker configuration", "artifact tracker defaults", "changeset git settings"],
+      compactItem: ({
+        identifier,
+        name,
+        defaultGitConnectorRef,
+        defaultGitProviderType,
+        defaultTicketConnectorRef,
+        defaultTicketRegex,
+        defaultK8sConnectorRef,
+        defaultDockerConnectorRef,
+        builtInDefaultDockerConnectorRef,
+        defaultK8sNamespace,
+        defaultUseSemanticVersion,
+        createdAt,
+        lastUpdatedAt,
+      }) => ({
+        identifier,
+        name,
+        defaultGitConnectorRef,
+        defaultGitProviderType,
+        defaultTicketConnectorRef,
+        defaultTicketRegex,
+        defaultK8sConnectorRef,
+        defaultDockerConnectorRef,
+        builtInDefaultDockerConnectorRef,
+        defaultK8sNamespace,
+        defaultUseSemanticVersion,
+        createdAt,
+        lastUpdatedAt,
+      }),
+      relatedResources: [
+        {
+          resourceType: "release_artifact_tracker_service_mapping",
+          relationship: "defaults_for",
+          description: "Service mappings inherit these defaults unless they define overrides",
+        },
+      ],
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/artifact-tracker/settings`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: { page: "page", size: "size" },
+          responseExtractor: springPageExtract,
+          description: "List artifact tracker settings with Spring pagination",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/artifact-tracker/settings/{identifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { settings_id: "identifier" },
+          responseExtractor: releaseArtifactTrackerEntityExtract(["identifier", ...ARTIFACT_TRACKER_SETTINGS_WRITE_FIELDS]),
+          description: "Get artifact tracker settings by identifier; returns the writable document used for JSON patches and PUT replacement",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/v1/artifact-tracker/settings`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          bodyBuilder: (input) => releaseBody(input, ["identifier", ...ARTIFACT_TRACKER_SETTINGS_WRITE_FIELDS]),
+          bodySchema: artifactTrackerSettingsCreateSchema,
+          responseExtractor: passthrough,
+          userFixableStatuses: [409],
+          description: "Create artifact tracker settings; HARNESS_CODE Git requires no connector",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/v1/artifact-tracker/settings/{identifier}`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { settings_id: "identifier" },
+          validateInput: validateArtifactTrackerUpdateIdentifier,
+          bodyBuilder: (input) => releaseBody(input, ARTIFACT_TRACKER_SETTINGS_WRITE_FIELDS),
+          bodySchema: artifactTrackerSettingsUpsertSchema,
+          responseExtractor: passthrough,
+          confirmNote: artifactTrackerSettingsUpdateConfirmNote,
+          confirmPrefetch: artifactTrackerUpdatePrefetch("release_artifact_tracker_settings"),
+          description: "Create or replace settings by identifier using the PUT upsert contract",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/v1/artifact-tracker/settings/{identifier}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          pathParams: { settings_id: "identifier" },
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          description: "Delete artifact tracker settings by identifier",
+        },
+      },
+    },
+    {
+      resourceType: "release_artifact_tracker_service_mapping",
+      displayName: "Release Artifact Tracker Service Mapping",
+      description:
+        "Maps a CD service and artifact to tracker settings, with optional connector, Git provider, ticket, and versioning overrides. " +
+        "Use list_tags to inspect tags and Git provenance for one mapping.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["mapping_id"],
+      searchAliases: ["artifact service mapping", "artifact tracker service", "service artifact configuration"],
+      listFilterFields: [
+        { name: "settings_identifier", description: "Filter mappings by linked settings identifier" },
+      ],
+      compactItem: ({
+        identifier,
+        artifactPath,
+        serviceRef,
+        serviceOrgIdentifier,
+        serviceProjectIdentifier,
+        artifactRegistry,
+        settingsIdentifier,
+        gitConnectorRefOverride,
+        gitProviderTypeOverride,
+        ticketConnectorRefOverride,
+        ticketRegexOverride,
+        k8sConnectorRefOverride,
+        dockerConnectorRefOverride,
+        k8sNamespaceOverride,
+        useSemanticVersionOverride,
+        createdAt,
+        lastUpdatedAt,
+      }) => ({
+        identifier,
+        artifactPath,
+        serviceRef,
+        serviceOrgIdentifier,
+        serviceProjectIdentifier,
+        artifactRegistry,
+        settingsIdentifier,
+        gitConnectorRefOverride,
+        gitProviderTypeOverride,
+        ticketConnectorRefOverride,
+        ticketRegexOverride,
+        k8sConnectorRefOverride,
+        dockerConnectorRefOverride,
+        k8sNamespaceOverride,
+        useSemanticVersionOverride,
+        createdAt,
+        lastUpdatedAt,
+      }),
+      relatedResources: [
+        {
+          resourceType: "release_artifact_tracker_settings",
+          relationship: "inherits_from",
+          description: "Linked settings supply defaults for fields without mapping overrides",
+        },
+        {
+          resourceType: "release_artifact",
+          relationship: "tracks",
+          description: "Artifacts ingested under this mapping",
+        },
+      ],
+      executeHint: "Use list_tags with resource_id set to the mapping identifier; page and size are optional params.",
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/artifact-tracker/service-mappings`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: { settings_identifier: "settingsIdentifier", page: "page", size: "size" },
+          responseExtractor: springPageExtract,
+          description: "List service mappings, optionally filtered by linked settings",
+        },
+        get: {
+          method: "GET",
+          path: `${RMG}/v1/artifact-tracker/service-mappings/{identifier}`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { mapping_id: "identifier" },
+          responseExtractor: releaseArtifactTrackerEntityExtract(["identifier", ...ARTIFACT_TRACKER_SERVICE_MAPPING_WRITE_FIELDS]),
+          description: "Get a service mapping and its overrides by identifier; returns the writable document used for JSON patches and PUT replacement",
+        },
+        create: {
+          method: "POST",
+          path: `${RMG}/v1/artifact-tracker/service-mappings`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          bodyBuilder: (input) => releaseBody(input, ["identifier", ...ARTIFACT_TRACKER_SERVICE_MAPPING_WRITE_FIELDS]),
+          bodySchema: artifactTrackerServiceMappingCreateSchema,
+          responseExtractor: passthrough,
+          userFixableStatuses: [409],
+          description: "Create a service mapping linked to artifact tracker settings",
+        },
+        update: {
+          method: "PUT",
+          path: `${RMG}/v1/artifact-tracker/service-mappings/{identifier}`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { mapping_id: "identifier" },
+          validateInput: validateArtifactTrackerUpdateIdentifier,
+          bodyBuilder: (input) => releaseBody(input, ARTIFACT_TRACKER_SERVICE_MAPPING_WRITE_FIELDS),
+          bodySchema: artifactTrackerServiceMappingUpdateSchema,
+          responseExtractor: passthrough,
+          confirmNote: artifactTrackerMappingUpdateConfirmNote,
+          confirmPrefetch: artifactTrackerUpdatePrefetch("release_artifact_tracker_service_mapping"),
+          description: "Replace a service mapping and its overrides; false boolean values are preserved",
+        },
+        delete: {
+          method: "DELETE",
+          path: `${RMG}/v1/artifact-tracker/service-mappings/{identifier}`,
+          operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
+          pathParams: { mapping_id: "identifier" },
+          responseExtractor: rmgYamlEntityDeleteExtract,
+          description: "Delete a service mapping by identifier",
+        },
+      },
+      executeActions: {
+        list_tags: {
+          method: "GET",
+          path: `${RMG}/v1/artifact-tracker/service-mappings/{identifier}/tags`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { mapping_id: "identifier" },
+          queryParams: { page: "page", size: "size" },
+          paramsSchema: {
+            fields: [
+              { name: "mapping_id", required: true, description: "Service mapping identifier (or use resource_id)" },
+              ...artifactTrackerPageParams,
+            ],
+          },
+          responseExtractor: springPageExtract,
+          skipDeepLink: true,
+          actionDescription: "List distinct artifact tags for a mapping, newest first, including commitSha, repoName, and branch Git provenance",
+        },
+      },
+    },
+    {
+      resourceType: "release_changeset",
+      displayName: "Release Changeset",
+      description:
+        "A source-change range between two artifact tags, including pipeline status and commit counts. " +
+        "List commits or retry its pipeline with execute; release_id enables parent-scope lookup for retry and commits.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["changeset_id"],
+      searchAliases: ["artifact changeset", "change tracking", "artifact commit range"],
+      listFilterFields: [
+        { name: "release_id", description: "Release ID whose changesets should be listed" },
+        { name: "artifact_path", description: "Filter by artifact path or image name" },
+        { name: "artifact_registry", description: "Filter by artifact registry" },
+        { name: "sha", description: "Filter by source commit SHA" },
+        { name: "ticket_key", description: "Filter by ticket key" },
+        { name: "service", description: "Filter by service" },
+        { name: "tag", description: "Filter by artifact tag" },
+      ],
+      compactItem: ({
+        id,
+        releaseId,
+        artifactPath,
+        registry,
+        serviceRef,
+        fromArtifactTag,
+        toArtifactTag,
+        commitCount,
+        status,
+        errorMessage,
+        pipelineExecutionId,
+        createdAt,
+        lastUpdatedAt,
+      }) => ({
+        id,
+        releaseId,
+        artifactPath,
+        registry,
+        serviceRef,
+        fromArtifactTag,
+        toArtifactTag,
+        commitCount,
+        status,
+        errorMessage,
+        pipelineExecutionId,
+        createdAt,
+        lastUpdatedAt,
+      }),
+      relatedResources: [
+        {
+          resourceType: "release_artifact",
+          relationship: "compares",
+          description: "Artifacts identify the from/to tags for the changeset",
+        },
+      ],
+      executeHint:
+        "Use retry or list_commits with resource_id=changeset id. params.release_id allows a release to access changesets recorded at a parent account/org scope.",
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/changesets`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            release_id: "releaseId",
+            artifact_path: "artifactPath",
+            artifact_registry: "artifactRegistry",
+            sha: "sha",
+            ticket_key: "ticketKey",
+            service: "service",
+            tag: "tag",
+            page: "page",
+            size: "size",
+          },
+          responseExtractor: springPageExtract,
+          description: "List changesets with release, artifact, SHA, ticket, service, and tag filters",
+        },
+        update: {
+          method: "PATCH",
+          path: `${RMG}/v1/changesets/{changesetId}`,
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          pathParams: { changeset_id: "changesetId" },
+          bodyBuilder: (input) => releaseBody(input, ["fromArtifactTag", "toArtifactTag"]),
+          bodySchema: changesetTagsUpdateSchema,
+          responseExtractor: passthrough,
+          userFixableStatuses: [409],
+          description: "Edit a changeset's fromArtifactTag and/or toArtifactTag",
+        },
+      },
+      executeActions: {
+        retry: {
+          method: "POST",
+          path: `${RMG}/v1/changesets/{changesetId}/retry`,
+          operationPolicy: { risk: "high_write", retryPolicy: "do_not_retry" },
+          pathParams: { changeset_id: "changesetId" },
+          queryParams: { release_id: "releaseId" },
+          paramsSchema: {
+            fields: [
+              { name: "changeset_id", required: true, description: "Changeset ID (or use resource_id)" },
+              { name: "release_id", required: false, description: "Release ID for parent-scope changeset lookup" },
+            ],
+          },
+          validateInput: validateChangesetRetryBody,
+          bodySchema: { description: "No request body; the retry targets the changeset path.", fields: [] },
+          responseExtractor: passthrough,
+          userFixableStatuses: [409],
+          confirmNote: (input) =>
+            `Retry the pipeline for changeset "${String(input.changeset_id)}". This queues a new pipeline run; ` +
+            "the API returns 202 when accepted and can return 409 when the current changeset state conflicts.",
+          skipDeepLink: true,
+          actionDescription: "Queue a changeset pipeline retry (202 Accepted); not automatically retried because a conflict or duplicate run is possible",
+        },
+        list_commits: {
+          method: "GET",
+          path: `${RMG}/v1/changesets/{changesetId}/commits`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          pathParams: { changeset_id: "changesetId" },
+          queryParams: { release_id: "releaseId", page: "page", size: "size" },
+          paramsSchema: {
+            fields: [
+              { name: "changeset_id", required: true, description: "Changeset ID (or use resource_id)" },
+              { name: "release_id", required: false, description: "Release ID for parent-scope changeset lookup" },
+              ...artifactTrackerPageParams,
+            ],
+          },
+          responseExtractor: springPageExtract,
+          skipDeepLink: true,
+          actionDescription: "List changeset commits with tickets and Git provenance (sha, repoName, parentShas, and url)",
+        },
+      },
+    },
+    {
+      resourceType: "release_artifact",
+      displayName: "Release Artifact",
+      description:
+        "An artifact version tracked by Release Management, with source build provenance. " +
+        "Use latest_per_service to group mappings with their newest artifact, including mappings that have none.",
+      toolset: "release-management",
+      scope: "project",
+      supportedScopes: RMG_SCOPES,
+      scopeOptional: true,
+      headerBasedScoping: true,
+      identifierFields: ["artifact_id"],
+      searchAliases: ["tracked artifact", "artifact version", "artifact build provenance"],
+      listFilterFields: [
+        { name: "registry", description: "Filter by artifact registry" },
+        { name: "artifact_path", description: "Filter by artifact path or image name" },
+        { name: "tag", description: "Filter by artifact tag or version" },
+        { name: "service", description: "Filter by linked service" },
+        { name: "commit_sha", description: "Filter by source commit SHA" },
+        { name: "service_mapping_id", description: "Filter by service mapping ID" },
+      ],
+      compactItem: releaseArtifactVersionCompact,
+      relatedResources: [
+        {
+          resourceType: "release_artifact_tracker_service_mapping",
+          relationship: "produced_under",
+          description: "Service mapping under which the artifact was ingested",
+        },
+        {
+          resourceType: "release_changeset",
+          relationship: "compared_in",
+          description: "Changesets compare ranges between artifact tags",
+        },
+      ],
+      executeHint: "Use latest_per_service with optional service_ref, artifact_registry, artifact_path, and settings_identifier params.",
+      operations: {
+        list: {
+          method: "GET",
+          path: `${RMG}/v1/artifacts`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            registry: "registry",
+            artifact_path: "artifactPath",
+            tag: "tag",
+            service: "service",
+            commit_sha: "commitSha",
+            service_mapping_id: "serviceMappingId",
+            page: "page",
+            size: "size",
+          },
+          responseExtractor: springPageExtract,
+          description: "List artifacts with registry, path, tag, service, commit SHA, and mapping filters",
+        },
+      },
+      executeActions: {
+        latest_per_service: {
+          method: "GET",
+          path: `${RMG}/v1/artifacts/latest-per-service`,
+          operationPolicy: { risk: "read", retryPolicy: "safe" },
+          queryParams: {
+            service_ref: "serviceRef",
+            artifact_registry: "artifactRegistry",
+            artifact_path: "artifactPath",
+            settings_identifier: "settingsIdentifier",
+            page: "page",
+            size: "size",
+          },
+          paramsSchema: {
+            fields: [
+              { name: "service_ref", required: false, description: "Filter by bound service reference" },
+              { name: "artifact_registry", required: false, description: "Filter by artifact registry" },
+              { name: "artifact_path", required: false, description: "Filter by artifact path" },
+              { name: "settings_identifier", required: false, description: "Filter by linked settings identifier" },
+              ...artifactTrackerPageParams,
+            ],
+          },
+          responseExtractor: releaseArtifactServiceGroupListExtract,
+          skipDeepLink: true,
+          actionDescription: "List service mappings with their latest artifact; latestArtifact is absent when no artifact has been ingested",
+        },
+      },
+    },
     {
       resourceType: "release_process_blueprint",
       displayName: "Release Process Blueprint",
