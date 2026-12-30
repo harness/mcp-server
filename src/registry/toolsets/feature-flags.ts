@@ -959,7 +959,9 @@ function fmeSegmentDefinitionCreateBody(input: Record<string, unknown>): Record<
   const misplaced = FME_RULE_BASED_DEFINITION_FIELDS.filter((field) => body?.[field] !== undefined);
   if (misplaced.length > 0) {
     throw new Error(
-      `fme_segment_definition.create: ${misplaced.join(", ")} cannot be set on create. Create the definition, then call update with params.segment_type=RULE_BASED.`,
+      kind === "RULE_BASED"
+        ? `fme_segment_definition.create: ${misplaced.join(", ")} cannot be set on create. Create the definition, then call update with params.segment_type=RULE_BASED.`
+        : `fme_segment_definition.create: ${misplaced.join(", ")} cannot be set on create and only apply to params.segment_type=RULE_BASED definitions.`,
     );
   }
   return {
@@ -2540,7 +2542,8 @@ export const featureFlagsToolset: ToolsetDefinition = {
             const segmentName = encodePathSegment(requireFmeIdentifier(input, "segment_name", "fme_segment_definition"));
             return { path: `/fme/api/v4/segment-definitions/${segmentName}` };
           },
-          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          // medium_write, like the legacy fme_rule_based_segment_definition enable it replaces.
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
           confirmNote: fmeSegmentDefinitionCreateNote,
           skipScopeBodyInjection: true,
           queryParams: { environment_id: "environment_id", segment_type: "segment_type" },

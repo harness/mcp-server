@@ -9,6 +9,7 @@ import { compactItems } from "../../src/utils/compact.js";
 import { registerCreateTool } from "../../src/tools/harness-create.js";
 import { registerUpdateTool } from "../../src/tools/harness-update.js";
 import { registerDeleteTool } from "../../src/tools/harness-delete.js";
+import { registerGetTool } from "../../src/tools/harness-get.js";
 import { resolveConfirmNote } from "../../src/utils/confirm-note.js";
 import { fmeRawDataListExtract } from "../../src/registry/extractors.js";
 import { HarnessApiError } from "../../src/utils/errors.js";
@@ -2684,8 +2685,16 @@ describe("fme_segment_definition", () => {
       await expect(run("create", { body: { [field]: value } })).rejects.toThrow(/cannot be set on create/);
     });
 
-    it("update is medium_write because a RULE_BASED patch can replace or clear a whole list", () => {
-      expect(findResource("fme_segment_definition").operations.update?.operationPolicy.risk).toBe("medium_write");
+    it("create's error for a STANDARD request does not tell the caller to switch kinds", async () => {
+      await expect(run("create", { body: { rules: [] } })).rejects.toThrow(/only apply to params\.segment_type=RULE_BASED/);
+      await expect(run("create", { body: { rules: [] } })).rejects.not.toThrow(/then call update/);
+      await expect(run("create", { segment_type: "RULE_BASED", body: { rules: [] } })).rejects.toThrow(/then call update/);
+    });
+
+    it("update and create are medium_write: update can replace or clear a whole list, create enables a live RULE_BASED definition", () => {
+      const ops = findResource("fme_segment_definition").operations;
+      expect(ops.update?.operationPolicy.risk).toBe("medium_write");
+      expect(ops.create?.operationPolicy.risk).toBe("medium_write");
     });
 
     describe("approval prompt notes", () => {
@@ -2730,6 +2739,30 @@ describe("fme_segment_definition", () => {
         excludedSegments: [{ name: "holdout", type: "STANDARD" }],
       };
       const scope = { org_id: "o1", project_id: "p1" };
+
+      it("harness_get with segment_type=RULE_BASED returns rules and exclusions", async () => {
+        const mockRequest = vi.fn().mockResolvedValue(definition);
+        const harnessGet = publicTool((server) => registerGetTool(server, registry, makeClient(mockRequest)));
+
+        const result = await harnessGet({
+          resource_type: "fme_segment_definition",
+          resource_id: "e1",
+          ...scope,
+          params: { segment_name: "seg1", segment_type: "RULE_BASED" },
+        });
+
+        expect(result.isError).toBeUndefined();
+        const req = firstRequest(mockRequest);
+        expect(req.method).toBe("GET");
+        expect(req.path).toBe("/fme/api/v4/segment-definitions/seg1");
+        expect(req.params).toMatchObject({ segment_type: "RULE_BASED", environment_id: "e1" });
+        expect(JSON.parse(result.content[0]!.text!)).toMatchObject({
+          type: "RULE_BASED",
+          rules: definition.rules,
+          excludedKeys: ["k1"],
+          excludedSegments: [{ name: "holdout", type: "STANDARD" }],
+        });
+      });
 
       it("harness_update sends the merge-patch with segment_type and returns the definition", async () => {
         const mockRequest = vi.fn().mockResolvedValue(definition);
