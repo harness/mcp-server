@@ -465,6 +465,7 @@ const RESOURCE_TYPE_ALIASES: Record<string, string> = mergeResourceTypeAliases([
     pipeline_execution: "execution",
     env: "environment",
     svc: "service",
+    probe: "chaos_probe",
     inputset: "input_set",
   }],
   ["deprecated aliases", DEPRECATED_RESOURCE_TYPE_ALIASES],
@@ -995,13 +996,18 @@ export class Registry {
     const effectiveDefScope = spec.scope ?? def.scope;
     const auditScope = spec.scope ? undefined : (isResourceScope(input.resource_scope) ? input.resource_scope : undefined);
 
-    // Resolve path using pathBuilder if present, otherwise use static path
-    const resolvedPath = spec.pathBuilder
-      ? spec.pathBuilder(input, {
+    // Audit paths are best-effort and must never replace the operation's result or error.
+    let resolvedPath = spec.path;
+    if (spec.pathBuilder) {
+      try {
+        resolvedPath = spec.pathBuilder(input, {
           HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
           HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
-        })
-      : spec.path;
+        });
+      } catch {
+        // Keep the static template when preflight failed before path inputs were populated.
+      }
+    }
 
     const event: AuditEvent = {
       event_id: randomUUID(),

@@ -269,6 +269,12 @@ export function registerExecuteTool(server: McpServer, registry: Registry, clien
         // pathBuilder-backed actions (e.g. security_exemption.approve
         // reading `input.exemption_id`) record an http_path with empty
         // placeholders ("/sto/api/v2/exemptions//approve").
+        if (resourceType === "vibe_app" && resourceId) {
+          const explicitAppId = asString(input.app_id);
+          if (explicitAppId && explicitAppId !== resourceId) {
+            return errorResult(`Conflicting identifiers: resource_id gives "${resourceId}" but params.app_id gives "${explicitAppId}". Provide one or ensure they match.`);
+          }
+        }
         applyExecuteActionTargetRemap(input, def, actionSpec, resourceId);
         if (
           resourceType === "pipeline" &&

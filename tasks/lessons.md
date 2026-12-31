@@ -281,3 +281,7 @@
 - **Issue**: Investigation and incident action descriptions promised a `created` flag on start, `truncated=true` on long Slack replies, and template-only action-item restrictions. Unit tests passed because the mocked responses were written from the same descriptions, but the live backend sent no `created`, never set `truncated`, and no product flow creates template action items.
 - **Fix**: Exercised every new action against a dev backend, fixed the backend for `created` and `truncated`, and removed the template action-item language.
 - **Rule**: Before describing a response field or restriction, see it in a live response or trace it to the backend handler. Write test fixtures from real responses rather than from the description. Leave out rules for states the product can't reach.
+
+## Redact Signed URLs at Every String Leaf
+- **Issue**: Recursive response redaction handled objects and arrays but returned nested string values unchanged, while unsafe-body logging could truncate before redaction.
+- **Rule**: Apply signed-URL redaction to every string leaf and before any debug-body truncation. Cover nested JSON, malformed text, unsafe-body mode, returned links, and audit events with separate assertions.

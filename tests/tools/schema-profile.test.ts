@@ -8,9 +8,9 @@ import { registerAllTools } from "../../src/tools/index.js";
 
 // Pinned hash of the full-mode tool schemas (descriptions, input and output schemas as advertised by tools/list). Full mode must stay byte-identical when compact-mode
 // copy changes; update this only for an intentional full-mode contract change.
-const FULL_MODE_SCHEMA_SHA256 = "0f8ea5463499504e6792c2f61baf1e85cb316703795050482212909d42881e30";
+const FULL_MODE_SCHEMA_SHA256 = "f867615adaf10bd1dcf5c6ac59ead3c599c00b7cfd0a3e1db147ed767452c536";
 
-// Measured: tool descriptions + input and output schemas in compact mode. Measured 22442 B total, 3589 B largest tool; headroom is deliberately small (~5%).
+// Measured: tool descriptions + input and output schemas in compact mode. Measured 22368 B total, 3585 B largest tool; headroom is deliberately small (~0.6%).
 const COMPACT_TOTAL_BUDGET_BYTES = 22500;
 const COMPACT_PER_TOOL_BUDGET_BYTES = 3800;
 
@@ -69,6 +69,11 @@ describe("HARNESS_SCHEMA_MODE", () => {
     expect(listSchema.properties.resource_type?.enum).toContain("workspace");
     expect(listSchema.properties.resource_type?.enum).toContain("feature_flag");
     expect(listSchema.properties.resource_type?.enum).toContain("artifact_scan_v3");
+
+    const executeSchema = tools.get("harness_execute")!.schema as {
+      properties: Record<string, { enum?: string[] }>;
+    };
+    expect(executeSchema.properties.resource_type?.enum).toContain("probe");
 
     const describeSchema = tools.get("harness_describe")!.schema as {
       properties: Record<string, { enum?: string[] }>;

@@ -2,7 +2,7 @@
 
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fharness%2Fmcp-server.svg)](https://mcptoplist.com/server/glama%2Fharness%2Fmcp-server)
 
-An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 319 resource types.
+An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 317 resource types.
 
 ## Why Use This MCP Server
 
@@ -10,10 +10,10 @@ Most MCP servers map one tool per API endpoint. For a platform as broad as Harne
 
 This server is built differently:
 
-- **11 tools, 319 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
-- **Full platform coverage.** 45 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
+- **11 tools, 317 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
+- **Full platform coverage.** 44 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
-- **36 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
+- **37 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
 - **Works everywhere.** Stdio transport for local clients (Claude Desktop, Cursor, Devin Desktop), HTTP transport for remote/shared deployments, Docker and Kubernetes ready.
 - **Zero-config start.** Just provide a Harness API key. Account ID is auto-extracted from PAT and SAT tokens, org/project defaults are optional, and toolset filtering lets you expose only what you need.
 - **Extensible by design.** Adding a new Harness resource means adding a declarative data file — no new tool registration, no schema changes, no prompt updates.
@@ -1336,7 +1336,7 @@ Harness pipelines can be stored in three ways:
 
 ## Resource Types
 
-319 resource types organized across 45 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
+317 resource types organized across 44 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
 
 ### Platform
 
@@ -1726,55 +1726,71 @@ This is separate from the semantic routing providers in [Semantic Search](#seman
 
 ### Vibe
 
-The default-enabled `vibe` toolset covers the [Vibe Orchestrator BFF contract](tests/fixtures/vibe-bff-openapi.yaml) under `${HARNESS_BASE_URL}/vibe/v1`. It uses the existing Harness connection and account header, without adding account/org/project query parameters or scope fields to request bodies. The team validated the Vibe flow using Harness API-key authentication (PAT/SAT), so no opt-in setting is required for default sessions. The curated OpenAPI documents bearer/session authentication; the server's OAuth mode forwards the current session's bearer token. Automated regressions verify both header paths; gateway authentication remains subject to the target environment's configuration.
+The opt-in `vibe` toolset covers Vibe Mode v2 reads, onboarding, redeploys, app operations, and environment config under `${HARNESS_BASE_URL}/vibe-mode/v2`. Enable it with `HARNESS_TOOLSETS=vibe`, or add it to the default toolsets with `HARNESS_TOOLSETS=+vibe`. All Vibe resources use the existing Harness connection and `Harness-Account` header, without `accountIdentifier`, `orgIdentifier`, or `projectIdentifier` query parameters. The curated OpenAPI documents bearer/session authentication; the server's OAuth mode forwards the current session's bearer token. Automated regressions verify both header paths; gateway authentication remains subject to the target environment's configuration.
 
 | Resource Type | List | Get | Create | Update | Delete | Execute Actions |
 | ------------- | ---- | --- | ------ | ------ | ------ | --------------- |
-| `vibe_project` |      |     | x      |        |        | `prepare`, `deploy` |
-| `vibe_app_lifecycle` | | x | | | | `events` |
+| `vibe_space` | x | x | | | | |
+| `vibe_app` | x | x | x | x | x | `prepare_upload`, `resume_upload`, `complete_upload`, `detect_framework`, `framework_status`, `summary`, `versions`, `environments`, `workflow_status`, `deploy`, `rollback`, `pause`, `resume`, `scale`, `set_subdomain` |
+| `vibe_app_config` | | x | | x | | |
+| `vibe_onboarding` | x | x | x | | | `approve`, `reject`, `status`, `logs`, `download_logs` |
+| `vibe_deployment` | x | x | x | | | `redeploy`, `approve`, `reject`, `status`, `logs`, `download_logs` |
 
-The API supports two intake paths. Keep these API-native request shapes:
+#### Vibe Mode v2 reads, onboarding, operations, and environment config
 
-| Source available to the coding agent | API flow |
-| ----------------------------------- | -------- |
-| GitHub repository link/connector | `harness_create` with `resource_type="vibe_project"` and `body.mode` plus the mode-specific fields. The contract names `github_link` and `github_connector` but does not define their URL, branch, or connector field shapes; these fields are forwarded to the backend without inventing a mapping. |
-| ZIP file | Call `prepare` with the app name and file metadata, upload the bytes to the returned signed target, then call `deploy`. |
-| Local source directory | The coding agent archives the intended workspace source into a ZIP locally, then follows the ZIP flow. A local path or conversational context is not an API-supported source upload. |
+The v2 resources follow the [curated Vibe Mode v2 contract](tests/fixtures/vibe-mode-v2-openapi.json). Space, app, source, source version, workload, onboarding, deployment, and workflow ids are 22-character base64url values; malformed ids fail locally before any request. List spaces with `harness_list(resource_type="vibe_space")`, optionally passing `org_id` and `project_id` to select the owning project.
 
-When packaging a directory, include the source, manifests, lockfiles, configuration, and intended uncommitted edits needed to build it. Exclude credentials, `.git`, installed dependencies, and generated artifacts. Packaging and the signed upload happen where the files are accessible; a hosted MCP server cannot read the coding agent's local directory.
+App and run operations accept `params.space_id`. When it is omitted, the server lists the account's spaces without `organizationId` or `projectId` filters and uses the first one returned, so no org or project configuration is needed; each account is provisioned with a single Vibe space. If the account has no space, pass `space_id` or create the space in the Vibe UI. Scoped responses include the resolved `space_id` for reuse.
 
-For an existing ZIP, prepare the upload:
-
-```json
-{
-  "resource_type": "vibe_project",
-  "action": "prepare",
-  "body": {
-    "name": "demo-app",
-    "file": {
-      "path": "app.zip",
-      "size_bytes": 12345,
-      "content_type": "application/zip"
-    }
-  }
-}
+```text
+harness_list(resource_type="vibe_app", params={space_id: "<space_id>"}, filters={include_all_owners: false}, page=0)
+harness_get(resource_type="vibe_app", resource_id="<app_id>", params={space_id: "<space_id>"})
+harness_execute(resource_type="vibe_app", action="versions", resource_id="<app_id>", params={space_id: "<space_id>", page: 0})
+harness_execute(resource_type="vibe_onboarding", action="status", resource_id="<onboarding_id>", params={space_id: "<space_id>", app_id: "<app_id>"})
 ```
 
-Pass this to `harness_execute`. The size must describe the actual ZIP; `size_bytes`, `content_type`, and `md5` are optional and nullable. Additional prepare fields are preserved for backend validation, as permitted by the OpenAPI. Preparation returns `projectId`, `sourceId`, and `upload`, including each file's `uploadUrl`, `method`, `headers`, and `expiresAt`. Upload the file bytes directly using that signed URL, method, and headers; preserve the URL exactly and do not add Harness credentials to the storage request. The prepare action does not read or upload local files.
+Use `vibe_app` actions for status summaries, versions, preview/production environments, and operation workflow status. Onboarding and deployment `status` responses include stage and step progress, actionable failure details, and `waiting_gate` (`publish`, `security`, or `null`). Their `logs` action requires `params.stage_key` and returns at most the last 200 lines with total and truncation metadata. `download_logs` returns the archive status, expiry, and signed link when available. The link is returned to the agent unchanged, but signed queries are redacted from client debug bodies and links are not included in audit events.
 
-After a successful upload, explicitly deploy:
+`complete_upload`, `detect_framework`, and app display-metadata updates are low-write operations and do not prompt; every other v2 write uses the existing confirmation flow, and app deletion is destructive. Every write is sent at most once by the client, including on conflicts, rate limits, server errors, and timeouts; the only exception is one re-read and second PUT after a config `stale_version`. Read-only mode blocks all writes. Create an app with `harness_create(resource_type="vibe_app", params={space_id: "<space_id>"}, body={name: "<name>"})`. It always sends `includeUpload: true` and `source: "zip"`, returning the app, source, initial version, and signed upload. The upload object has exactly `method`, `url`, `contentType`, and `expiresAt`; PUT the ZIP with that method and Content-Type, without Harness credentials or additional signed headers. Signed upload URLs are returned unchanged to the agent but are redacted from debug logs and excluded from audit events.
 
-```json
-{
-  "resource_type": "vibe_project",
-  "action": "deploy",
-  "resource_id": "<projectId returned by prepare>"
-}
+For coding-agent workflows, the client-side agent reads any existing workspace binding before creating an app. If `.harness/vibeapp.yaml` already exists, the agent asks before replacing it and sends no create on decline. After a successful create, the agent persists the returned binding at the Git project root so a later session can recover the workspace target:
+
+```yaml
+# .harness/vibeapp.yaml
+space_id: <space_id>
+app_id: <app_id>
+source_id: <source_id>
 ```
 
-For JSON imports, use the returned `id` instead. Deployment also accepts `body: {"project_id": "<Vibe app id>"}` or `params.app_id`; the API wire field is snake_case `project_id` even though prepare returns camelCase `projectId`. The generic tool's top-level `project_id` is a Harness scope identifier and is never used as the Vibe app id. Import and prepare create the app/source; neither starts deployment. Writes are not automatically retried, and deployment uses the existing high-risk confirmation policy.
+The agent creates `.harness/` if necessary and leaves `.gitignore` unchanged; the link contains only resource IDs and can be tracked or ignored under the user's existing Git policy. `space_id` selects the app's space-nested routes without depending on later org/project configuration, `app_id` identifies the app, and `source_id` identifies its stable source for future uploads. Do not add source-version or run IDs, account/org/project scope, URLs, credentials, or mutable app state. The MCP server does not read or write the workspace file, so this also works when the server is remote.
 
-Read progress with `harness_get(resource_type="vibe_app_lifecycle", resource_id="<Vibe app id>")`. It retains app URLs, execution stages, substeps, failures, log lines, and build-analyzer details. The `events` execute action accepts `resource_id` or `params.app_id` and consumes the SSE endpoint as a finite batch: up to 20 JSON events or five seconds after connection, with a 1 MiB response limit. These limits belong to the Vibe endpoint. The connection's `HARNESS_API_TIMEOUT_MS` also bounds connection and stream consumption together; expiration returns a timeout error. A completed batch returns `events` and `stop_reason` (`end`, `event_limit`, or `duration_limit`) and closes the stream. Neither initial connection failures nor broken streams are retried. Events are transient diffs with no documented replay cursor; use lifecycle get for an authoritative snapshot. Both lifecycle reads are available in read-only mode.
+For linked workspaces, agents always read the link before `prepare_upload`, `resume_upload`, or redeploy, even when every target ID is explicit. Prepare and resume fill missing space, app, and source IDs from the link and reject explicit mismatches with no upload write. If only `source_id` is missing, the agent validates the app and space with `vibe_app.get`, recovers `source.id`, and persists it back to the link while preserving the other IDs. A missing link file or insufficient app/space information requires clarification. Live-version redeploy uses only `app_id` and `space_id`, rejects explicit mismatches before confirmation with no deployment write, and does not take `source_id` as an input. Never guess from app or space listings.
+
+For another source version, use `prepare_upload`, or use `resume_upload` to select the newest `RECEIVING` version and obtain a fresh upload URL. `complete_upload` requires `READY` and returns `failureCode` and `failureMessage` when storage rejects the ZIP. `detect_framework` starts detection with one POST; while it is `PENDING`, poll the read-only `framework_status`. Pass the single detected framework to onboarding, or omit `framework` when detection fails or is ambiguous. Calling `detect_framework` again restarts a failed detection.
+
+Create onboarding with `harness_create(resource_type="vibe_onboarding", params={space_id: "<space_id>", app_id: "<app_id>", source_version_id: "<version_id>"}, body={configs: {default: {runtimeConfigs: {LOG_LEVEL: "info"}}}})`. Initial `configs` accept only `default`, `preview`, and `production`, with `appConfigs`, `runtimeConfigs`, and `runtimeSecrets` blocks. App config keys are `hpa`, `resources`, `replicas`, and `workloads`; runtime secrets are Harness references, never literal values. Invalid configs fail locally before any request. Initial configs are stored only on the first onboarding; later changes, including corrections after a failed run, require `vibe_app_config.update` rather than another onboarding create. A `PENDING_UPLOAD` response means onboarding has not started: make a separate identical create call after the upload is visible.
+
+When status reaches a publish or security gate, call `approve` or `reject` with `params.gate` set to `publish` or `security`. These use distinct approval routes and exact `APPROVED`/`REJECTED` decisions. Repeating the same decision is accepted by the API; the opposite decision returns `approval_already_decided`. Poll status after a decision because approval responses can be stale.
+
+Deploy a completed upload with `harness_execute(resource_type="vibe_app", action="deploy", resource_id="<app_id>", params={space_id: "<space_id>", source_version_id: "<version_id>"})`. Omit `source_version_id` to select the newest READY ZIP version or a Git source's current HEAD; MCP does not create Git-backed apps. An explicit source version on a Git app returns `source_type_mismatch`. When `started` is false, no new run is created: follow the returned `deploymentId`, or `onboardingId` from the version's first build. The client does not probe earlier runs or resubmit the write.
+
+`rollback` selects the previous successful version, while `harness_create(resource_type="vibe_deployment", params={space_id: "<space_id>", app_id: "<app_id>", workload_version_id: "<version_id>"}, body={})` deploys a chosen built version. Both use the current saved config, return a deployment to follow through `vibe_deployment.status`, and require their production gate to be approved explicitly. `pause`, `resume`, and `scale` immediately change the running app and also apply saved config changes to preview and production without an approval gate. Pause and resume use backend-managed scaling and discard custom HPA/replica overrides. These operations and `set_subdomain` return `workflow_id`; pass it to `vibe_app.workflow_status`. Scale accepts `SMALL`, `MEDIUM`, `LARGE`, or `XLARGE`. Subdomains are lowercase DNS labels of at most 26 characters.
+
+Update display metadata with `harness_update(resource_type="vibe_app", resource_id="<app_id>", params={space_id: "<space_id>"}, body={name: "<name>", description: ""})`; an empty description clears it. `harness_delete` requires destructive confirmation and archives the app, removing it and its source, workload, onboarding, and deployment records from normal reads. Version lists omit archived apps.
+
+Read environment config with `harness_get(resource_type="vibe_app_config", resource_id="<app_id>", params={space_id: "<space_id>", env: "production"})`; omit `env` to return an object whose `items` contain `default`, `preview`, and `production` in that order. The app’s primary workload is resolved automatically, and responses include its id, environment, revision, and all three config blocks.
+
+Save partial config updates separately with `harness_update(resource_type="vibe_app_config", resource_id="<app_id>", params={space_id: "<space_id>", env: "production"}, body={runtimeConfigs: {LOG_LEVEL: "debug"}, appConfigs: {hpa: {maxReplicas: 4}}, unset: ["REMOVE_ME"]})`. App config objects merge deeply, arrays and scalars replace, nested null deletes, and variables merge by name. `unset` deletes a variable in `default` and stores null in `preview` or `production`. Invalid blocks, literal secrets, unsafe integers, and null or blank default variables fail before any request. After ordinary confirmation, updates merge the requested delta into the latest saved config, so concurrent changes may be included. They preserve untouched keys and `VIBE_SAT_SECRET`, send the latest stored revision, and re-read and re-merge only once on `stale_version`; the prompt no longer binds the update to a prefetched config revision.
+
+A revisioned document or JSON Patch instead replaces the entire environment config: omitted blocks are removed, the prepared revision is required, and stale replacement fails without merging or retrying. Document `app_id` and `workload_id` must match the target app and resolved primary workload. Patch operations cannot edit `revision`, `app_id`, or `workload_id` metadata. This full-replacement path does not merge concurrent changes and starts no deployment.
+
+Redeploy the current live workload with `harness_execute(resource_type="vibe_deployment", action="redeploy", resource_id="<app_id>", params={space_id: "<space_id>"})`. The confirmation is ordinary and does not name a version or prefetch config evidence. After acceptance, MCP finds the live version across `totalPages` and sends one deployment POST with its `workloadVersionId`; if no version is live, it sends none. The backend snapshots saved config at deployment creation. Poll the returned deployment and complete any security and production approval gates. Each accepted call can start a new deployment; it is not a no-op or an idempotency guarantee. Saving config starts no deployment by itself. Chosen-version create and rollback also use saved config with gates; scale, pause, and resume apply saved config without an approval gate. Redeploying an unchanged source through `vibe_app.deploy` is a different operation.
+
+Vibe v2 errors include the API code, a code-specific recovery hint, and the request id. HTTP 400, 403, 404, and 409 responses are actionable tool errors; 5xx responses remain protocol errors after any permitted retries. App and run list rows have compact projections, and all read actions are allowed in `HARNESS_READ_ONLY=true` mode.
+
+#### Legacy removal
+
+The legacy `vibe_project` and `vibe_app_lifecycle` resources have been removed. Use `vibe_app`, `vibe_onboarding`, and `vibe_deployment` for apps in the current Vibe Mode UI.
 
 ### Feature Flags
 
@@ -1870,7 +1886,7 @@ In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARN
 | `chaos_component_variable`       |      | x   |        |        |        |                                                                              |
 | `chaos_input_set`                | x    | x   | x      | x      | x      |                                                                              |
 | `chaos_experiment_template`      | x    | x   | x      | x      | x      | `create_from_template`, `list_revisions`, `get_variables`, `get_yaml`, `compare_revisions` |
-| `chaos_probe`                    | x    | x   | x      |        | x      | `list_metadata`, `enable`, `verify`, `get_manifest`                          |
+| `chaos_probe`                    | x    | x   | x      |        | x      | `list_metadata`, `enable`, `verify`, `get_manifest`, `recommend_apm`, `list_apm_queries`, `create_apm`, `recommend_apm_comparator` |
 | `chaos_probe_in_run`             | x    |     |        |        |        |                                                                              |
 | `chaos_probe_template`           | x    | x   | x      | x      | x      | `get_variables`                                                              |
 | `chaos_infrastructure`           | x    | x   | x      | x      | x      |                                                                              |
@@ -2091,6 +2107,7 @@ Security exemption execute workflow:
 | `dora-metrics-review`          | Review DORA metrics (deployment frequency, change failure rate, MTTR, lead time) with Elite/High/Medium/Low classification and improvement recommendations                                                                                                                                                                                                                            | `teamRefId` (optional), `dateStart` (optional), `dateEnd` (optional)                                 |
 | `setup-gitops-application`     | Guide through onboarding a GitOps application — verify agent, cluster, repo, and create the application                                                                                                                                                                                                                                                                               | `agentId` (required), `projectId` (optional)                                                         |
 | `chaos-resilience-test`        | Design a chaos experiment to test service resilience with fault injection, probes, and expected outcomes                                                                                                                                                                                                                                                                              | `serviceName` (required), `projectId` (optional)                                                     |
+| `create-apm-probe`             | Start the `harness-chaos` APM probe authoring workflow                                                                                                                                                                                                               | `check` (optional), `projectId` (optional)                                                           |
 | `feature-flag-rollout`         | Plan and execute a progressive feature flag rollout across environments with safety gates                                                                                                                                                                                                                                                                                             | `flagIdentifier` (required), `projectId` (optional)                                                  |
 | `migrate-pipeline-to-template` | Analyze an existing pipeline and extract reusable stage/step templates from it                                                                                                                                                                                                                                                                                                        | `pipelineId` (required), `projectId` (optional)                                                      |
 | `delegate-health-check`        | Check delegate connectivity, health, token status, and troubleshoot infrastructure issues                                                                                                                                                                                                                                                                                             | `projectId` (optional)                                                                               |
@@ -2152,7 +2169,7 @@ Security exemption execute workflow:
 
 ## Toolset Filtering
 
-By default, 45 of 54 toolsets are enabled. Nine toolsets are opt-in and excluded from the defaults:
+By default, 44 of 54 toolsets are enabled. Ten toolsets are opt-in and excluded from the defaults:
 
 - **`investigations`** — AI-SRE investigations (findings, hypotheses, next actions, summary, Slack thread replies). Opt-in while the investigations feature is off for most accounts.
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
@@ -2163,6 +2180,7 @@ By default, 45 of 54 toolsets are enabled. Nine toolsets are opt-in and excluded
 - **`observability-evaluations`** — Scheduled production-telemetry evaluation rules. Opt-in because it depends on the deployed scoring control plane.
 - **`unified-search`** — Semantic search across every source search-service serves. Opt-in because the backend is not deployed on every cluster and is feature-flagged per account (see [Unified Search](#unified-search)).
 - **`registries-v3`** — Artifact Registry packages, versions and files, with their metadata. Opt-in for now so agents don't have to choose between the `registries` toolset's `artifact` / `artifact_version` and the `package` / `package_version` resources here, which describe the same data. The toolset name follows the API it calls; the resource types carry no version.
+- **`vibe`** — Vibe Mode v2 reads, onboarding, redeploys, app operations, and environment config. Opt-in until Vibe Mode reaches GA.
 
 ### Adding toolsets with `+` prefix
 
@@ -2254,7 +2272,7 @@ Available toolset names:
 | `deploys`               | deploy                                                                                                                                                                                                                                                                                          |
 | `runbooks`              | runbook, runbook_execution                                                                                                                                                                                                                                                                      |
 | `release-management`  | release_artifact_tracker_settings, release_artifact_tracker_service_mapping, release_changeset, release_artifact, release_process, release_process_blueprint, release_process_blueprint_input, release_process_execution, release_promotion, release_promotion_environment, release_process_input, release_activity, release_catalog, release_catalog_bundle, release_group, release_conflict, release_freeze, release, release_approval, release_report, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
-| `vibe`                | vibe_project, vibe_app_lifecycle |
+| `vibe` *(opt-in)*     | vibe_space, vibe_app, vibe_app_config, vibe_onboarding, vibe_deployment |
 | `timelines`           | activity_timeline |
 | `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype |
 
@@ -2274,8 +2292,8 @@ Available toolset names:
                           |
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
-                | 54 Toolsets (45 default) |
-                |  319 Resource Types|
+                | 54 Toolsets (44 default) |
+                |  317 Resource Types|
                  +--------+---------+
                           |
                  +--------v---------+
@@ -2417,6 +2435,7 @@ src/
     dora-metrics.ts                 # DevOps: DORA metrics review
     setup-gitops.ts                 # DevOps: GitOps application setup
     chaos-resilience.ts             # DevOps: chaos experiment design
+    create-apm-probe.ts             # DevOps: APM probe from connector + query recommendations
     feature-flag-rollout.ts         # DevOps: progressive flag rollout
     migrate-to-template.ts          # DevOps: extract templates from pipeline
     delegate-health.ts              # DevOps: delegate health check
