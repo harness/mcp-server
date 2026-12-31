@@ -21,6 +21,9 @@ export interface AppSecDispatchContext {
   enumKeys?: string[];
   currentCount?: number;
   periodDays?: number;
+  /** Client-side page window for list resources whose GraphQL query has no server-side paging. */
+  pageLimit?: number;
+  pageOffset?: number;
 }
 
 const dispatchContextMap = new WeakMap<object, AppSecDispatchContext>();
@@ -757,4 +760,199 @@ export function appsecDatatypeGetExtract(raw: unknown, input?: Record<string, un
     throw new HarnessApiError(`AppSec datatype "${id}" not found`, 404);
   }
   return list.items[0];
+}
+
+// ---------------------------------------------------------------------------
+// appsec_ast_auth_hook / appsec_ast_plugin / appsec_ast_red_agent extractors
+// ---------------------------------------------------------------------------
+
+function toStringList(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((v) => String(v).trim()).filter(Boolean);
+  if (typeof raw === "string" && raw.trim()) return raw.split(",").map((s) => s.trim()).filter(Boolean);
+  return [];
+}
+
+function scopeEnvironmentIds(scope: unknown): string[] {
+  if (!isRecord(scope) || !isRecord(scope.environmentScope)) return [];
+  const ids = scope.environmentScope.environmentIds;
+  return Array.isArray(ids) ? ids.filter((v): v is string => typeof v === "string") : [];
+}
+
+function pageItems<T>(items: T[], input?: Record<string, unknown>): T[] {
+  const ctx = getAppSecDispatchContext(input);
+  const offset = ctx.pageOffset ?? 0;
+  const limit = ctx.pageLimit ?? items.length;
+  return items.slice(offset, offset + limit);
+}
+
+function flattenAuthHook(row: Record<string, unknown>): Record<string, unknown> {
+  const hook = isRecord(row.astHookV2) ? row.astHookV2 : {};
+  return {
+    id: hook.id,
+    name: hook.name,
+    description: hook.description,
+    role: hook.role,
+    hookMode: hook.hookMode,
+    authMechanism: hook.authMechanismV2,
+    isDraft: hook.isDraft,
+    environmentIds: scopeEnvironmentIds(hook.scope),
+    lastTestStatus: row.astHookTestStatus ?? null,
+    createdBy: row.createdBy,
+  };
+}
+
+interface AmbiguousHookName {
+  name: string;
+  candidates: Array<{ id: unknown; name: unknown }>;
+}
+
+/**
+ * Resolve user-typed hook names, which are often partial. Per term
+ * (case-insensitive): an exact name wins; otherwise every hook whose name
+ * contains the term matches. A term resolving to more than one hook is
+ * reported as ambiguous so the agent can ask which one the user meant.
+ */
+function resolveHookNames(
+  hooks: Record<string, unknown>[],
+  names: string[],
+): { matched: Record<string, unknown>[]; unmatchedNames: string[]; ambiguousNames: AmbiguousHookName[] } {
+  const hits = new Set<Record<string, unknown>>();
+  const unmatchedNames: string[] = [];
+  const ambiguousNames: AmbiguousHookName[] = [];
+  for (const term of names) {
+    const needle = term.toLowerCase();
+    const named = hooks.filter((hook) => typeof hook.name === "string");
+    const exact = named.filter((hook) => String(hook.name).toLowerCase() === needle);
+    const found = exact.length > 0 ? exact : named.filter((hook) => String(hook.name).toLowerCase().includes(needle));
+    if (found.length === 0) unmatchedNames.push(term);
+    if (found.length > 1) {
+      ambiguousNames.push({ name: term, candidates: found.map((hook) => ({ id: hook.id, name: hook.name })) });
+    }
+    for (const hook of found) hits.add(hook);
+  }
+  return { matched: hooks.filter((hook) => hits.has(hook)), unmatchedNames, ambiguousNames };
+}
+
+function matchAuthHooks(raw: unknown, input?: Record<string, unknown>): {
+  matched: Record<string, unknown>[];
+  unmatchedNames: string[];
+  ambiguousNames: AmbiguousHookName[];
+} {
+  const data = unwrapAppSecGraphql(raw);
+  const root = isRecord(data.allAstHooksV2) ? data.allAstHooksV2 : {};
+  let matched = (Array.isArray(root.results) ? root.results : []).filter(isRecord).map(flattenAuthHook);
+
+  const ids = toStringList(input?.ids);
+  if (ids.length > 0) {
+    const idSet = new Set(ids);
+    matched = matched.filter((hook) => typeof hook.id === "string" && idSet.has(hook.id));
+  }
+
+  const names = toStringList(input?.names);
+  if (names.length === 0) return { matched, unmatchedNames: [], ambiguousNames: [] };
+  return resolveHookNames(matched, names);
+}
+
+export function appsecAuthHooksListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const { matched, unmatchedNames, ambiguousNames } = matchAuthHooks(raw, input);
+  return {
+    items: pageItems(matched, input),
+    total: matched.length,
+    ...(unmatchedNames.length > 0 ? { unmatched_names: unmatchedNames } : {}),
+    ...(ambiguousNames.length > 0 ? { ambiguous_names: ambiguousNames } : {}),
+  };
+}
+
+export function appsecAuthHookGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const id = String(input?.hook_id ?? input?.resource_id ?? "").trim();
+  const { matched } = matchAuthHooks(raw, { ids: [id] });
+  if (matched.length === 0) {
+    throw new HarnessApiError(`AppSec auth hook "${id}" not found`, 404);
+  }
+  return matched[0];
+}
+
+function flattenPlugin(plugin: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    name: plugin.name,
+    displayName: plugin.displayName,
+    category: plugin.categoryDisplayName ?? plugin.categoryName,
+    description: plugin.description,
+    tag: plugin.tag,
+    detectionType: plugin.detectionType,
+    readinessStatus: plugin.readinessStatus,
+    sourceType: plugin.sourceType,
+    vulnerabilityTypes: Array.isArray(plugin.potentialGeneratedVulnerabilityTypes)
+      ? plugin.potentialGeneratedVulnerabilityTypes
+      : [],
+  };
+  if (typeof plugin.id === "string" && plugin.id) out.id = plugin.id;
+  const environmentIds = scopeEnvironmentIds(plugin.pluginScope);
+  if (environmentIds.length > 0) out.environmentIds = environmentIds;
+  if (plugin.pluginDetails !== undefined && plugin.pluginDetails !== null) out.pluginDetails = plugin.pluginDetails;
+  return out;
+}
+
+function matchPlugins(raw: unknown, input?: Record<string, unknown>): Record<string, unknown>[] {
+  const data = unwrapAppSecGraphql(raw);
+  const root = isRecord(data.pluginOptions) ? data.pluginOptions : {};
+  let plugins = (Array.isArray(root.plugins) ? root.plugins : []).filter(isRecord);
+
+  const sourceType = typeof input?.source_type === "string" && input.source_type.trim()
+    ? input.source_type.trim().toUpperCase()
+    : undefined;
+  if (sourceType) {
+    plugins = plugins.filter((p) => typeof p.sourceType === "string" && p.sourceType.toUpperCase() === sourceType);
+  }
+
+  const category = typeof input?.category === "string" && input.category.trim()
+    ? input.category.trim().toLowerCase()
+    : undefined;
+  if (category) {
+    plugins = plugins.filter((p) =>
+      [p.categoryName, p.categoryDisplayName].some((c) => typeof c === "string" && c.toLowerCase().includes(category)),
+    );
+  }
+  return plugins.map(flattenPlugin);
+}
+
+export function appsecPluginsListExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const matched = matchPlugins(raw, input);
+  return { items: pageItems(matched, input), total: matched.length };
+}
+
+export function appsecPluginGetExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  const name = String(input?.plugin_name ?? input?.resource_id ?? "").trim();
+  const plugin = matchPlugins(raw).find((p) => p.name === name);
+  if (!plugin) {
+    throw new HarnessApiError(`AppSec plugin "${name}" not found`, 404);
+  }
+  return plugin;
+}
+
+export function appsecRedAgentCreateExtract(raw: unknown): unknown {
+  const data = unwrapAppSecGraphql(raw);
+  const created = isRecord(data.createRedAgent) ? data.createRedAgent : undefined;
+  if (!created || typeof created.id !== "string") {
+    throw new HarnessApiError("AppSec createRedAgent returned no red agent id", 502);
+  }
+  return { id: created.id, name: created.name };
+}
+
+function requireMutationSuccess(raw: unknown, field: string): void {
+  const data = unwrapAppSecGraphql(raw);
+  const result = isRecord(data[field]) ? data[field] : undefined;
+  if (!result || result.success !== true) {
+    throw new HarnessApiError(`AppSec ${field} reported success=false`, 502);
+  }
+}
+
+export function appsecRedAgentUpdateExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  requireMutationSuccess(raw, "updateRedAgent");
+  return { id: input?.red_agent_id, success: true };
+}
+
+export function appsecRedAgentDeleteExtract(raw: unknown, input?: Record<string, unknown>): unknown {
+  requireMutationSuccess(raw, "deleteRedAgents");
+  return { id: input?.red_agent_id, deleted: true };
 }

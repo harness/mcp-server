@@ -2170,7 +2170,7 @@ By default, 44 of 54 toolsets are enabled. Ten toolsets are opt-in and excluded 
 - **`investigations`** — AI-SRE investigations (findings, hypotheses, next actions, summary, Slack thread replies). Opt-in while the investigations feature is off for most accounts.
 - **`aicr`** — AI Code Review (reviews, findings, runs, gates, rules, conventions, settings). Opt-in until the gateway route is confirmed on every production environment.
 - **`ansible`** — Harness Ansible (inventories, playbooks, hosts, activity). Opt-in because it is project-scoped and adds concepts many users do not need.
-- **`appsec`** — Traceable Application & API Security (API inventory, OpenAPI specs, sample spans, sensitive data types, runtime threat activities, security events, AST scans, and inventory trends). Opt-in because it requires a dedicated `HARNESS_APPSEC_API_KEY` and targets `api.traceable.ai`.
+- **`appsec`** — Traceable Application & API Security (API inventory, OpenAPI specs, sample spans, sensitive data types, runtime threat activities, security events, AST scans, AST auth hooks and test plugins, inventory trends, and AST red agent create/update/delete). Opt-in because it requires a dedicated `HARNESS_APPSEC_API_KEY` and targets `api.traceable.ai`.
 - **`autonomous_work`** — Development Harness (autonomous work). Opt-in; see toolset description for scope.
 - **`ti`** — Test Intelligence (test results reported by CI test steps, via `test_case`). Opt-in until the gateway route to the TI service public API is confirmed on every production environment.
 - **`observability-evaluations`** — Scheduled production-telemetry evaluation rules. Opt-in because it depends on the deployed scoring control plane.
@@ -2270,7 +2270,7 @@ Available toolset names:
 | `release-management`  | release_artifact_tracker_settings, release_artifact_tracker_service_mapping, release_changeset, release_artifact, release_process, release_process_blueprint, release_process_blueprint_input, release_process_execution, release_promotion, release_promotion_environment, release_process_input, release_activity, release_catalog, release_catalog_bundle, release_group, release_conflict, release_freeze, release, release_approval, release_report, release_environment, release_execution_phase, release_execution_task, release_execution_task_comment, release_execution_event, release_execution_activity, release_input, release_execution_phase_input, release_execution_phase_output, release_execution_activity_input, release_execution_activity_output |
 | `vibe` *(opt-in)*     | vibe_space, vibe_app, vibe_app_config, vibe_onboarding, vibe_deployment |
 | `timelines`           | activity_timeline |
-| `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype |
+| `appsec` *(opt-in)*   | appsec_api, appsec_api_spec, appsec_api_span, appsec_entity, appsec_vulnerability, appsec_threat_activity, appsec_security_event, appsec_ast_scan, appsec_inventory_trend, appsec_datatype, appsec_ast_auth_hook, appsec_ast_plugin, appsec_ast_red_agent |
 
 
 ## Architecture
