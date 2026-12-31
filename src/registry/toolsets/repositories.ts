@@ -269,6 +269,18 @@ const FILE_CONTENT_LIST_PARAMS: ParamsSchema = {
       required: false,
       description: "If true, include directories in the listing as well as files.",
     },
+    {
+      name: "path",
+      required: false,
+      description:
+        "Directory prefix. Keeps that path and paths under it (src keeps src and src/index.ts). Applied before page and size. Code still returns the full tree; this filter runs here.",
+    },
+    {
+      name: "search_term",
+      required: false,
+      description:
+        "Case-insensitive substring matched against each path. Applied before page and size. Same field as harness_list search_term.",
+    },
   ],
 };
 
@@ -590,7 +602,7 @@ export const repositoriesToolset: ToolsetDefinition = {
       resourceType: "file_content",
       displayName: "File Content",
       description:
-        "File or directory content from a Harness Code repository. Get a path (omit path for repo root), list all paths at a ref, or execute action 'blame'. Omit git_ref to use the repository default branch.",
+        "File or directory content from a Harness Code repository. Get a path (omit path for repo root), list paths at a ref, or execute action 'blame'. List responses honor harness_list page and size (default 20, max 100); Code returns the full tree and this server slices it. Omit git_ref to use the repository default branch.",
       toolset: "repositories",
       scope: "account",
       scopeOptional: true,
@@ -604,6 +616,16 @@ export const repositoriesToolset: ToolsetDefinition = {
           name: "include_directories",
           description: "If true, include directories in the listing as well as files.",
           type: "boolean",
+        },
+        {
+          name: "path",
+          description:
+            "Directory prefix. Keeps that path and paths under it (src keeps src and src/index.ts). Applied before page and size.",
+        },
+        {
+          name: "search_term",
+          description:
+            "Case-insensitive substring matched against each path. Applied before page and size. Same field as harness_list search_term.",
         },
       ],
       deepLinkTemplate:
@@ -634,7 +656,7 @@ export const repositoriesToolset: ToolsetDefinition = {
           preflight: fileContentPreflight,
           responseExtractor: fileContentListExtract,
           description:
-            "List every file path at a git ref. Pass repo_id. Omit git_ref to use the default branch. Set include_directories=true to also return directories.",
+            "List file paths at a git ref, one page at a time. harness_list page and size bound the response (default 20, max 100) even though Code returns the full tree. path is a directory prefix; search_term is a case-insensitive substring. Both apply before paging. Pass repo_id. Omit git_ref to use the default branch. Set include_directories=true to also return directories. When _nextPageHint is set, total is larger than this page.",
         },
         get: {
           method: "GET",
