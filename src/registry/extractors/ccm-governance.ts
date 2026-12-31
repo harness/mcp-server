@@ -39,7 +39,13 @@ function compactRow(entries: Record<string, unknown>): Row {
 }
 
 function truncateText(value: unknown, max: number): unknown {
-  return typeof value === "string" && value.length > max ? `${value.slice(0, max)}…` : value;
+  if (typeof value !== "string" || value.length <= max) return value;
+  const before = value.charCodeAt(max - 1);
+  const after = value.charCodeAt(max);
+  const end =
+    before >= 0xd800 && before <= 0xdbff &&
+    after >= 0xdc00 && after <= 0xdfff ? max - 1 : max;
+  return `${value.slice(0, end)}…`;
 }
 
 function pageWindowNumber(v: unknown): number | undefined {
