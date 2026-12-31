@@ -130,7 +130,12 @@ export function requestPrincipalBinding(ctx: ServerContext): string {
   } else if (ctx.http?.authInfo?.clientId) {
     principal = `http:${ctx.http.authInfo.clientId}`;
   }
-  return `${ctx.mcpReq.method}\0${accountId}\0${principal}`;
+  // Effective default org/project (session or per-request header). A confirmation minted under one
+  // default scope must not be redeemable under another, or an approved write could land elsewhere.
+  // Deployment-level env defaults are process constants and need no binding.
+  const defaultOrg = creds?.defaultOrg?.trim() ?? "";
+  const defaultProject = creds?.defaultProject?.trim() ?? "";
+  return `${ctx.mcpReq.method}\0${accountId}\0${principal}\0${defaultOrg}\0${defaultProject}`;
 }
 
 /** Module-level auto-approve threshold (set via HARNESS_AUTO_APPROVE_RISK). */
