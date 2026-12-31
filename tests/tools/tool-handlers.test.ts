@@ -5576,6 +5576,7 @@ describe("approval prompt notes (confirmNote)", () => {
       "autostopping_rule.disable_dry_run", "autostopping_rule.enable_dry_run", "autostopping_rule.update",
       "autostopping_schedule.create", "autostopping_schedule.update",
       "chaos_loadtest.update",
+      "cost_commitment_recommendation.update", "cost_commitment_setup.create", "cost_commitment_setup.update",
       "cost_governance_enforcement.create", "cost_governance_enforcement.enable", "cost_governance_enforcement.update",
       "cost_governance_enforcement_recommendation.accept", "cost_governance_rule.dry_run", "cost_governance_rule.run",
       "file_metadata.create", "file_metadata.delete", "file_metadata.replace",
@@ -6081,5 +6082,208 @@ describe("pipeline_v1 scope via public handlers", () => {
     expect(create.isError).toBe(true);
     expect(del.isError).toBe(true);
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("commitment public read and write flows", () => {
+  const EC2 = "Amazon Elastic Compute Cloud - Compute";
+  const setupBody = {
+    cloud_account_id: "connector-1",
+    config: { total_coverage: 0.91 },
+    enabled: true,
+    dry_run_mode: true,
+    approval_mode: "manual",
+    service: EC2,
+  };
+
+  async function registerTools(server: ReturnType<typeof makeMcpServer>, client: HarnessClient) {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "ccm" }));
+    const { registerGetTool } = await import("../../src/tools/harness-get.js");
+    const { registerCreateTool } = await import("../../src/tools/harness-create.js");
+    const { registerUpdateTool } = await import("../../src/tools/harness-update.js");
+    const { registerExecuteTool } = await import("../../src/tools/harness-execute.js");
+    registerGetTool(server, registry, client);
+    registerCreateTool(server, registry, client, makeConfig());
+    registerUpdateTool(server, registry, client, makeConfig());
+    registerExecuteTool(server, registry, client, makeConfig());
+  }
+
+  it.each([
+    ["cost_commitment_setup", "connector-1", { service: EC2 }, "/v1/setup/connector-1"],
+    ["cost_commitment_inventory", "ri-1", { commitment_type: "ri" }, "/v2/inventory/ri/ri-1/detail"],
+    ["cost_commitment_recommendation", "123", { cloud_account_id: "connector-1" }, "/v1/approvals/usage/123"],
+  ])("maps resource_id to the primary identifier for %s", async (resourceType, resourceId, params, suffix) => {
+    const request = vi.fn().mockResolvedValue({ success: true, response: {} });
+    const server = makeMcpServer();
+    await registerTools(server, makeClient(request));
+    const result = await server.call("harness_get", { resource_type: resourceType, resource_id: resourceId, params });
+    expect(result.isError).toBeUndefined();
+    expect(request.mock.calls[0]![0].path).toBe(`/lw/co/api/accounts/test-account${suffix}`);
+  });
+
+  it("rejects conflicting setup services before prompting or sending", async () => {
+    const request = vi.fn();
+    const server = makeMcpServer("none");
+    await registerTools(server, makeClient(request));
+    const result = await server.call("harness_update", {
+      resource_type: "cost_commitment_setup",
+      resource_id: "connector-1",
+      params: { service: EC2 },
+      body: { ...setupBody, service: "Amazon Relational Database Service" },
+    });
+    expect(result.isError).toBe(true);
+    expect(result).not.toMatchObject({ resultType: "input_required" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rejects conflicting analytics services and canonicalizes matching casings through the public handler", async () => {
+    const request = vi.fn().mockResolvedValue({ success: true, response: {} });
+    const server = makeMcpServer("none");
+    await registerTools(server, makeClient(request));
+    const params = { aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30" };
+    const conflict = await server.call("harness_get", {
+      resource_type: "cost_commitment",
+      params: { ...params, body: { service: "Amazon Relational Database Service", Service: EC2 } },
+    });
+    expect(conflict.isError).toBe(true);
+    expect(conflict.content[0]?.text).toContain("body.Service must match");
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await server.call("harness_get", {
+      resource_type: "cost_commitment",
+      params: { ...params, body: { service: "Amazon Relational Database Service", Service: "Amazon Relational Database Service" } },
+    });
+    expect(result.isError).toBeUndefined();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]![0].body).toEqual({ service: "Amazon Relational Database Service" });
+  });
+
+  it("requires setup update service before prompting or sending", async () => {
+    const request = vi.fn();
+    const server = makeMcpServer("none");
+    await registerTools(server, makeClient(request));
+    const body = { ...setupBody } as Record<string, unknown>;
+    delete body.service;
+    const result = await server.call("harness_update", {
+      resource_type: "cost_commitment_setup",
+      resource_id: "connector-1",
+      body,
+    });
+    expect(result.isError).toBe(true);
+    expect(result).not.toMatchObject({ resultType: "input_required" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("previews every recommendation with server-prefetched SP and RI purchase details", async () => {
+    const events = [
+      {
+        id: 265808,
+        name: "Savings Plan Purchase",
+        category: "PurchaseSavingsPlan",
+        cloud_account_id: "connector-sp",
+        cloud_account_name: "production-sp",
+        potential_spend: 120,
+        potential_savings: 30,
+        metadata: {
+          "savings plan type": "ComputeSavingsPlans",
+          "aws service": "Amazon Elastic Compute Cloud - Compute",
+          "hourly spend": 4.5,
+          "purchase term year": 1,
+          "payment option": "No Upfront",
+        },
+      },
+      {
+        id: 265761,
+        name: "Reserved Instance Purchase",
+        category: "PurchaseReservation",
+        cloud_account_id: "connector-ri",
+        potential_spend: 300,
+        potential_savings: 90,
+        metadata: {
+          target_ri: { instance_type: "m7i.large", region: "us-east-1", platform: "Linux/UNIX", tenancy: "default", instances: 2 },
+        },
+      },
+    ];
+    const request = vi.fn().mockImplementation((options) => {
+      if (String(options.path).includes("/v2/approvals/list")) {
+        return Promise.resolve({ success: true, response: { events, total: events.length, pages: 1 } });
+      }
+      return Promise.resolve({ success: true, response: {} });
+    });
+    const server = makeMcpServer("none");
+    await registerTools(server, makeClient(request));
+    const actions = [
+      { id: 265808, status: "APPROVED", term_seconds: 31536000, payment_option: "No Upfront" },
+      { id: 265761, status: "APPROVED" },
+      { id: 265809, status: "REJECTED" },
+      { id: 265810, status: "REJECTED" },
+      { id: 265811, status: "REJECTED" },
+      { id: 265812, status: "REJECTED" },
+      { id: 265813, status: "REJECTED" },
+    ];
+    const result = await server.call("harness_execute", {
+      resource_type: "cost_commitment_recommendation",
+      action: "update",
+      body: { actions },
+    });
+    expect(result).toMatchObject({ resultType: "input_required" });
+    const message = confirmationMessage(result);
+    for (const text of [
+      "265808", "265761", "265809", "265810", "265811", "265812", "265813",
+      "ComputeSavingsPlans", "hourly_spend=4.5", "purchase_term_years=1",
+      "instance_type=m7i.large", "region=us-east-1", "platform=Linux/UNIX", "instances=2",
+      "selected term_seconds=31536000", "selected payment_option=No Upfront", "not atomic",
+    ]) {
+      expect(message).toContain(text);
+    }
+    expect(message).not.toContain("and 2 more");
+    expect(request.mock.calls.filter(([options]) => String(options.path).includes("/v1/approvals/update"))).toHaveLength(0);
+  });
+
+  it("does not send recommendation approval when declined", async () => {
+    const request = vi.fn().mockResolvedValue({ success: true, response: { events: [] } });
+    const server = makeMcpServer("decline");
+    await registerTools(server, makeClient(request));
+    const result = await server.call("harness_execute", {
+      resource_type: "cost_commitment_recommendation",
+      action: "update",
+      body: { actions: [{ id: 265761, status: "APPROVED" }] },
+    });
+    expect(result.isError).toBe(true);
+    expect(request.mock.calls.filter(([options]) => String(options.path).includes("/v1/approvals/update"))).toHaveLength(0);
+  });
+
+  it("rejects an empty approval batch before confirmation or network I/O", async () => {
+    const request = vi.fn();
+    const server = makeMcpServer("none");
+    await registerTools(server, makeClient(request));
+    const result = await server.call("harness_execute", {
+      resource_type: "cost_commitment_recommendation",
+      action: "update",
+      body: { actions: [] },
+    });
+    expect(result.isError).toBe(true);
+    expect(result).not.toMatchObject({ resultType: "input_required" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["harness_create", { resource_type: "cost_commitment_setup", body: setupBody }],
+    ["harness_update", { resource_type: "cost_commitment_setup", resource_id: "connector-1", body: setupBody }],
+    ["harness_execute", { resource_type: "cost_commitment_recommendation", action: "update", body: { actions: [{ id: 1, status: "APPROVED" }] } }],
+  ])("sends %s once with do_not_retry after a transient failure", async (tool, args) => {
+    const request = vi.fn().mockImplementation((options) => {
+      if (String(options.path).includes("/v2/approvals/list")) {
+        return Promise.resolve({ success: true, response: { events: [] } });
+      }
+      return Promise.reject(new Error("temporary failure"));
+    });
+    const server = makeMcpServer("accept");
+    await registerTools(server, makeClient(request));
+    const result = await server.call(tool, args);
+    expect(result.isError).toBe(true);
+    const writes = request.mock.calls.filter(([options]) => !String(options.path).includes("/v2/approvals/list"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]![0]).toMatchObject({ retryPolicy: "do_not_retry" });
   });
 });

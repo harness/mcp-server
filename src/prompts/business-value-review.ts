@@ -84,7 +84,8 @@ Use the same review window (\`REVIEW_START\`/\`REVIEW_END\`), passed as **YYYY-M
 - params={aspect: "coverage", start_date, end_date} → % of eligible compute covered (on-demand % gap).
 - params={aspect: "utilisation", start_date, end_date} → RI/SP utilization %. Benchmark ≥ 80%.
 - params={aspect: "savings", start_date, end_date} → realized commitment savings (annualize).
-- params={aspect: "analysis", start_date, end_date} → spend detail. **Scope caveat: this MCP's cost_commitment defaults to AWS EC2 (Amazon Elastic Compute Cloud – Compute) and does not expose a service selector, so treat these figures as EC2-only.** Do NOT report RDS or ElastiCache coverage/gap numbers or apply a fixed RI-discount percentage — those are not returned by the API here. Report the EC2 on-demand % gap from the actual response; if you want to flag RDS/ElastiCache as a qualitative expansion opportunity, do so without inventing dollar figures.
+- params={aspect: "analysis", start_date, end_date} → spend detail.
+- **Service scope:** calls default to AWS EC2 (Amazon Elastic Compute Cloud - Compute). To analyze another supported service, include body: { service: "<service>" } inside params on every commitment call and keep that service consistent; without an explicit service, treat the figures as EC2-only. Do NOT report RDS or ElastiCache coverage/gap numbers unless you actually queried that service, and never apply a fixed RI-discount percentage. Report the on-demand % gap from the actual response without inventing dollar figures.
 - If any commitment call returns an auth/licensing error, note "Commitment Orchestrator not licensed / no data" and move on.
 
 ### Step 5 — Recommendations & savings
@@ -113,7 +114,7 @@ Score each of the 7 dimensions **1 (Crawl) / 2 (Walk) / 3 (Run)** using ONLY the
 | visibility | Inform | Perspectives only, no categories | Cost categories deployed (≥1 mapping) | All BUs have perspectives + categories, 4+ clouds |
 | allocation | Inform | Allocated < 50% | Allocated 50–79% | Allocated ≥ 80% |
 | tooling | Inform | Manual/Excel reporting | Some dashboards + API use | Fully automated dashboards, no Excel |
-| commitment_strategy | Optimize | CO enabled, EC2 < 50% coverage | EC2 50–89% covered | EC2 ≥ 90% coverage, utilization > 80% (score from EC2 data only — RDS/ElastiCache not measurable via MCP) |
+| commitment_strategy | Optimize | CO enabled, < 50% coverage | 50–89% covered | ≥ 90% coverage, utilization > 80% (score from service-specific data; EC2 is the default and services must not be mixed) |
 | anomaly_detection | Optimize | Budgets exist, no anomaly rules | Anomaly detection enabled, alerts firing | Active rules + response process, zero unreviewed anomalies |
 | optimization | Optimize | Recommendations exist, none actioned | Some recs actioned / AutoStopping piloted | Continuous optimization, > 50% recs actioned |
 | accountability | Operate | No chargeback | Partial chargeback | Cost per BU/product with active chargeback |
@@ -132,7 +133,7 @@ Output a single markdown document with this structure:
 
 **II. CCM Module Deep Dive** — one subsection each, using a Metric / Benchmark / Current table:
   1. Cost Visibility & Allocation
-  2. Commitment Orchestration (EC2 coverage + RI/SP utilization; RDS/ElastiCache only as qualitative expansion notes — no fabricated figures)
+  2. Commitment Orchestration (coverage + RI/SP utilization for each explicitly selected service; EC2 by default — no fabricated figures)
   3. Recommendations & Optimization
   4. Anomaly Detection
   5. Cost Allocation & Accountability (chargeback coverage)

@@ -2,7 +2,7 @@
 
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fharness%2Fmcp-server.svg)](https://mcptoplist.com/server/glama%2Fharness%2Fmcp-server)
 
-An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 313 resource types.
+An MCP (Model Context Protocol) server that gives AI agents full access to the Harness.io platform through 11 consolidated tools and 317 resource types.
 
 ## Why Use This MCP Server
 
@@ -10,7 +10,7 @@ Most MCP servers map one tool per API endpoint. For a platform as broad as Harne
 
 This server is built differently:
 
-- **11 tools, 313 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
+- **11 tools, 317 resource types.** A registry-based dispatch system routes `harness_list`, `harness_get`, `harness_create`, etc. to any Harness resource — pipelines, services, environments, orgs, projects, feature flags, cost data, and more. The LLM picks from 11 tools instead of hundreds.
 - **Full platform coverage.** 44 default toolsets spanning CI/CD, GitOps, Feature Flags, Cloud Cost Management, Security Testing, Chaos Engineering, Database DevOps, Internal Developer Portal, Software Supply Chain, Infrastructure as Code Management, Release Management, Governance, Service Overrides, Knowledge Graph, and more. Opt-in Ansible and observability-evaluation coverage is available when needed.
 - **Multi-project workflows out of the box.** Agents discover organizations and projects dynamically — no hardcoded env vars needed. Ask "show failed executions across all projects" and the agent can navigate the full account hierarchy.
 - **37 prompt templates.** Pre-built prompts for common workflows: learn Harness from official CI, CD, and STO docs, build & deploy apps end-to-end, debug failed pipelines, review DORA metrics, triage vulnerabilities, optimize cloud costs, audit access control, plan feature flag rollouts, review pull requests, approve pending pipelines, and more.
@@ -1336,7 +1336,7 @@ Harness pipelines can be stored in three ways:
 
 ## Resource Types
 
-313 resource types organized across 44 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
+317 resource types organized across 44 toolsets. Each resource type supports a subset of CRUD operations and optional execute actions.
 
 ### Platform
 
@@ -1939,7 +1939,11 @@ In single-user/self-hosted mode, legacy-mode auth uses a Bearer token from `HARN
 | `cost_filter_value`          | x    |     |        |        |        |                                                                                |
 | `cost_recommendation_stats`  |      | x   |        |        |        |                                                                                |
 | `cost_recommendation_detail` |      | x   |        |        |        |                                                                                |
-| `cost_commitment`            |      | x   |        |        |        |                                                                                |
+| `cost_commitment`            |      | x   |        |        |        | `landing`                                                                    |
+| `cost_commitment_setup`      |      | x   | x      | x      |        | `config`, `list_master_accounts`, `instance_types`, `filters`, `cost_coverage` |
+| `cost_commitment_inventory`  | x    | x   |        |        |        | `overview`, `filters`                                                        |
+| `cost_commitment_recommendation` | x | x   |        |        |        | `update`, `overview`                                                         |
+| `cost_commitment_event`      | x    |     |        |        |        | `renewal_events`, `ri_recommendation_schedule`                               |
 | `ai_budget`                  | x    | x   | x      | x      | x      |                                                                                |
 | `ai_budget_overview`         |      | x   |        |        |        |                                                                                |
 | `ai_budget_consumption`      | x    |     |        |        |        |                                                                                |
@@ -2118,7 +2122,7 @@ Security exemption execute workflow:
 | ------------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `optimize-costs`                | Analyze cloud cost data, surface recommendations and anomalies, prioritized by potential savings         | `projectId` (optional)                             |
 | `cloud-cost-breakdown`          | Deep-dive into cloud costs by service, environment, or cluster with trend analysis and anomaly detection | `perspectiveId` (optional), `projectId` (optional) |
-| `commitment-utilization-review` | Analyze reserved instance and savings plan utilization to find waste and optimize commitments            | `projectId` (optional)                             |
+| `commitment-utilization-review` | Analyze reserved instance and savings plan utilization to find waste and optimize commitments            | `projectId` (optional), `startDate` (optional), `endDate` (optional) |
 | `cost-anomaly-investigation`    | Investigate cost anomalies — determine root cause, impacted resources, and remediation                   | `projectId` (optional)                             |
 | `rightsizing-recommendations`   | Review and prioritize rightsizing recommendations, optionally create Jira or ServiceNow tickets          | `projectId` (optional), `minSavings` (optional)    |
 
@@ -2240,7 +2244,7 @@ Available toolset names:
 | `feature-flags`         | fme_workspace, fme_environment, fme_feature_flag, fme_feature_flag_definition, fme_rollout_status, fme_rule_based_segment, fme_rule_based_segment_definition, fme_traffic_type, fme_sdk_api_key, fme_identity, fme_standard_segment, fme_segment_keys, fme_segment, fme_segment_definition, fme_metric, fme_event_type, fme_impression, fme_event, fme_experiment, fme_experiment_settings, fme_experiment_alerting, fme_experiment_result, fme_change_request                       |
 | `gitops`                | gitops_agent, gitops_agent_metrics, gitops_argo_project, gitops_app_project_mapping, gitops_autocreate_log, gitops_application, gitops_cluster, gitops_repository, gitops_applicationset, gitops_repo_credential, gitops_app_event, gitops_pod_log, gitops_managed_resource, gitops_resource_action, gitops_dashboard, gitops_app_resource_tree, gitops_cluster_link |
 | `chaos`                 | chaos_experiment, chaos_experiment_run, chaos_experiment_variable, chaos_component_variable, chaos_input_set, chaos_experiment_template, chaos_probe, chaos_probe_in_run, chaos_probe_template, chaos_infrastructure, chaos_k8s_infrastructure, chaos_enabled_infrastructure, chaos_environment, chaos_hub, chaos_hub_fault, chaos_fault, chaos_fault_template, chaos_fault_experiment_run, chaos_action, chaos_action_template, chaos_loadtest, chaos_loadtest_run, chaos_service, custom_service, chaos_application_map, discovered_agent, discovered_namespace, discovered_service, discovered_network_map, chaos_guard_condition, chaos_guard_rule, chaos_recommendation, chaos_onboarding, chaos_pipeline_onboarding, chaos_risk, chaos_dr_test, scanned_risk, chaos_risk_rule, chaos_risk_scan, chaos_dashboard, chaos_image_registry |
-| `ccm`                   | cost_perspective, cost_perspective_folder, cost_breakdown, cost_timeseries, cost_summary, cost_recommendation, cost_anomaly, cost_anomaly_drilldown, cost_anomaly_summary, cost_budget, cost_budget_variance, cost_budget_group, cost_category, cost_account_overview, cost_filter_value, cost_recommendation_filter, cost_recommendation_count, cost_recommendation_stats, cost_recommendation_detail, cost_commitment, unit_metric, ai_budget, ai_budget_overview, ai_budget_consumption, ai_budget_override_request, cost_governance_rule, cost_governance_rule_set, cost_governance_enforcement, cost_governance_enforcement_recommendation, cost_governance_evaluation, cost_governance_alert, autostopping_rule, autostopping_load_balancer, autostopping_schedule |
+| `ccm`                   | cost_perspective, cost_perspective_folder, cost_breakdown, cost_timeseries, cost_summary, cost_recommendation, cost_anomaly, cost_anomaly_drilldown, cost_anomaly_summary, cost_budget, cost_budget_variance, cost_budget_group, cost_category, cost_account_overview, cost_filter_value, cost_recommendation_filter, cost_recommendation_count, cost_recommendation_stats, cost_recommendation_detail, cost_commitment, cost_commitment_setup, cost_commitment_inventory, cost_commitment_recommendation, cost_commitment_event, unit_metric, ai_budget, ai_budget_overview, ai_budget_consumption, ai_budget_override_request, cost_governance_rule, cost_governance_rule_set, cost_governance_enforcement, cost_governance_enforcement_recommendation, cost_governance_evaluation, cost_governance_alert, autostopping_rule, autostopping_load_balancer, autostopping_schedule |
 | `sei`                   | sei_metric, sei_productivity_metric, sei_dora_metric, sei_team, sei_team_detail, sei_org_tree, sei_org_tree_detail, sei_business_alignment, sei_ai_usage, sei_ai_adoption, sei_ai_impact, sei_ai_raw_metric                                                                                     |
 | `scs`                   | scs_artifact_source, artifact_security, scs_artifact_component, scs_component_search, scs_component_dependencies, scs_artifact_remediation, scs_chain_of_custody, scs_compliance_result, scs_bom_violation, code_repo_security, scs_component_remediation, scs_remediation_pr, scs_auto_pr_config, scs_component_enrichment, scs_component_vulnerability, scs_oss_risk_summary, scs_project_security_overview, scs_sbom_drift, scs_component_drift, scs_sbom |
 | `evidence-vault`        | attestation                                                                                                                                                                                                                                                                                     |
@@ -2289,7 +2293,7 @@ Available toolset names:
                  +--------v---------+
                 |    Registry       |  <-- Declarative resource definitions
                 | 54 Toolsets (44 default) |
-                |  313 Resource Types|
+                |  317 Resource Types|
                  +--------+---------+
                           |
                  +--------v---------+

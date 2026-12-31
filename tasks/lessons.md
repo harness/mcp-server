@@ -1,5 +1,9 @@
 # Lessons Learned
 
+## Lightwing Service Defaults Must Respect Both JSON Casings
+- **Issue**: The legacy commitment body builder added `Service` even when the caller supplied `service`; Go's case-insensitive JSON decoding could then apply the EC2 default after the caller's value.
+- **Rule**: When preserving a legacy default, check both wire spellings and never emit duplicate case variants of the same backend field.
+
 ## Nested File Paths Must Keep Slashes
 - **Issue**: Registry `pathParams` run `encodeURIComponent` on the whole file path, so `src/index.ts` became `src%2Findex.ts` and the content API 404'd. Empty `path` was also treated as unset, so `harness_get` mapped `resource_id` onto it. List deep links need `{filePath}` on items; a custom `compactItem` that drops `openInHarness` strips those links in `harness_list`.
 - **Fix**: `pathBuilder` encodes each path segment and allows `/content` with no extra path. Treat `input[field] === undefined` (not falsy) when mapping `resource_id`. Stamp `filePath` in the list extractor and keep `openInHarness` in `compactItem`.
