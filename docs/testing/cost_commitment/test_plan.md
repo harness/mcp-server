@@ -27,7 +27,7 @@
 | TC-cco-009 | Deep Link | Verify deep link in response | `harness_get(resource_type="cost_commitment", params={aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30"})` | Response includes deep link to `/ng/account/{accountId}/ce/commitment-orchestration` |
 | TC-cco-010 | Edge | Coverage when no commitments exist | `harness_get(resource_type="cost_commitment", params={aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30"})` | Returns empty or zero-value coverage |
 | TC-cco-011 | Error | Attempt list operation (not supported) | `harness_list(resource_type="cost_commitment")` | Returns error indicating list is not supported |
-| TC-cco-012 | Error | Conflicting service casings | `harness_get(resource_type="cost_commitment", params={aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30"}, body={service: "Amazon Relational Database Service", Service: "Amazon Elastic Compute Cloud - Compute"})` | Rejects the conflict before request I/O |
+| TC-cco-012 | Error | Conflicting service casings | `harness_get(resource_type="cost_commitment", params={aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30", body: {service: "Amazon Relational Database Service", Service: "Amazon Elastic Compute Cloud - Compute"}})` | Rejects the conflict before request I/O |
 
 ## Notes
 - `start_date` and `end_date` are required YYYY-MM-DD query parameters for every analytics get.
@@ -36,4 +36,5 @@
 - V2 coverage, savings, spend, and utilisation aspects map to their corresponding `/v2` routes.
 - `landing` returns the fixed last-30-days account summary without a request body.
 - Body service defaults to EC2. Legacy `Service` input is normalized to `service`; matching duplicate inputs emit one field and conflicting values are rejected.
+- For `harness_get`, pass the filter object as `params.body`; a top-level `body` argument is not part of the tool's public input schema.
 - Deep link: `/ng/account/{accountId}/ce/commitment-orchestration`

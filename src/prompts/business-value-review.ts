@@ -85,7 +85,7 @@ Use the same review window (\`REVIEW_START\`/\`REVIEW_END\`), passed as **YYYY-M
 - params={aspect: "utilisation", start_date, end_date} → RI/SP utilization %. Benchmark ≥ 80%.
 - params={aspect: "savings", start_date, end_date} → realized commitment savings (annualize).
 - params={aspect: "analysis", start_date, end_date} → spend detail.
-- **Service scope:** calls default to AWS EC2 (Amazon Elastic Compute Cloud - Compute). To analyze another supported service, pass body={service: "<service>"} on every commitment call and keep that service consistent; without an explicit service, treat the figures as EC2-only. Do NOT report RDS or ElastiCache coverage/gap numbers unless you actually queried that service, and never apply a fixed RI-discount percentage. Report the on-demand % gap from the actual response without inventing dollar figures.
+- **Service scope:** calls default to AWS EC2 (Amazon Elastic Compute Cloud - Compute). To analyze another supported service, include body: { service: "<service>" } inside params on every commitment call and keep that service consistent; without an explicit service, treat the figures as EC2-only. Do NOT report RDS or ElastiCache coverage/gap numbers unless you actually queried that service, and never apply a fixed RI-discount percentage. Report the on-demand % gap from the actual response without inventing dollar figures.
 - If any commitment call returns an auth/licensing error, note "Commitment Orchestrator not licensed / no data" and move on.
 
 ### Step 5 — Recommendations & savings

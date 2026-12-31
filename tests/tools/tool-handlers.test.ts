@@ -6143,8 +6143,7 @@ describe("commitment public read and write flows", () => {
     const params = { aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30" };
     const conflict = await server.call("harness_get", {
       resource_type: "cost_commitment",
-      params,
-      body: { service: "Amazon Relational Database Service", Service: EC2 },
+      params: { ...params, body: { service: "Amazon Relational Database Service", Service: EC2 } },
     });
     expect(conflict.isError).toBe(true);
     expect(conflict.content[0]?.text).toContain("body.Service must match");
@@ -6152,8 +6151,7 @@ describe("commitment public read and write flows", () => {
 
     const result = await server.call("harness_get", {
       resource_type: "cost_commitment",
-      params,
-      body: { service: "Amazon Relational Database Service", Service: "Amazon Relational Database Service" },
+      params: { ...params, body: { service: "Amazon Relational Database Service", Service: "Amazon Relational Database Service" } },
     });
     expect(result.isError).toBeUndefined();
     expect(request).toHaveBeenCalledOnce();

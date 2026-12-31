@@ -307,7 +307,7 @@ describe("business-value-review prompt", () => {
     const text = (result.messages[0].content as { type: string; text: string }).text;
 
     expect(text).toContain("calls default to AWS EC2");
-    expect(text).toContain('body={service: "<service>"}');
+    expect(text).toContain('body: { service: "<service>" } inside params');
     expect(text).toContain("treat the figures as EC2-only");
     expect(text).toContain("Do NOT report RDS or ElastiCache");
     expect(text).not.toContain("does not expose a service selector");

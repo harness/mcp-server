@@ -47,7 +47,7 @@ describe("commitment-utilization-review prompt", () => {
       expect(text).toContain(`params={aspect: "${aspect}", start_date: "2026-10-01", end_date: "2026-10-31"}`);
     }
     expect(text).toContain("Commitment data is account-scoped");
-    expect(text).toContain('body={service: "<service>"}');
+    expect(text).toContain('body: { service: "<service>" } inside params');
     expect(text).not.toContain("project_id=");
   });
 

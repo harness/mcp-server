@@ -662,7 +662,7 @@ const commitmentResource: ResourceDefinition = {
       bodyBuilder: commitmentFilterBody,
       bodySchema: FILTER_BODY_SCHEMA,
       responseExtractor: lwActionExtract,
-      description: "Get analytics by aspect. analysis means spend detail. Pagination and sorting apply only to SP/RI coverage rows; is_hour applies to coverage_overview; net_amortized applies to spend views.",
+      description: "Get analytics by aspect. analysis means spend detail. Pass AutoCudAPIFilter filters as params.body. Pagination and sorting apply only to SP/RI coverage rows; is_hour applies to coverage_overview; net_amortized applies to spend views.",
       paramsSchema: {
         fields: [
           {

@@ -48,7 +48,7 @@ export function registerCommitmentUtilizationPrompt(server: McpServer): void {
 
 Commitment data is account-scoped; projectId does not filter Lightwing results.
 Review window: ${window.startDate} through ${window.endDate} (an explicit trailing-30-day window unless startDate/endDate were supplied).
-All calls default to AWS EC2. To analyze another supported service, pass body={service: "<service>"} consistently on every call; use harness_describe for valid services.
+All calls default to AWS EC2. To analyze another supported service, include body: { service: "<service>" } inside params on every call; use harness_describe for valid services.
 
 Steps:
 1. **Coverage analysis**: Call harness_get with resource_type="cost_commitment", params={aspect: "coverage", start_date: "${window.startDate}", end_date: "${window.endDate}"} to see what percentage of compute is covered by commitments
