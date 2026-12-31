@@ -128,9 +128,12 @@ function validateService(value: unknown, allowed: readonly string[] = SERVICES):
 }
 
 function validateServiceLocations(input: Readonly<Input>, body: Readonly<Body>, allowed: readonly string[] = SERVICES): void {
-  validateService(input.service, allowed);
-  validateService(body.service, allowed);
-  validateService(body.Service, allowed);
+  const values = [input.service, body.service, body.Service];
+  for (const value of values) validateService(value, allowed);
+  const provided = values.filter((value) => value !== undefined);
+  if (provided.some((value) => value !== provided[0])) {
+    throw new Error("service in params, body.service, and body.Service must match when more than one is provided");
+  }
 }
 
 function validateStringArray(value: unknown, field: string): void {
@@ -177,9 +180,20 @@ function validateFilterBody(body: Readonly<Body>): void {
   validatePagination(body.pagination);
 }
 
+function canonicalServiceFields(body: Readonly<Body>): Body {
+  const canonical = { ...body };
+  if (canonical.service === undefined && canonical.Service !== undefined) canonical.service = canonical.Service;
+  delete canonical.Service;
+  return canonical;
+}
+
+function canonicalServiceBody(input: Input): Body {
+  return canonicalServiceFields(bodyOf(input));
+}
+
 function commitmentFilterBody(input: Input): Body {
-  const body = { ...bodyOf(input) };
-  if (body.Service === undefined && body.service === undefined) body.Service = DEFAULT_SERVICE;
+  const body = canonicalServiceBody(input);
+  if (body.service === undefined) body.service = DEFAULT_SERVICE;
   return body;
 }
 
@@ -195,7 +209,7 @@ const OPTIONAL_DATE_PARAMS = DATE_PARAMS.map((field) => ({ ...field, required: f
 const COMMITMENT_TYPE_PARAM = { name: "commitment_type", required: true, description: "Commitment kind: ri or sp" };
 
 const FILTER_BODY_FIELDS: BodySchema["fields"] = [
-  { name: "service", type: "string", required: false, description: "Cloud service; defaults to EC2", enum: SERVICES },
+  { name: "service", type: "string", required: false, description: "Cloud service; defaults to EC2. Legacy Service input is normalized to service; conflicting service locations are rejected", enum: SERVICES },
   { name: "instance_families", type: "array", required: false, description: "Instance families to include", itemType: "string" },
   { name: "regions", type: "array", required: false, description: "Cloud regions to include", itemType: "string" },
   { name: "account_ids", type: "array", required: false, description: "Provider account IDs", itemType: "string" },
@@ -265,9 +279,9 @@ function validateSetupWriteInput(input: Readonly<Input>, requireService: boolean
   if (fromParams === undefined && fromBody === undefined) throw new Error("cloud_account_id is required");
   if (fromParams !== undefined && fromBody !== undefined && fromParams !== fromBody) throw new Error("cloud_account_id in params and body must match");
   cloudAccountID({ cloud_account_id: fromParams ?? fromBody });
-  if (input.service !== undefined && body.service !== undefined && input.service !== body.service) throw new Error("service in params and body must match");
-  if (requireService && input.service === undefined && body.service === undefined) throw new Error("service is required for setup update");
-  validateService(input.service ?? body.service ?? DEFAULT_SERVICE);
+  validateServiceLocations(input, body);
+  const service = input.service ?? body.service ?? body.Service;
+  if (requireService && service === undefined) throw new Error("service is required for setup update");
   if (requireService && body.approval_mode === undefined) throw new Error("approval_mode is required for setup update");
   if (body.approval_mode !== undefined && body.approval_mode !== "auto" && body.approval_mode !== "manual") throw new Error("approval_mode must be auto or manual");
   if (!isObject(body.config)) throw new Error("config is required and must be an object");
@@ -310,7 +324,7 @@ function validateSetupWriteInput(input: Readonly<Input>, requireService: boolean
     validateStringArray(notification.email_list, "notification.email_list");
     validateBoolean(notification.purchase_notifications_enabled, "notification.purchase_notifications_enabled");
     validateBoolean(notification.recommendations_notifications_enabled, "notification.recommendations_notifications_enabled");
-    validateService(notification.service);
+    validateServiceLocations({}, notification);
     if (notification.sp_notif_range !== undefined) {
       const range = finiteNumber(notification.sp_notif_range, "notification.sp_notif_range");
       if (!Number.isInteger(range) || range < 0 || range > 30) throw new Error("notification.sp_notif_range must be an integer from 0 through 30");
@@ -335,10 +349,11 @@ function validateSetupWriteInput(input: Readonly<Input>, requireService: boolean
 
 function setupWriteBody(input: Input): Body {
   validateSetupWriteInput(input, false);
-  const body = { ...bodyOf(input) };
+  const body = canonicalServiceBody(input);
   for (const field of ["id", "account_id", "created_at", "updated_at"]) delete body[field];
   body.cloud_account_id = cloudAccountID({ cloud_account_id: input.cloud_account_id ?? body.cloud_account_id });
   if (body.service === undefined && input.service !== undefined) body.service = input.service;
+  if (isObject(body.notification)) body.notification = canonicalServiceFields(body.notification);
   return body;
 }
 
@@ -429,15 +444,15 @@ const INVENTORY_LIST_FILTERS: FilterFieldSpec[] = [
 ];
 
 function inventoryOverviewBody(input: Input): Body {
-  const body = { ...bodyOf(input) };
+  const body = canonicalServiceBody(input);
   copyPresent(body, input, INVENTORY_FILTER_FIELDS);
   if (input.search_term !== undefined) body.query = input.search_term;
   return body;
 }
 
 function inventoryListBody(input: Input): Body {
-  const body = { ...bodyOf(input) };
-  const filters = isObject(body.filters) ? { ...body.filters } : {};
+  const body = canonicalServiceBody(input);
+  const filters = isObject(body.filters) ? canonicalServiceFields(body.filters) : {};
   copyPresent(filters, input, INVENTORY_FILTER_FIELDS);
   if (input.search_term !== undefined) filters.query = input.search_term;
   body.filters = filters;
@@ -471,7 +486,7 @@ function validateInventoryFilters(filters: Readonly<Body>, type: "ri" | "sp"): v
     }
   }
   validateBoolean(filters.is_harness_managed, "is_harness_managed");
-  validateService(filters.service);
+  validateServiceLocations({}, filters);
   if (filters.query !== undefined && typeof filters.query !== "string") throw new Error("query must be a string");
 }
 
@@ -479,9 +494,11 @@ function validateInventoryInput(input: Readonly<Input>): void {
   const type = commitmentType(input as Input);
   validateDateRange(input);
   const body = bodyOf(input as Input);
+  validateServiceLocations(input, body);
   validateInventoryFilters(body, type);
   if (body.filters !== undefined) {
     if (!isObject(body.filters)) throw new Error("filters must be an object");
+    validateServiceLocations({ service: input.service ?? body.service ?? body.Service }, body.filters);
     validateInventoryFilters(body.filters, type);
   }
   const direct: Body = {};
@@ -506,7 +523,7 @@ const APPROVAL_LIST_SCHEMA: BodySchema = {
   description: "ApprovalsListRequestV2. Pagination uses backend 1-based pages; start/end dates are optional query parameters.",
   fields: [
     { name: "pagination", type: "object", required: false, description: "{ page: number (1-based), limit: number }; harness_list page/size populate this" },
-    { name: "service", type: "string", required: false, description: "Cloud service; defaults to EC2", enum: SERVICES },
+    { name: "service", type: "string", required: false, description: "Cloud service; defaults to EC2. Legacy Service input is normalized to service; params.service, body.service, and body.Service must match", enum: SERVICES },
     { name: "statuses", type: "array", required: false, description: "Recommendation statuses such as APPROVAL_PENDING", itemType: "string" },
     { name: "cloud_account_ids", type: "array", required: false, description: "Harness cloud connector IDs", itemType: "string" },
     { name: "event_types", type: "array", required: false, description: "Recommendation event categories", itemType: "string" },
@@ -515,7 +532,7 @@ const APPROVAL_LIST_SCHEMA: BodySchema = {
 };
 
 function approvalListBody(input: Input): Body {
-  const body = { ...bodyOf(input) };
+  const body = canonicalServiceBody(input);
   copyPresent(body, input, APPROVAL_FIELDS);
   const pagination = isObject(body.pagination) ? { ...body.pagination } : {};
   pagination.page = input.page !== undefined ? oneIndexedPage(input.page) : positiveInteger(pagination.page, 1);
@@ -587,7 +604,7 @@ function validateInstanceTypesInput(input: Readonly<Input>): void {
   validateDateRange(input, "required");
   const body = bodyOf(input as Input);
   for (const field of ["regions", "instance_families", "excluded_cloud_accounts"]) validateStringArray(body[field], field);
-  validateService(body.service, ORCHESTRATION_SERVICES);
+  validateServiceLocations({}, body, ORCHESTRATION_SERVICES);
 }
 
 function validateSetupFiltersInput(input: Readonly<Input>): void {
@@ -599,7 +616,7 @@ function validateCostCoverageInput(input: Readonly<Input>): void {
   cloudAccountID(input as Input);
   const body = bodyOf(input as Input);
   for (const field of ["instance_types", "linked_accounts", "regions"]) validateStringArray(body[field], field);
-  validateService(body.service, ORCHESTRATION_SERVICES);
+  validateServiceLocations({}, body, ORCHESTRATION_SERVICES);
 }
 
 const commitmentResource: ResourceDefinition = {
@@ -759,7 +776,7 @@ const setupResource: ResourceDefinition = {
       validateInput: validateInstanceTypesInput,
       queryParams: { start_date: "start_date", end_date: "end_date" },
       skipScopeBodyInjection: true,
-      bodyBuilder: (input) => ({ ...bodyOf(input) }),
+      bodyBuilder: canonicalServiceBody,
       bodySchema: INSTANCE_TYPES_BODY_SCHEMA,
       responseExtractor: lwActionExtract,
       actionDescription: "List instance types available for exclusion settings",
@@ -790,7 +807,7 @@ const setupResource: ResourceDefinition = {
       operationPolicy: READ_POLICY,
       validateInput: validateCostCoverageInput,
       skipScopeBodyInjection: true,
-      bodyBuilder: (input) => ({ ...bodyOf(input) }),
+      bodyBuilder: canonicalServiceBody,
       bodySchema: COST_COVERAGE_BODY_SCHEMA,
       responseExtractor: lwActionExtract,
       actionDescription: "Calculate cost and coverage for a setup preview",
@@ -1095,7 +1112,7 @@ function validateRenewalEventsInput(input: Readonly<Input>): void {
   validateDateRange(body);
   validateStringArray(body.cloud_account_ids, "cloud_account_ids");
   validateStringArray(body.regions, "regions");
-  validateService(body.service);
+  validateServiceLocations({}, body);
 }
 
 function validateRecommendationScheduleInput(input: Readonly<Input>): void {
@@ -1163,7 +1180,7 @@ const eventResource: ResourceDefinition = {
       operationPolicy: READ_POLICY,
       validateInput: validateRenewalEventsInput,
       skipScopeBodyInjection: true,
-      bodyBuilder: (input) => ({ ...bodyOf(input) }),
+      bodyBuilder: canonicalServiceBody,
       bodySchema: RENEWAL_EVENTS_SCHEMA,
       responseExtractor: lwActionExtract,
       actionDescription: "Get commitment renewal events for tables and charts",

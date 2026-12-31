@@ -6136,6 +6136,30 @@ describe("commitment public read and write flows", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("rejects conflicting analytics services and canonicalizes matching casings through the public handler", async () => {
+    const request = vi.fn().mockResolvedValue({ success: true, response: {} });
+    const server = makeMcpServer("none");
+    await registerTools(server, makeClient(request));
+    const params = { aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30" };
+    const conflict = await server.call("harness_get", {
+      resource_type: "cost_commitment",
+      params,
+      body: { service: "Amazon Relational Database Service", Service: EC2 },
+    });
+    expect(conflict.isError).toBe(true);
+    expect(conflict.content[0]?.text).toContain("body.Service must match");
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await server.call("harness_get", {
+      resource_type: "cost_commitment",
+      params,
+      body: { service: "Amazon Relational Database Service", Service: "Amazon Relational Database Service" },
+    });
+    expect(result.isError).toBeUndefined();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]![0].body).toEqual({ service: "Amazon Relational Database Service" });
+  });
+
   it("requires setup update service before prompting or sending", async () => {
     const request = vi.fn();
     const server = makeMcpServer("none");

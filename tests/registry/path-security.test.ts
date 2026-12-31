@@ -284,7 +284,7 @@ describe("registry paths through the real HTTP client", () => {
         expect(url.searchParams.get("start_date")).toBe("2026-10-01");
         expect(url.searchParams.get("end_date")).toBe("2026-10-31");
         expect(init?.method).toBe("POST");
-        expect(JSON.parse(init?.body as string)).toEqual({ Service: "Amazon Elastic Compute Cloud - Compute" });
+        expect(JSON.parse(init?.body as string)).toEqual({ service: "Amazon Elastic Compute Cloud - Compute" });
         expect(init?.headers).toMatchObject({ "Harness-Account": account,
           ...(isOAuth ? { Authorization: "Bearer session-token" } : { "x-api-key": config.HARNESS_API_KEY }) });
       }

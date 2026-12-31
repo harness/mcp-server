@@ -301,16 +301,18 @@ describe("business-value-review prompt", () => {
     expect(text).toContain("Do NOT mix a quarter headline with 30-day anomalies");
   });
 
-  it("scopes commitment analysis to EC2-only, no RDS/ElastiCache figures or fixed discount", async () => {
+  it("defaults commitment analysis to EC2 and documents explicit service selection", async () => {
     const client = await createTestClient();
     const result = await client.getPrompt({ name: "business-value-review", arguments: {} });
     const text = (result.messages[0].content as { type: string; text: string }).text;
 
-    expect(text).toContain("treat these figures as EC2-only");
+    expect(text).toContain("calls default to AWS EC2");
+    expect(text).toContain('body={service: "<service>"}');
+    expect(text).toContain("treat the figures as EC2-only");
     expect(text).toContain("Do NOT report RDS or ElastiCache");
-    // The old commitment-section instruction that told the model to APPLY a
-    // ~40% RI discount must be gone. (The global guardrail may still cite
-    // "~40% RI discount" as a forbidden example — that's expected.)
+    expect(text).not.toContain("does not expose a service selector");
+    expect(text).not.toContain("RDS/ElastiCache not measurable via MCP");
+    // The global guardrail may still cite ~40% as a forbidden example.
     expect(text).not.toContain("× ~40% RI discount = annual opportunity");
   });
 

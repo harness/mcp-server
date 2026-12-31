@@ -160,11 +160,26 @@ describe("cost_commitment analytics routes", () => {
         regions: ["us-east-1"],
         is_harness_managed: false,
         is_hour: false,
-        Service: "Amazon Elastic Compute Cloud - Compute",
+        service: "Amazon Elastic Compute Cloud - Compute",
       },
       query: { start_date: "2026-12-01", end_date: "2026-12-30" },
     };
     expectCall(await dispatch(expected), expected);
+  });
+
+  it.each([
+    { name: "legacy Service only", body: { Service: "Amazon Relational Database Service" } },
+    { name: "matching service and Service", body: { service: "Amazon Relational Database Service", Service: "Amazon Relational Database Service" } },
+  ])("canonicalizes $name to one service field", async ({ body }) => {
+    const actual = await dispatch({
+      resource: "cost_commitment",
+      operation: "get",
+      input: { aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30", body },
+      method: "POST",
+      path: `${BASE}/v1/detail/compute_coverage`,
+    });
+    expect(actual.body).toEqual({ service: "Amazon Relational Database Service" });
+    expect(actual.body).not.toHaveProperty("Service");
   });
 
   it("rejects an unknown aspect instead of silently returning compute coverage", async () => {
@@ -339,7 +354,7 @@ describe("cost_commitment_setup routes and payloads", () => {
       cloud_account_id: "connector-1",
       service: "Amazon Elastic Compute Cloud - Compute",
       body: { cloud_account_id: "connector-1", service: "Amazon Relational Database Service", config: { total_coverage: 0.5 } },
-    })).rejects.toThrow(/service in params and body must match/);
+    })).rejects.toThrow(/body.Service must match/);
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -476,6 +491,18 @@ describe("cost_commitment_recommendation routes and payloads", () => {
       query: { start_date: "2026-12-01", end_date: "2026-12-30" },
     };
     expectCall(await dispatch(expected), expected);
+  });
+
+  it("canonicalizes legacy service casing in recommendation lists", async () => {
+    const actual = await dispatch({
+      resource: "cost_commitment_recommendation",
+      operation: "list",
+      input: { service: "Amazon Relational Database Service", body: { Service: "Amazon Relational Database Service" } },
+      method: "POST",
+      path: `${BASE}/v2/approvals/list`,
+    });
+    expect(actual.body).toEqual({ pagination: { page: 1, limit: 20 }, service: "Amazon Relational Database Service" });
+    expect(actual.body).not.toHaveProperty("Service");
   });
 
   it("gets recommendation usage by event and cloud account", async () => {
@@ -640,6 +667,51 @@ describe("commitment input validation", () => {
       error: /Invalid service/,
     },
     {
+      name: "rejects conflicting analytics service casings",
+      call: { resource: "cost_commitment", operation: "get", input: { aspect: "coverage", start_date: "2026-12-01", end_date: "2026-12-30", body: { service: "Amazon Relational Database Service", Service: EC2 } } },
+      error: /service in params, body.service, and body.Service must match/,
+    },
+    {
+      name: "rejects conflicting recommendation service locations",
+      call: { resource: "cost_commitment_recommendation", operation: "list", input: { service: EC2, body: { Service: "Amazon Relational Database Service" } } },
+      error: /service in params, body.service, and body.Service must match/,
+    },
+    {
+      name: "rejects conflicting setup service casings",
+      call: { resource: "cost_commitment_setup", operation: "create", input: { body: { ...validSetup, Service: "Amazon Relational Database Service" } } },
+      error: /body.Service must match/,
+    },
+    {
+      name: "rejects conflicting notification service casings",
+      call: { resource: "cost_commitment_setup", operation: "create", input: { body: { ...validSetup, notification: { service: EC2, Service: "Amazon Relational Database Service" } } } },
+      error: /body.Service must match/,
+    },
+    {
+      name: "rejects conflicting instance-type service casings",
+      call: { resource: "cost_commitment_setup", action: "instance_types", input: { cloud_account_id: "connector-1", start_date: "2026-12-01", end_date: "2026-12-30", body: { service: EC2, Service: "Amazon Relational Database Service" } } },
+      error: /body.Service must match/,
+    },
+    {
+      name: "rejects conflicting cost-coverage service casings",
+      call: { resource: "cost_commitment_setup", action: "cost_coverage", input: { cloud_account_id: "connector-1", body: { service: EC2, Service: "Amazon Relational Database Service" } } },
+      error: /body.Service must match/,
+    },
+    {
+      name: "rejects conflicting inventory service casings",
+      call: { resource: "cost_commitment_inventory", operation: "list", input: { commitment_type: "ri", body: { filters: { service: EC2, Service: "Amazon Relational Database Service" } } } },
+      error: /body.Service must match/,
+    },
+    {
+      name: "rejects conflicting inventory params and nested services",
+      call: { resource: "cost_commitment_inventory", operation: "list", input: { commitment_type: "ri", service: EC2, body: { filters: { service: "Amazon Relational Database Service" } } } },
+      error: /body.Service must match/,
+    },
+    {
+      name: "rejects conflicting renewal-event service casings",
+      call: { resource: "cost_commitment_event", action: "renewal_events", input: { body: { service: EC2, Service: "Amazon Relational Database Service" } } },
+      error: /body.Service must match/,
+    },
+    {
       name: "rejects hourly mode on incompatible aspects",
       call: { resource: "cost_commitment", operation: "get", input: { aspect: "savings_overview", start_date: "2026-12-01", end_date: "2026-12-30", body: { is_hour: true } } },
       error: /only to coverage_overview/,
@@ -753,6 +825,64 @@ describe("commitment input validation", () => {
 
   it.each(cases)("$name before network I/O", async ({ call, error }) => {
     await expectInvalid(call, error);
+  });
+
+  it("canonicalizes legacy service fields across commitment request bodies", async () => {
+    const service = "Amazon Relational Database Service";
+    const { service: _service, ...setupWithoutService } = validSetup;
+    const setup = await dispatch({
+      resource: "cost_commitment_setup",
+      operation: "create",
+      input: { body: { ...setupWithoutService, Service: service, notification: { Service: service } } },
+      method: "POST",
+      path: `${BASE}/v1/setup`,
+    });
+    const setupRequest = setup.body as Record<string, unknown>;
+    expect(setupRequest.service).toBe(service);
+    expect(setupRequest).not.toHaveProperty("Service");
+    expect(setupRequest.notification).toEqual({ service });
+
+    for (const action of ["instance_types", "cost_coverage"] as const) {
+      const input: Record<string, unknown> = { cloud_account_id: "connector-1", body: { Service: service } };
+      if (action === "instance_types") Object.assign(input, { start_date: "2026-12-01", end_date: "2026-12-30" });
+      const result = await dispatch({
+        resource: "cost_commitment_setup",
+        action,
+        input,
+        method: "POST",
+        path: `${BASE}/${action === "instance_types" ? "v1" : "v2"}/setup/connector-1/${action}`,
+      });
+      expect(result.body).toEqual({ service });
+    }
+
+    const inventoryList = await dispatch({
+      resource: "cost_commitment_inventory",
+      operation: "list",
+      input: { commitment_type: "ri", body: { filters: { Service: service } } },
+      method: "POST",
+      path: `${BASE}/v2/inventory/ri/list`,
+    });
+    expect(inventoryList.body).toMatchObject({ filters: { service } });
+    expect(inventoryList.body).not.toHaveProperty("Service");
+    expect((inventoryList.body as Record<string, unknown>).filters).not.toHaveProperty("Service");
+
+    const inventoryOverview = await dispatch({
+      resource: "cost_commitment_inventory",
+      action: "overview",
+      input: { commitment_type: "ri", body: { Service: service } },
+      method: "POST",
+      path: `${BASE}/v2/inventory/ri/overview`,
+    });
+    expect(inventoryOverview.body).toEqual({ service });
+
+    const renewal = await dispatch({
+      resource: "cost_commitment_event",
+      action: "renewal_events",
+      input: { body: { Service: service } },
+      method: "POST",
+      path: `${BASE}/v1/events/renewal_events`,
+    });
+    expect(renewal.body).toEqual({ service });
   });
 
   it("passes full inventory identifiers through without server-side ARN normalization", async () => {
