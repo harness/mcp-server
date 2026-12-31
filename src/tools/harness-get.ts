@@ -5,6 +5,7 @@ import type { HarnessClient } from "../client/harness-client.js";
 import { jsonResult, errorResult, structuredErrorResult } from "../utils/response-formatter.js";
 import { isUserError, isUserFixableApiError, toMcpError, enrichErrorWithHint, HarnessApiError } from "../utils/errors.js";
 import { applyUrlDefaults } from "../utils/url-parser.js";
+import { resolveScopeValue } from "../registry/scope-utils.js";
 import { asString, coerceRecord } from "../utils/type-guards.js";
 import { resolveLogContent, resolveLogDownloadUrl } from "../utils/log-resolver.js";
 import { buildLogPrefixFromExecution } from "../utils/log-prefix.js";
@@ -179,8 +180,8 @@ export function registerGetTool(server: McpServer, registry: Registry, client: H
 
         const view = (resourceType === "execution"
           ? buildPipelineExecutionView(result, {
-              orgId: asString(input.org_id) ?? registry.orgId,
-              projectId: asString(input.project_id) ?? registry.projectId,
+              orgId: resolveScopeValue(input.org_id, registry.orgId),
+              projectId: resolveScopeValue(input.project_id, registry.projectId),
               deepLink: (template, linkParams) => registry.deepLink(template, linkParams),
             })
           : undefined) ?? buildResultView(result, {

@@ -2,6 +2,7 @@ import { encodePathSegment } from "../utils/path.js";
 import { randomUUID } from "node:crypto";
 import { type Config, resolveProductBaseUrl } from "../config.js";
 import type { HarnessClient } from "../client/harness-client.js";
+import { currentHarnessRequestCredentials } from "../client/request-credentials.js";
 import { HarnessApiError } from "../utils/errors.js";
 import type { ResourceDefinition, ToolsetDefinition, ToolsetName, OperationName, EndpointSpec, FilterFieldSpec, ResourceScope } from "./types.js";
 import type { AuditManager } from "../audit/manager.js";
@@ -13,6 +14,7 @@ import { applyHeaderPagination } from "./pagination.js";
 import { isFormDataBody, isRecord } from "../utils/type-guards.js";
 import { canonicalizeListFilterEnums } from "./enum-utils.js";
 import { assertListScopeResolved } from "./list-filter-utils.js";
+import { normalizeScopeValue, resolveScopeValue } from "./scope-utils.js";
 
 // Import all toolsets
 import { pipelinesToolset } from "./toolsets/pipelines.js";
@@ -166,10 +168,7 @@ interface ExplicitScopeValues {
 }
 
 function resolveScopeString(value: unknown, fallback: string | undefined): string | undefined {
-  if (typeof value === "string" && value !== "") {
-    return value;
-  }
-  return fallback && fallback !== "" ? fallback : undefined;
+  return resolveScopeValue(value, fallback);
 }
 
 function getExplicitScopeValues(scope: ResourceScope, input: Record<string, unknown>, config: Config): ExplicitScopeValues {
@@ -244,7 +243,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   tiToolset,
 ];
 
-/** All available toolset names — used by docs generation to discover opt-in toolsets. */
+/** All available toolset names â€” used by docs generation to discover opt-in toolsets. */
 export const ALL_TOOLSET_NAMES: string[] = ALL_TOOLSETS.map((t) => t.name);
 
 /**
@@ -265,7 +264,7 @@ export interface RegistryOptions {
 }
 
 /**
- * The enabled registry — filtered by HARNESS_TOOLSETS config.
+ * The enabled registry â€” filtered by HARNESS_TOOLSETS config.
  */
 /**
  * Deprecated legacy `resource_type` names that have been superseded by clean,
@@ -416,7 +415,7 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   chaos_image_registry: "resilience_image_registry",
 };
 
-/** Invert legacy → preferred names without silently dropping a duplicate preferred name. */
+/** Invert legacy â†’ preferred names without silently dropping a duplicate preferred name. */
 export function invertResourceTypeAliases(
   preferredNames: Readonly<Record<string, string>>,
 ): Record<string, string> {
@@ -450,7 +449,7 @@ export function mergeResourceTypeAliases(
   return merged;
 }
 
-/** Reverse map: clean `harness-nav-config.yaml` domain name → registered resourceType. */
+/** Reverse map: clean `harness-nav-config.yaml` domain name â†’ registered resourceType. */
 export const NAV_DOMAIN_RESOURCE_ALIASES: Readonly<Record<string, string>> = invertResourceTypeAliases(
   PREFERRED_RESOURCE_TYPE_NAMES,
 );
@@ -580,10 +579,10 @@ export class Registry {
   /**
    * Parse HARNESS_TOOLSETS env var. Supports three modes:
    *
-   *  - Explicit list:    "pipelines,services"         → only those toolsets
-   *  - Additive (+):     "+ai-evals"                  → defaults + ai-evals
-   *  - Subtractive (-):  "-chaos,-ccm"                → defaults minus chaos & ccm
-   *  - Mixed +/-:        "+ai-evals,-chaos"            → defaults + ai-evals - chaos
+   *  - Explicit list:    "pipelines,services"         â†’ only those toolsets
+   *  - Additive (+):     "+ai-evals"                  â†’ defaults + ai-evals
+   *  - Subtractive (-):  "-chaos,-ccm"                â†’ defaults minus chaos & ccm
+   *  - Mixed +/-:        "+ai-evals,-chaos"            â†’ defaults + ai-evals - chaos
    *
    * Returns `null` when the value is empty (meaning "all defaults").
    * Returns `"defaults"` when +/- modifiers are used (caller applies them).
@@ -659,8 +658,14 @@ export class Registry {
     return new Set(valid);
   }
 
-  get orgId(): string | undefined { return this.config.HARNESS_ORG; }
-  get projectId(): string | undefined { return this.config.HARNESS_PROJECT; }
+  get orgId(): string | undefined {
+    return normalizeScopeValue(currentHarnessRequestCredentials()?.defaultOrg)
+      ?? normalizeScopeValue(this.config.HARNESS_ORG);
+  }
+  get projectId(): string | undefined {
+    return normalizeScopeValue(currentHarnessRequestCredentials()?.defaultProject)
+      ?? normalizeScopeValue(this.config.HARNESS_PROJECT);
+  }
   get baseUrl(): string { return this.config.HARNESS_BASE_URL; }
   /** True when tool schemas should not inline the resource_type enum. */
   get compactSchemas(): boolean { return this.config.HARNESS_SCHEMA_MODE !== "full"; }
@@ -813,8 +818,8 @@ export class Registry {
         resourceType,
         spec.scope ? { ...def, scope: spec.scope } : def,
         input,
-        this.config.HARNESS_ORG,
-        this.config.HARNESS_PROJECT,
+        this.orgId,
+        this.projectId,
       );
       if (def.listFilterFields) {
         const missing = def.listFilterFields
@@ -826,7 +831,7 @@ export class Registry {
             `Pass them via filters (e.g. filters: { ${missing.map(n => `${n}: "..."`).join(", ")} }).`
           );
         }
-        // Rewrite case variants (e.g. "pending" → "Pending") to declared enum values
+        // Rewrite case variants (e.g. "pending" â†’ "Pending") to declared enum values
         // so agents that skip harness_describe don't get opaque API 400s.
         canonicalizeListFilterEnums(input, def.listFilterFields);
       }
@@ -933,7 +938,7 @@ export class Registry {
    * identifier fields that haven't been populated on the input map yet for
    * this blocked attempt), the failure is swallowed and the audit row is
    * emitted with `http_path` omitted. Audit emission must NEVER block or
-   * alter the user-visible response — the blocked attempt itself is the
+   * alter the user-visible response â€” the blocked attempt itself is the
    * load-bearing signal, not the path. Safe to call when no audit manager
    * is configured (no-ops).
    */
@@ -958,16 +963,16 @@ export class Registry {
     // `pathBuilder` may require identifier fields that aren't populated on
     // the input map for this attempt (the operation never ran), so skip the
     // builder and use the static template path. The audit row still records
-    // the operation, resource_type, action, confirmation, and reason — the
-    // load-bearing signal — even when the templated path retains its
+    // the operation, resource_type, action, confirmation, and reason â€” the
+    // load-bearing signal â€” even when the templated path retains its
     // placeholders. Falling back here prevents pathBuilder errors from
     // killing the user-visible response.
     let safeSpec = spec;
     if (spec.pathBuilder) {
       try {
         spec.pathBuilder(input, {
-          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
-          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.orgId,
+          HARNESS_PROJECT: this.projectId, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
         });
       } catch {
         safeSpec = { ...spec, pathBuilder: undefined };
@@ -996,13 +1001,16 @@ export class Registry {
     const effectiveDefScope = spec.scope ?? def.scope;
     const auditScope = spec.scope ? undefined : (isResourceScope(input.resource_scope) ? input.resource_scope : undefined);
 
+    const defaultOrgId = this.orgId;
+    const defaultProjectId = this.projectId;
+
     // Audit paths are best-effort and must never replace the operation's result or error.
     let resolvedPath = spec.path;
     if (spec.pathBuilder) {
       try {
         resolvedPath = spec.pathBuilder(input, {
-          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: this.config.HARNESS_ORG,
-          HARNESS_PROJECT: this.config.HARNESS_PROJECT, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
+          HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: defaultOrgId,
+          HARNESS_PROJECT: defaultProjectId, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
         });
       } catch {
         // Keep the static template when preflight failed before path inputs were populated.
@@ -1019,18 +1027,18 @@ export class Registry {
       action: auditCtx?.action,
       org_id: auditScope
         ? shouldUseOrg(auditScope)
-          ? (input.org_id as string | undefined) ?? this.config.HARNESS_ORG
+          ? resolveScopeValue(input.org_id, defaultOrgId)
           : undefined
         : effectiveDefScope === "account"
           ? undefined
-          : (input.org_id as string | undefined) ?? (def.scopeOptional && !spec.scope ? undefined : this.config.HARNESS_ORG),
+          : resolveScopeValue(input.org_id, def.scopeOptional && !spec.scope ? undefined : defaultOrgId),
       project_id: auditScope
         ? shouldUseProject(auditScope)
-          ? (input.project_id as string | undefined) ?? this.config.HARNESS_PROJECT
+          ? resolveScopeValue(input.project_id, defaultProjectId)
           : undefined
         : effectiveDefScope === "account" || effectiveDefScope === "org"
           ? undefined
-          : (input.project_id as string | undefined) ?? (def.scopeOptional && !spec.scope ? undefined : this.config.HARNESS_PROJECT),
+          : resolveScopeValue(input.project_id, def.scopeOptional && !spec.scope ? undefined : defaultProjectId),
       account_id: this.getAccountId(),
       risk: resolveOperationRisk(spec.operationPolicy, input),
       confirmation: auditCtx?.confirmation,
@@ -1053,11 +1061,27 @@ export class Registry {
     signal?: AbortSignal,
   ): Promise<unknown> {
     spec.validateInput?.(input);
+    // Reject explicit whitespace-only org_id/project_id rather than silently
+    // redirecting to a default scope or sending blank spaces to Harness APIs.
+    // Preserve explicit "" sentinels (e.g. STO account-scope preflight clearing).
+    if (typeof input.org_id === "string" && input.org_id !== "" && input.org_id.trim() === "") {
+      throw new Error("org_id must not be blank.");
+    }
+    if (typeof input.project_id === "string" && input.project_id !== "" && input.project_id.trim() === "") {
+      throw new Error("project_id must not be blank.");
+    }
     const resolvedAccountId = this.getAccountId();
-    const resolvedConfig: Config = { ...this.config, HARNESS_ACCOUNT_ID: resolvedAccountId };
+    const resolvedOrgId = this.orgId;
+    const resolvedProjectId = this.projectId;
+    const resolvedConfig: Config = {
+      ...this.config,
+      HARNESS_ACCOUNT_ID: resolvedAccountId,
+      HARNESS_ORG: resolvedOrgId,
+      HARNESS_PROJECT: resolvedProjectId,
+    };
     const effectiveDefScope = spec.scope ?? def.scope;
     const requestedScope = spec.scope ? undefined : getRequestedScope(def, input);
-    const explicitScopeValues = requestedScope ? getExplicitScopeValues(requestedScope, input, this.config) : undefined;
+    const explicitScopeValues = requestedScope ? getExplicitScopeValues(requestedScope, input, resolvedConfig) : undefined;
     const pathDefaultScope = requestedScope ?? effectiveDefScope;
 
     const resolvedRoute = spec.routeResolver ? spec.routeResolver(input, resolvedConfig) : undefined;
@@ -1093,18 +1117,18 @@ export class Registry {
       if (spec.pathParams) {
         for (const [inputKey, pathPlaceholder] of Object.entries(spec.pathParams)) {
           let value = input[inputKey];
-          if (value === undefined || value === "") {
-            // Default scope placeholders from config for project/org-scoped resources
+          if (value === undefined) {
+            // Default omitted scope placeholders from request/config defaults for project/org-scoped resources
             if (pathPlaceholder === "org" && shouldUseOrg(pathDefaultScope)) {
-              value = explicitScopeValues?.orgId ?? this.config.HARNESS_ORG;
+              value = explicitScopeValues?.orgId ?? resolvedOrgId;
             } else if (pathPlaceholder === "project" && shouldUseProject(pathDefaultScope)) {
-              value = explicitScopeValues?.projectId ?? this.config.HARNESS_PROJECT;
+              value = explicitScopeValues?.projectId ?? resolvedProjectId;
             }
           }
           if (value === undefined || value === "") {
             const supportedScopes = getSupportedScopes(def);
             const scopeHint = supportedScopes.length > 1
-              ? ` This resource supports ${supportedScopes.join("/")} scope — pass "${inputKey}" via params, set resource_scope appropriately, or use a Harness URL.`
+              ? ` This resource supports ${supportedScopes.join("/")} scope â€” pass "${inputKey}" via params, set resource_scope appropriately, or use a Harness URL.`
               : "";
             throw new Error(
               `Missing required field "${inputKey}" for ${def.resourceType}.${scopeHint}`,
@@ -1115,7 +1139,7 @@ export class Registry {
       }
     }
 
-    // Build query params (values may be string[] for repeated query keys — see HarnessClient.buildUrl)
+    // Build query params (values may be string[] for repeated query keys â€” see HarnessClient.buildUrl)
     const params: Record<string, string | number | boolean | string[] | undefined> = {};
 
     // Add scope params (allow per-resource, per-operation, or per-route via routeResolver,
@@ -1136,24 +1160,27 @@ export class Registry {
     } else if (def.scopeOptional && !spec.scope) {
       // Dynamic scoping: only inject when caller explicitly provides them.
       // A legacy workspace_id (FME's Split.io identifier) takes precedence over
-      // any org/project incidentally picked up from a UI URL — these are two
+      // any org/project incidentally picked up from a UI URL â€” these are two
       // mutually exclusive scoping modes for FME resources. The suppression is
       // keyed on product: "fme" so a future non-FME scopeOptional resource with an
       // unrelated field literally named `workspace_id` never loses its scope params.
       const suppressForFmeWorkspace = def.product === "fme" && input.workspace_id !== undefined;
-      if (input.org_id && !suppressForFmeWorkspace) {
-        params[orgParam] = input.org_id as string;
+      const explicitOrg = normalizeScopeValue(input.org_id);
+      const explicitProject = normalizeScopeValue(input.project_id);
+      if (explicitOrg && !suppressForFmeWorkspace) {
+        params[orgParam] = explicitOrg;
       }
-      if (input.project_id && !suppressForFmeWorkspace) {
-        params[projectParam] = input.project_id as string;
+      if (explicitProject && !suppressForFmeWorkspace) {
+        params[projectParam] = explicitProject;
       }
     } else {
-      // Standard scoping: always inject based on scope level, falling back to config defaults
+      // Standard scoping: always inject based on scope level, falling back to request/config defaults
+      // only when the caller omitted org_id/project_id. Explicit "" sentinels are preserved as "".
       if (effectiveDefScope === "project" || effectiveDefScope === "org") {
-        params[orgParam] = (input.org_id as string) ?? this.config.HARNESS_ORG;
+        params[orgParam] = (input.org_id as string | undefined) ?? resolvedOrgId;
       }
       if (effectiveDefScope === "project") {
-        params[projectParam] = (input.project_id as string) ?? this.config.HARNESS_PROJECT;
+        params[projectParam] = (input.project_id as string | undefined) ?? resolvedProjectId;
       }
     }
     // Inject custom account param when scopeParams.account is set
@@ -1168,7 +1195,7 @@ export class Registry {
       const orgKey = effectiveScopeParams?.org ?? "orgIdentifier";
       const cur = params[orgKey];
       if (cur === undefined || cur === "") {
-        const fallback = (input.org_id as string) ?? this.config.HARNESS_ORG;
+        const fallback = resolveScopeValue(input.org_id, resolvedOrgId);
         if (fallback) {
           params[orgKey] = fallback;
         }
@@ -1189,8 +1216,8 @@ export class Registry {
       }
     }
 
-    // Build body BEFORE mapping input→queryParams so that bodyBuilders that
-    // hoist fields onto input (e.g. trigger's pipelineIdentifier → pipeline_id)
+    // Build body BEFORE mapping inputâ†’queryParams so that bodyBuilders that
+    // hoist fields onto input (e.g. trigger's pipelineIdentifier â†’ pipeline_id)
     // take effect before query params are resolved.
     const body = spec.bodyBuilder ? spec.bodyBuilder(input, resolvedConfig) : undefined;
 
@@ -1218,7 +1245,7 @@ export class Registry {
       }
     }
 
-    // Resolve HTTP method — methodBuilder overrides static method when present.
+    // Resolve HTTP method â€” methodBuilder overrides static method when present.
     const resolvedMethod = spec.methodBuilder ? spec.methodBuilder(input) : spec.method;
 
     // Inject orgIdentifier/projectIdentifier into the body for mutating operations (POST/PUT).
@@ -1276,7 +1303,7 @@ export class Registry {
       }
     }
 
-    // Make request — resolve base URL and auth from product backend
+    // Make request â€” resolve base URL and auth from product backend
     const product = resolvedRoute?.product ?? def.product ?? "harness";
     const baseUrl = resolveProductBaseUrl(this.config, product);
     const productHeaders: Record<string, string> = { ...spec.headers, ...resolvedRoute?.headers };
@@ -1304,7 +1331,7 @@ export class Registry {
       signal,
     };
 
-    // ELK→Mongo fallback: when elkFallback is enabled, try Elasticsearch first.
+    // ELKâ†’Mongo fallback: when elkFallback is enabled, try Elasticsearch first.
     // On server-side failure (5xx / timeout), retry against MongoDB.
     let raw: unknown;
     let dataSource: "elasticsearch" | "mongodb" | undefined;
@@ -1315,7 +1342,7 @@ export class Registry {
       } catch (elkErr: unknown) {
         const isApiError = elkErr instanceof HarnessApiError;
         // Fall back to MongoDB on any server error (5xx), timeout (408),
-        // or client error (4xx) — a 404 often means the ES index doesn't
+        // or client error (4xx) â€” a 404 often means the ES index doesn't
         // exist yet for this account, and a 400 may be ES-specific.
         // Only auth failures (401/403) are re-thrown immediately.
         const status = isApiError ? elkErr.statusCode : 0;
@@ -1397,10 +1424,10 @@ export class Registry {
       for (const [inputKey, pathPlaceholder] of Object.entries(allPathParams)) {
         if (baseLinkParams[pathPlaceholder]) continue; // already set
         let value = input[inputKey] as string | undefined;
-        if (!value && pathPlaceholder === "org") {
-          value = this.config.HARNESS_ORG;
-        } else if (!value && pathPlaceholder === "project") {
-          value = this.config.HARNESS_PROJECT;
+        if (value === undefined && pathPlaceholder === "org") {
+          value = resolvedOrgId;
+        } else if (value === undefined && pathPlaceholder === "project") {
+          value = resolvedProjectId;
         }
         if (value) {
           baseLinkParams[pathPlaceholder] = value;
@@ -1501,12 +1528,12 @@ export class Registry {
         (key) => Array.isArray(r[key])
       );
       if (!isList && !linkSuppressed) {
-        // For single-item results, apply config defaults for {org}/{project} if still unset
-        if (!baseLinkParams.org && this.config.HARNESS_ORG) {
-          baseLinkParams.org = this.config.HARNESS_ORG;
+        // For single-item results, apply request/config defaults for {org}/{project} only when omitted
+        if (!baseLinkParams.org && input.org_id === undefined && resolvedOrgId) {
+          baseLinkParams.org = resolvedOrgId;
         }
-        if (!baseLinkParams.project && this.config.HARNESS_PROJECT) {
-          baseLinkParams.project = this.config.HARNESS_PROJECT;
+        if (!baseLinkParams.project && input.project_id === undefined && resolvedProjectId) {
+          baseLinkParams.project = resolvedProjectId;
         }
         try {
           let link = buildDeepLink(
@@ -1521,7 +1548,7 @@ export class Registry {
           }
           resultRecord.openInHarness = link;
         } catch {
-          // Deep link construction failed — non-critical
+          // Deep link construction failed â€” non-critical
         }
       }
       // Handle various list array keys used by different APIs
@@ -1622,7 +1649,7 @@ export class Registry {
             }
             itemRecord.openInHarness = itemLink;
           } catch {
-            // Per-item deep link failed — non-critical, skip
+            // Per-item deep link failed â€” non-critical, skip
           }
         }
       }
@@ -1685,7 +1712,7 @@ export class Registry {
    * Describe a single toolset for `harness_describe(toolset=...)`.
    * In compact schema mode (`compact=true`), omits per-resource `listFilterFields`,
    * `diagnosticHint`, and `relatedResources` and bounds `description` to its first
-   * sentence (≤ 200 chars) so large toolsets (e.g. `chaos` at 108.9 KB full) stay
+   * sentence (â‰¤ 200 chars) so large toolsets (e.g. `chaos` at 108.9 KB full) stay
    * compact while directing callers to `harness_describe(resource_type='<type>')`.
    */
   describeToolset(toolsetName: string, compact = false): Record<string, unknown> {
@@ -1730,7 +1757,7 @@ export class Registry {
     };
   }
 
-  /** Search resource types by keyword — matches type, display name, toolset, description. */
+  /** Search resource types by keyword â€” matches type, display name, toolset, description. */
   searchResources(query: string): Array<{ type: string; name: string; toolset: string; ops: string[]; description: string }> {
     const q = query.toLowerCase();
     const results: Array<{ type: string; name: string; toolset: string; ops: string[]; description: string; score: number }> = [];
@@ -1835,7 +1862,7 @@ export class Registry {
     };
   }
 
-  /** Get compact summary — one line per resource type, ~15 tokens each. */
+  /** Get compact summary â€” one line per resource type, ~15 tokens each. */
   describeSummary(): Record<string, unknown> {
     const resource_types = [];
     for (const ts of this.toolsets) {

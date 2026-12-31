@@ -1,6 +1,7 @@
 import type { DiagnoseHandler, DiagnoseContext } from "./types.js";
 import type { HarnessClient } from "../../client/harness-client.js";
 import type { Config } from "../../config.js";
+import { resolveScopeValue } from "../../registry/scope-utils.js";
 import { createLogger } from "../../utils/logger.js";
 import { sendProgress } from "../../utils/progress.js";
 import { isRecord, asRecord, asString, asNumber } from "../../utils/type-guards.js";
@@ -342,6 +343,8 @@ function buildExecutionSummary(
   config: Config,
   input: Record<string, unknown>,
   accountId: string,
+  defaultOrgId?: string,
+  defaultProjectId?: string,
 ): { summary: Record<string, unknown>; failedNodes: FailedNodeDetail[]; childRef?: { executionId: string; orgId: string; projectId: string } } {
   const pes = asRecord(execution.pipelineExecutionSummary);
   if (!pes) return { summary: execution, failedNodes: [] };
@@ -432,8 +435,8 @@ function buildExecutionSummary(
     }
   }
 
-  const orgId = asString(input.org_id) ?? config.HARNESS_ORG;
-  const projectId = asString(input.project_id) ?? config.HARNESS_PROJECT;
+  const orgId = resolveScopeValue(input.org_id, defaultOrgId ?? config.HARNESS_ORG);
+  const projectId = resolveScopeValue(input.project_id, defaultProjectId ?? config.HARNESS_PROJECT);
   const pipelineIdentifier = asString(pes.pipelineIdentifier);
   const execId = asString(pes.planExecutionId);
   if (pipelineIdentifier && execId && orgId && projectId) {
@@ -576,7 +579,14 @@ export const pipelineHandler: DiagnoseHandler = {
       graphNodeMap = isRecord(execGraph?.nodeMap) ? execGraph.nodeMap as Record<string, ExecGraphNode> : undefined;
 
       if (isSummary) {
-        const result = buildExecutionSummary(exec, config, input, registry.getAccountId());
+        const result = buildExecutionSummary(
+          exec,
+          config,
+          input,
+          registry.getAccountId(),
+          registry.orgId,
+          registry.projectId,
+        );
         diagnostic.execution = result.summary;
         failedNodes = result.failedNodes;
 

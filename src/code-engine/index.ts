@@ -12,6 +12,7 @@ import * as z from "zod/v4";
 import type { AuditContext } from "../audit/types.js";
 import type { HarnessClient } from "../client/harness-client.js";
 import type { Registry } from "../registry/index.js";
+import { resolveScopeValue } from "../registry/scope-utils.js";
 import type { ResourceDefinition, ResourceScope } from "../registry/types.js";
 import type { HarnessYamlScope } from "../tools/entity-schema/types.js";
 import { asRecord, asString } from "../utils/type-guards.js";
@@ -633,8 +634,8 @@ export async function previewResourcePatch(params: {
   }
 
   const accountId = registry.getAccountId() || client.account;
-  const orgId = asString(input.org_id) ?? registry.orgId;
-  const projectId = asString(input.project_id) ?? registry.projectId;
+  const orgId = resolveScopeValue(input.org_id, registry.orgId);
+  const projectId = resolveScopeValue(input.project_id, registry.projectId);
   const resourceScope = resolveCodeResourceScope(def, input);
 
   const issued = issuePreviewToken(

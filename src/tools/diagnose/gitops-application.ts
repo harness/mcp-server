@@ -1,4 +1,5 @@
 import type { DiagnoseHandler, DiagnoseContext } from "./types.js";
+import { resolveScopeValue } from "../../registry/scope-utils.js";
 import { createLogger } from "../../utils/logger.js";
 import { sendProgress } from "../../utils/progress.js";
 import { isRecord, asRecord, asString } from "../../utils/type-guards.js";
@@ -253,8 +254,8 @@ export const gitopsApplicationHandler: DiagnoseHandler = {
     diagnostic.healthy = issues.length === 0;
 
     // Deep link
-    const orgId = asString(input.org_id) ?? config.HARNESS_ORG;
-    const projectId = asString(input.project_id) ?? config.HARNESS_PROJECT;
+    const orgId = resolveScopeValue(input.org_id, registry.orgId ?? config.HARNESS_ORG);
+    const projectId = resolveScopeValue(input.project_id, registry.projectId ?? config.HARNESS_PROJECT);
     if (orgId && projectId) {
       const base = config.HARNESS_BASE_URL.replace(/\/$/, "");
       diagnostic.openInHarness = `${base}/ng/account/${registry.getAccountId()}/all/orgs/${orgId}/projects/${projectId}/gitops/applications/${encodeURIComponent(appName)}`;
