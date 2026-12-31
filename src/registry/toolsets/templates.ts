@@ -1,6 +1,7 @@
+import { LIST_ARRAY_KEYS, requireLinkParams } from "../../utils/deep-links.js";
 import { encodePathSegment } from "../../utils/path.js";
 import YAML from "yaml";
-import type { BodySchema, ParamsSchema, PathBuilderConfig, ToolsetDefinition } from "../types.js";
+import type { BodySchema, DeepLinkParamResolverContext, ParamsSchema, PathBuilderConfig, ToolsetDefinition } from "../types.js";
 import { ngExtract, pageExtract, passthrough, v1ListExtract } from "../extractors.js";
 import { collectV1GitDetails, firstGitString, remoteGitUpdatePreflight } from "../remote-git-preflight.js";
 import { SCOPE_BEHAVIOR_DOC, templateV1BasePathFromScope } from "../scope-utils.js";
@@ -464,7 +465,41 @@ const templateV1UpdateSchema: BodySchema = {
 const templateDeepLinkPrefix =
   "/ng/account/{accountId}/all/orgs/{orgIdentifier}/projects/{projectIdentifier}/settings/templates";
 
-const templateDeepLink = `${templateDeepLinkPrefix}/{templateIdentifier}`;
+const templateDeepLink = `${templateDeepLinkPrefix}/{templateIdentifier}/template-studio/{templateEntityType}/`;
+
+const requireTemplateIdentifier = requireLinkParams("templateIdentifier");
+
+async function resolveTemplateDeepLinkParams({
+  result,
+  linkParams,
+}: DeepLinkParamResolverContext): Promise<Record<string, string> | null | undefined> {
+  const list = LIST_ARRAY_KEYS.map((key) => result[key]).find(Array.isArray);
+  if (list) {
+    const allItemsHaveType = list.every(
+      (item) =>
+        typeof item !== "object" ||
+        item === null ||
+        (typeof (item as Record<string, unknown>).templateEntityType === "string" &&
+          (item as Record<string, unknown>).templateEntityType !== ""),
+    );
+    return allItemsHaveType ? requireTemplateIdentifier({ result, linkParams }) : null;
+  }
+
+  let resolved: Record<string, string> | undefined;
+  if (!linkParams.templateEntityType) {
+    const response = result.templateResponseDTO;
+    if (!response || typeof response !== "object" || Array.isArray(response)) return null;
+    const templateEntityType = (response as Record<string, unknown>).templateEntityType;
+    if (typeof templateEntityType !== "string" || !templateEntityType) return null;
+    resolved = { templateEntityType };
+  }
+
+  const identifierResult = await requireTemplateIdentifier({
+    result,
+    linkParams: { ...linkParams, ...resolved },
+  });
+  return identifierResult === null ? null : resolved;
+}
 
 // v1 operations build their paths with pathBuilder, so the registry never sees a
 // `templateIdentifier` path param and resolves the identifier under the input
@@ -489,6 +524,7 @@ export const templatesToolset: ToolsetDefinition = {
       searchAliases: ["v0 template", "classic template", "step template", "stage template"],
       listFilterFields: templateListFilterFields,
       deepLinkTemplate: templateDeepLink,
+      deepLinkParamResolver: resolveTemplateDeepLinkParams,
       operations: {
         list: {
           method: "POST",

@@ -526,10 +526,10 @@ describe("template_v1 create body builder", () => {
 });
 
 describe("template openInHarness deep links", () => {
-  it("get uses /settings/templates/{id} (not /setup/resources/templates)", async () => {
+  it("get builds the Template Studio link from the response entity type", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
     const mockRequest = vi.fn().mockResolvedValue({
-      data: { identifier: "Setup_Uv", name: "Setup Uv" },
+      data: { identifier: "Setup_Uv", name: "Setup Uv", templateEntityType: "Step", storeType: "INLINE" },
     });
     const client = makeClient(mockRequest);
 
@@ -540,9 +540,66 @@ describe("template openInHarness deep links", () => {
     })) as Record<string, unknown>;
 
     expect(result.openInHarness).toBe(
-      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Setup_Uv",
+      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Setup_Uv/template-studio/Step/?storeType=INLINE",
     );
     expect(String(result.openInHarness)).not.toContain("setup/resources");
+  });
+
+  it("template (v0) create resolves the entity type from templateResponseDTO", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: { templateResponseDTO: { identifier: "New_Step", templateEntityType: "Step" } },
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "template", "create", {
+      org_id: "PROD",
+      project_id: "Traceable",
+      store_type: "INLINE",
+      body: "template:\n  identifier: New_Step\n  versionLabel: v1\n  type: Step\n",
+    })) as Record<string, unknown>;
+
+    expect(result.openInHarness).toBe(
+      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/New_Step/template-studio/Step/?storeType=INLINE",
+    );
+  });
+
+  it("template (v0) create omits the link when the response has no identifier", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: { templateResponseDTO: { templateEntityType: "Step" } },
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "template", "create", {
+      org_id: "PROD",
+      project_id: "Traceable",
+      store_type: "INLINE",
+      body: "template:\n  identifier: New_Step\n  versionLabel: v1\n  type: Step\n",
+    })) as Record<string, unknown>;
+
+    expect(result.openInHarness).toBeUndefined();
+  });
+
+  it("template (v0) update resolves the entity type from templateResponseDTO", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: { templateResponseDTO: { identifier: "Setup_Uv", templateEntityType: "Step" } },
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "template", "update", {
+      org_id: "PROD",
+      project_id: "Traceable",
+      template_id: "Setup_Uv",
+      version_label: "v1",
+      store_type: "INLINE",
+      body: "template:\n  identifier: Setup_Uv\n  versionLabel: v1\n  type: Step\n",
+    })) as Record<string, unknown>;
+
+    expect(result.openInHarness).toBe(
+      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Setup_Uv/template-studio/Step/?storeType=INLINE",
+    );
   });
 
   // template_v1 builds every path with pathBuilder, so a deep link template
@@ -643,11 +700,14 @@ describe("template openInHarness deep links", () => {
     expect(String(result.openInHarness)).not.toContain("{template_id}");
   });
 
-  it("template (v0) list builds per-item Settings links from identifier", async () => {
+  it("template (v0) list builds per-item Template Studio links from identifier and entity type", async () => {
     const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
     const mockRequest = vi.fn().mockResolvedValue({
       data: {
-        content: [{ identifier: "Step_A" }, { identifier: "Step_B" }],
+        content: [
+          { identifier: "Step_A", templateEntityType: "Step" },
+          { identifier: "Step_B", templateEntityType: "Step" },
+        ],
         totalElements: 2,
       },
     });
@@ -659,11 +719,62 @@ describe("template openInHarness deep links", () => {
     })) as { items: Array<Record<string, unknown>> };
 
     expect(result.items.map((item) => item.openInHarness)).toEqual([
-      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Step_A",
-      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Step_B",
+      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Step_A/template-studio/Step/",
+      "https://app.harness.io/ng/account/test-account/all/orgs/PROD/projects/Traceable/settings/templates/Step_B/template-studio/Step/",
     ]);
     for (const item of result.items) {
       expect(String(item.openInHarness)).not.toContain("setup/resources");
     }
+  });
+
+  it("template (v0) delete omits the link when the response has no entity type", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
+    const mockRequest = vi.fn().mockResolvedValue({});
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "template", "delete", {
+      org_id: "PROD",
+      project_id: "Traceable",
+      template_id: "Setup_Uv",
+      version_label: "v1",
+    })) as Record<string, unknown>;
+
+    expect(result.openInHarness).toBeUndefined();
+  });
+
+  it("template (v0) list omits links when any item has no entity type", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: {
+        content: [{ identifier: "Step_A", templateEntityType: "Step" }, { identifier: "Step_B" }],
+        totalElements: 2,
+      },
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "template", "list", {
+      org_id: "PROD",
+      project_id: "Traceable",
+    })) as { items: Array<Record<string, unknown>> };
+
+    expect(result.items.map((item) => item.openInHarness)).toEqual([undefined, undefined]);
+  });
+
+  it("template (v0) list omits links when any item has no identifier", async () => {
+    const registry = new Registry(makeConfig({ HARNESS_TOOLSETS: "templates" }));
+    const mockRequest = vi.fn().mockResolvedValue({
+      data: {
+        content: [{ identifier: "Step_A", templateEntityType: "Step" }, { templateEntityType: "Step" }],
+        totalElements: 2,
+      },
+    });
+    const client = makeClient(mockRequest);
+
+    const result = (await registry.dispatch(client, "template", "list", {
+      org_id: "PROD",
+      project_id: "Traceable",
+    })) as { items: Array<Record<string, unknown>> };
+
+    expect(result.items.map((item) => item.openInHarness)).toEqual([undefined, undefined]);
   });
 });
