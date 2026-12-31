@@ -243,7 +243,7 @@ const ALL_TOOLSETS: ToolsetDefinition[] = [
   tiToolset,
 ];
 
-/** All available toolset names — used by docs generation to discover opt-in toolsets. */
+/** All available toolset names â€” used by docs generation to discover opt-in toolsets. */
 export const ALL_TOOLSET_NAMES: string[] = ALL_TOOLSETS.map((t) => t.name);
 
 /**
@@ -264,7 +264,7 @@ export interface RegistryOptions {
 }
 
 /**
- * The enabled registry — filtered by HARNESS_TOOLSETS config.
+ * The enabled registry â€” filtered by HARNESS_TOOLSETS config.
  */
 /**
  * Deprecated legacy `resource_type` names that have been superseded by clean,
@@ -415,7 +415,7 @@ export const PREFERRED_RESOURCE_TYPE_NAMES: Readonly<Record<string, string>> = {
   chaos_image_registry: "resilience_image_registry",
 };
 
-/** Invert legacy → preferred names without silently dropping a duplicate preferred name. */
+/** Invert legacy â†’ preferred names without silently dropping a duplicate preferred name. */
 export function invertResourceTypeAliases(
   preferredNames: Readonly<Record<string, string>>,
 ): Record<string, string> {
@@ -449,7 +449,7 @@ export function mergeResourceTypeAliases(
   return merged;
 }
 
-/** Reverse map: clean `harness-nav-config.yaml` domain name → registered resourceType. */
+/** Reverse map: clean `harness-nav-config.yaml` domain name â†’ registered resourceType. */
 export const NAV_DOMAIN_RESOURCE_ALIASES: Readonly<Record<string, string>> = invertResourceTypeAliases(
   PREFERRED_RESOURCE_TYPE_NAMES,
 );
@@ -464,6 +464,7 @@ const RESOURCE_TYPE_ALIASES: Record<string, string> = mergeResourceTypeAliases([
     pipeline_execution: "execution",
     env: "environment",
     svc: "service",
+    probe: "chaos_probe",
     inputset: "input_set",
   }],
   ["deprecated aliases", DEPRECATED_RESOURCE_TYPE_ALIASES],
@@ -578,10 +579,10 @@ export class Registry {
   /**
    * Parse HARNESS_TOOLSETS env var. Supports three modes:
    *
-   *  - Explicit list:    "pipelines,services"         → only those toolsets
-   *  - Additive (+):     "+ai-evals"                  → defaults + ai-evals
-   *  - Subtractive (-):  "-chaos,-ccm"                → defaults minus chaos & ccm
-   *  - Mixed +/-:        "+ai-evals,-chaos"            → defaults + ai-evals - chaos
+   *  - Explicit list:    "pipelines,services"         â†’ only those toolsets
+   *  - Additive (+):     "+ai-evals"                  â†’ defaults + ai-evals
+   *  - Subtractive (-):  "-chaos,-ccm"                â†’ defaults minus chaos & ccm
+   *  - Mixed +/-:        "+ai-evals,-chaos"            â†’ defaults + ai-evals - chaos
    *
    * Returns `null` when the value is empty (meaning "all defaults").
    * Returns `"defaults"` when +/- modifiers are used (caller applies them).
@@ -830,7 +831,7 @@ export class Registry {
             `Pass them via filters (e.g. filters: { ${missing.map(n => `${n}: "..."`).join(", ")} }).`
           );
         }
-        // Rewrite case variants (e.g. "pending" → "Pending") to declared enum values
+        // Rewrite case variants (e.g. "pending" â†’ "Pending") to declared enum values
         // so agents that skip harness_describe don't get opaque API 400s.
         canonicalizeListFilterEnums(input, def.listFilterFields);
       }
@@ -937,7 +938,7 @@ export class Registry {
    * identifier fields that haven't been populated on the input map yet for
    * this blocked attempt), the failure is swallowed and the audit row is
    * emitted with `http_path` omitted. Audit emission must NEVER block or
-   * alter the user-visible response — the blocked attempt itself is the
+   * alter the user-visible response â€” the blocked attempt itself is the
    * load-bearing signal, not the path. Safe to call when no audit manager
    * is configured (no-ops).
    */
@@ -962,8 +963,8 @@ export class Registry {
     // `pathBuilder` may require identifier fields that aren't populated on
     // the input map for this attempt (the operation never ran), so skip the
     // builder and use the static template path. The audit row still records
-    // the operation, resource_type, action, confirmation, and reason — the
-    // load-bearing signal — even when the templated path retains its
+    // the operation, resource_type, action, confirmation, and reason â€” the
+    // load-bearing signal â€” even when the templated path retains its
     // placeholders. Falling back here prevents pathBuilder errors from
     // killing the user-visible response.
     let safeSpec = spec;
@@ -1003,13 +1004,18 @@ export class Registry {
     const defaultOrgId = this.orgId;
     const defaultProjectId = this.projectId;
 
-    // Resolve path using pathBuilder if present, otherwise use static path
-    const resolvedPath = spec.pathBuilder
-      ? spec.pathBuilder(input, {
+    // Audit paths are best-effort and must never replace the operation's result or error.
+    let resolvedPath = spec.path;
+    if (spec.pathBuilder) {
+      try {
+        resolvedPath = spec.pathBuilder(input, {
           HARNESS_ACCOUNT_ID: this.getAccountId(), HARNESS_ORG: defaultOrgId,
           HARNESS_PROJECT: defaultProjectId, HARNESS_BASE_URL: this.config.HARNESS_BASE_URL,
-        })
-      : spec.path;
+        });
+      } catch {
+        // Keep the static template when preflight failed before path inputs were populated.
+      }
+    }
 
     const event: AuditEvent = {
       event_id: randomUUID(),
@@ -1122,7 +1128,7 @@ export class Registry {
           if (value === undefined || value === "") {
             const supportedScopes = getSupportedScopes(def);
             const scopeHint = supportedScopes.length > 1
-              ? ` This resource supports ${supportedScopes.join("/")} scope — pass "${inputKey}" via params, set resource_scope appropriately, or use a Harness URL.`
+              ? ` This resource supports ${supportedScopes.join("/")} scope â€” pass "${inputKey}" via params, set resource_scope appropriately, or use a Harness URL.`
               : "";
             throw new Error(
               `Missing required field "${inputKey}" for ${def.resourceType}.${scopeHint}`,
@@ -1133,7 +1139,7 @@ export class Registry {
       }
     }
 
-    // Build query params (values may be string[] for repeated query keys — see HarnessClient.buildUrl)
+    // Build query params (values may be string[] for repeated query keys â€” see HarnessClient.buildUrl)
     const params: Record<string, string | number | boolean | string[] | undefined> = {};
 
     // Add scope params (allow per-resource, per-operation, or per-route via routeResolver,
@@ -1154,7 +1160,7 @@ export class Registry {
     } else if (def.scopeOptional && !spec.scope) {
       // Dynamic scoping: only inject when caller explicitly provides them.
       // A legacy workspace_id (FME's Split.io identifier) takes precedence over
-      // any org/project incidentally picked up from a UI URL — these are two
+      // any org/project incidentally picked up from a UI URL â€” these are two
       // mutually exclusive scoping modes for FME resources. The suppression is
       // keyed on product: "fme" so a future non-FME scopeOptional resource with an
       // unrelated field literally named `workspace_id` never loses its scope params.
@@ -1210,8 +1216,8 @@ export class Registry {
       }
     }
 
-    // Build body BEFORE mapping input→queryParams so that bodyBuilders that
-    // hoist fields onto input (e.g. trigger's pipelineIdentifier → pipeline_id)
+    // Build body BEFORE mapping inputâ†’queryParams so that bodyBuilders that
+    // hoist fields onto input (e.g. trigger's pipelineIdentifier â†’ pipeline_id)
     // take effect before query params are resolved.
     const body = spec.bodyBuilder ? spec.bodyBuilder(input, resolvedConfig) : undefined;
 
@@ -1239,7 +1245,7 @@ export class Registry {
       }
     }
 
-    // Resolve HTTP method — methodBuilder overrides static method when present.
+    // Resolve HTTP method â€” methodBuilder overrides static method when present.
     const resolvedMethod = spec.methodBuilder ? spec.methodBuilder(input) : spec.method;
 
     // Inject orgIdentifier/projectIdentifier into the body for mutating operations (POST/PUT).
@@ -1297,7 +1303,7 @@ export class Registry {
       }
     }
 
-    // Make request — resolve base URL and auth from product backend
+    // Make request â€” resolve base URL and auth from product backend
     const product = resolvedRoute?.product ?? def.product ?? "harness";
     const baseUrl = resolveProductBaseUrl(this.config, product);
     const productHeaders: Record<string, string> = { ...spec.headers, ...resolvedRoute?.headers };
@@ -1325,7 +1331,7 @@ export class Registry {
       signal,
     };
 
-    // ELK→Mongo fallback: when elkFallback is enabled, try Elasticsearch first.
+    // ELKâ†’Mongo fallback: when elkFallback is enabled, try Elasticsearch first.
     // On server-side failure (5xx / timeout), retry against MongoDB.
     let raw: unknown;
     let dataSource: "elasticsearch" | "mongodb" | undefined;
@@ -1336,7 +1342,7 @@ export class Registry {
       } catch (elkErr: unknown) {
         const isApiError = elkErr instanceof HarnessApiError;
         // Fall back to MongoDB on any server error (5xx), timeout (408),
-        // or client error (4xx) — a 404 often means the ES index doesn't
+        // or client error (4xx) â€” a 404 often means the ES index doesn't
         // exist yet for this account, and a 400 may be ES-specific.
         // Only auth failures (401/403) are re-thrown immediately.
         const status = isApiError ? elkErr.statusCode : 0;
@@ -1542,7 +1548,7 @@ export class Registry {
           }
           resultRecord.openInHarness = link;
         } catch {
-          // Deep link construction failed — non-critical
+          // Deep link construction failed â€” non-critical
         }
       }
       // Handle various list array keys used by different APIs
@@ -1643,7 +1649,7 @@ export class Registry {
             }
             itemRecord.openInHarness = itemLink;
           } catch {
-            // Per-item deep link failed — non-critical, skip
+            // Per-item deep link failed â€” non-critical, skip
           }
         }
       }
@@ -1706,7 +1712,7 @@ export class Registry {
    * Describe a single toolset for `harness_describe(toolset=...)`.
    * In compact schema mode (`compact=true`), omits per-resource `listFilterFields`,
    * `diagnosticHint`, and `relatedResources` and bounds `description` to its first
-   * sentence (≤ 200 chars) so large toolsets (e.g. `chaos` at 108.9 KB full) stay
+   * sentence (â‰¤ 200 chars) so large toolsets (e.g. `chaos` at 108.9 KB full) stay
    * compact while directing callers to `harness_describe(resource_type='<type>')`.
    */
   describeToolset(toolsetName: string, compact = false): Record<string, unknown> {
@@ -1751,7 +1757,7 @@ export class Registry {
     };
   }
 
-  /** Search resource types by keyword — matches type, display name, toolset, description. */
+  /** Search resource types by keyword â€” matches type, display name, toolset, description. */
   searchResources(query: string): Array<{ type: string; name: string; toolset: string; ops: string[]; description: string }> {
     const q = query.toLowerCase();
     const results: Array<{ type: string; name: string; toolset: string; ops: string[]; description: string; score: number }> = [];
@@ -1856,7 +1862,7 @@ export class Registry {
     };
   }
 
-  /** Get compact summary — one line per resource type, ~15 tokens each. */
+  /** Get compact summary â€” one line per resource type, ~15 tokens each. */
   describeSummary(): Record<string, unknown> {
     const resource_types = [];
     for (const ts of this.toolsets) {

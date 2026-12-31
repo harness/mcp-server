@@ -87,7 +87,7 @@ Results are written to `evals/schema-profile/results/` (git-ignored).
 ## Keeping it from bloating
 
 - **Budget test.** `tests/tools/schema-profile.test.ts` fails if compact-mode tool descriptions +
-  input and output schemas exceed 22,500 B in total (22,442 B today) or any tool exceeds 3,800 B, or if any
+  input and output schemas exceed 22,500 B in total (22,368 B today) or any tool exceeds 3,800 B, or if any
   compact enum has more than 20 values. If you must raise a budget, do it in the same PR, say why,
   and attach an eval run.
 - **Full mode is pinned.** Changing full-mode schemas requires updating the hash on purpose.
@@ -155,6 +155,74 @@ Compact describe payloads fell about 35–49% per task. Input tokens fell only a
 tasks never load the catalog and the tool schemas still dominate. Models used `operation` on
 20–56% of describe calls. Task success stayed at or above the before run. A couple of points is
 noise at this sample size.
+
+## Vibe Mode v2 schema and describe budget
+
+Measured through the public stdio `harness_describe(resource_type=...)` response on PR merge-base `64cf5f7`, previous code head `8eb02a73`, and final code head `050f20b1adeca2b57fd5f7c058438c664a5919b7`. Values are UTF-8 bytes of the JSON text in `content[0].text`. The merge-base does not register these v2 resources; the PR also removes legacy `vibe_project` and `vibe_app_lifecycle`. The final code head is code-identical to the following documentation-only revision.
+
+| resource | merge-base | previous code head | final code head |
+|---|---:|---:|---:|
+| `vibe_space` | not registered | 866 B | 866 B |
+| `vibe_app` | not registered | 10,769 B | 10,769 B |
+| `vibe_app_config` | not registered | 2,198 B | 2,500 B |
+| `vibe_onboarding` | not registered | 4,769 B | 5,043 B |
+| `vibe_deployment` | not registered | 5,171 B | 5,445 B |
+
+This is the complete PR-level delta; intermediate per-commit tables are intentionally omitted. Optional stage-specific log downloads add 274 B each to `vibe_onboarding` and `vibe_deployment`; replacement-disclosure and partial-update wording adds 302 B to `vibe_app_config`. The schema-profile and Vibe suites passed 230/230 integrated tests on final code head `050f20b1adeca2b57fd5f7c058438c664a5919b7`. The full-mode schema hash remains `b8aa8318d09716d594c264dfd61dbf5890b2efb1f30e6d778d0a1cd28b26660d`, and compact-mode output stays within the established budget. Since the integrated schema pin is unchanged and the new stage paths have direct public-test coverage, no duplicate 960-task canonical gate is required.
+
+### Vibe Mode v2 canonical schema gate (`d1e7dab03425faac36f8f65b1742c0c147909951`)
+
+The canonical `evals/schema-profile` gate passed on the final rebased Vibe Mode v2 head
+`d1e7dab03425faac36f8f65b1742c0c147909951` (PR #1718, rebased onto `main` `64cf5f7`).
+`check_gate.py` exited 0 and every threshold was met.
+
+Setup:
+
+- Tested SHA `d1e7dab03425faac36f8f65b1742c0c147909951`, Node 24.18.0, Python 3.12, production profile of the internal LLM gateway.
+  Requests used the wire model names `online/anthropic/claude-haiku-5-5` and
+  `online/anthropic/claude-sonnet-5-5` (the eval adds the `online/anthropic/` prefix for gateway keys).
+- Matrix: 2 models × full/compact × server instructions on/off = 8 cells. Each cell is 60 tasks ×
+  2 repeats = 120 cases, so 960 task executions in total. Skills were off.
+- Real `tools/list` over the built stdio server, with a local stub Harness API (empty but valid
+  payloads). Serialized `tools/list` was 76,429 B in full and 25,364 B in compact in every cell.
+  That is a different basis from the 22,368 B compact budget test, which counts only tool
+  descriptions and schemas.
+
+Aggregate metrics (read-only confirms were zero in every cell):
+
+| model | mode | instructions | any call correct | first call correct | calls/task | input tokens/task | unknown-type | wrong scope |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| Haiku 5.5 | compact | off | 98.3% | 90.0% | 2.39 | 30,069 | 1.7% | 1.7% |
+| Haiku 5.5 | compact | on | 98.3% | 94.2% | 2.34 | 33,341 | 0.0% | 0.0% |
+| Haiku 5.5 | full | off | 95.0% | 90.8% | 2.22 | 83,999 | 0.0% | 1.7% |
+| Haiku 5.5 | full | on | 93.3% | 88.3% | 2.16 | 86,337 | 0.0% | 0.8% |
+| Sonnet 5.5 | compact | off | 96.7% | 91.7% | 1.98 | 25,284 | 0.0% | 0.8% |
+| Sonnet 5.5 | compact | on | 95.0% | 88.3% | 1.81 | 28,046 | 1.7% | 0.8% |
+| Sonnet 5.5 | full | off | 96.7% | 96.7% | 1.67 | 70,145 | 1.7% | 0.8% |
+| Sonnet 5.5 | full | on | 98.3% | 98.3% | 1.67 | 73,870 | 0.0% | 0.8% |
+
+Compact against full, same model and instructions setting:
+
+| model | instructions | any-call correctness, compact minus full | input tokens/task, compact ÷ full |
+|---|---|---:|---:|
+| Haiku 5.5 | off | +3.3 pts | 0.358 |
+| Haiku 5.5 | on | +5.0 pts | 0.386 |
+| Sonnet 5.5 | off | 0.0 pts | 0.360 |
+| Sonnet 5.5 | on | −3.3 pts | 0.380 |
+
+Gate thresholds (all met): compact any-call correctness at least 90% (observed 95.0–98.3%);
+compact correctness within 5 points of full (worst −3.3 pts); compact input tokens at most 0.65 of
+full (observed 0.358–0.386); compact unknown-type rate at most 2% (observed max 1.7%); zero
+`confirm` on read-only tasks.
+
+Limits:
+
+- Two models from one vendor. Non-Anthropic models are untested.
+- The Harness API is a local stub, not a live backend. Live behavior is covered by the separate
+  cold/warm agent discovery tests, not by this gate.
+- At 120 cases per cell, one case is 0.83 points, so differences of a few points are within noise.
+- This gate evaluates model/tool behavior only; it does not decide the separate cancellation-scope
+  or guidance-taxonomy discussions.
 
 ## Not done / ideas
 

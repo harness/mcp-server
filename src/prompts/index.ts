@@ -11,6 +11,7 @@ import { registerDiscoverHarnessPrompt } from "./discover-harness.js";
 import { registerDoraMetricsPrompt } from "./dora-metrics.js";
 import { registerSetupGitopsPrompt } from "./setup-gitops.js";
 import { registerChaosResiliencePrompt } from "./chaos-resilience.js";
+import { registerCreateApmProbePrompt } from "./create-apm-probe.js";
 import { registerFeatureFlagRolloutPrompt } from "./feature-flag-rollout.js";
 import { registerMigrateToTemplatePrompt } from "./migrate-to-template.js";
 import { registerDelegateHealthPrompt } from "./delegate-health.js";
@@ -66,6 +67,7 @@ export function registerAllPrompts(server: McpServer): void {
   registerDoraMetricsPrompt(server);
   registerSetupGitopsPrompt(server);
   registerChaosResiliencePrompt(server);
+  registerCreateApmProbePrompt(server);
   registerFeatureFlagRolloutPrompt(server);
   registerMigrateToTemplatePrompt(server);
   registerDelegateHealthPrompt(server);
