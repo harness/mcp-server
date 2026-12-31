@@ -8,6 +8,9 @@ import type { EndpointSpec, ResourceDefinition } from "../../src/registry/types.
 import { compactItems } from "../../src/utils/compact.js";
 import { registerCreateTool } from "../../src/tools/harness-create.js";
 import { registerUpdateTool } from "../../src/tools/harness-update.js";
+import { registerDeleteTool } from "../../src/tools/harness-delete.js";
+import { registerGetTool } from "../../src/tools/harness-get.js";
+import { resolveConfirmNote } from "../../src/utils/confirm-note.js";
 import { fmeRawDataListExtract } from "../../src/registry/extractors.js";
 import { HarnessApiError } from "../../src/utils/errors.js";
 import { ACCEPTED_CONFIRMATION, toolHandlerContext, type ConfirmationAnswer } from "../helpers/request-context.js";
@@ -2568,6 +2571,263 @@ describe("fme_segment_definition", () => {
     expect(resource.executeActions).toHaveProperty("list_keys");
     expect(resource.executeActions).toHaveProperty("add_keys");
     expect(resource.executeActions).toHaveProperty("remove_keys");
+  });
+
+  describe("segment_type (RULE_BASED)", () => {
+    const base = { org_id: "o1", project_id: "p1", environment_id: "e1", segment_name: "seg1" };
+
+    async function run(op: "get" | "create" | "update" | "delete", extra: Record<string, unknown> = {}) {
+      const mockRequest = vi.fn().mockResolvedValue({});
+      await registry.dispatch(makeClient(mockRequest), "fme_segment_definition", op, { ...base, ...extra });
+      return firstRequest(mockRequest);
+    }
+
+    it("omits segment_type from the query when not provided", async () => {
+      for (const op of ["get", "create", "update", "delete"] as const) {
+        const req = await run(op);
+        expect(req.params).not.toHaveProperty("segment_type");
+      }
+    });
+
+    it.each(["get", "create", "update", "delete"] as const)("%s sends segment_type=RULE_BASED (case-insensitive)", async (op) => {
+      const req = await run(op, { segment_type: "rule_based" });
+      expect(req.path).toBe("/fme/api/v4/segment-definitions/seg1");
+      expect(req.params).toMatchObject({ segment_type: "RULE_BASED", environment_id: "e1" });
+    });
+
+    it("update passes rules, excludedKeys, excludedSegments, title and comment as merge-patch", async () => {
+      const rules = [{ combiner: "AND", matchers: [{ type: "IN_SEGMENT", string: "eligible" }] }];
+      const excludedSegments = [{ name: "holdout", type: "STANDARD" }];
+      const req = await run("update", {
+        segment_type: "RULE_BASED",
+        body: { rules, excludedKeys: ["k1"], excludedSegments, title: "t", comment: "c" },
+      });
+      expect(req.method).toBe("PATCH");
+      expect(req.headers).toMatchObject({ "Content-Type": "application/merge-patch+json" });
+      expect(req.body).toEqual({ rules, excludedKeys: ["k1"], excludedSegments, title: "t", comment: "c" });
+    });
+
+    it("update forwards [] to clear a list and omits unset fields", async () => {
+      const req = await run("update", { segment_type: "RULE_BASED", body: { excludedKeys: [] } });
+      expect(req.body).toEqual({ excludedKeys: [] });
+    });
+
+    it("update on STANDARD still sends description plus title/comment", async () => {
+      const req = await run("update", { body: { description: null, title: "t", comment: "c" } });
+      expect(req.body).toEqual({ description: null, title: "t", comment: "c" });
+    });
+
+    it("create RULE_BASED sends only title/comment", async () => {
+      const req = await run("create", { segment_type: "RULE_BASED", body: { title: "t", comment: "c" } });
+      expect(req.body).toEqual({ title: "t", comment: "c" });
+    });
+
+    it("delete RULE_BASED still sends title/comment", async () => {
+      const req = await run("delete", { segment_type: "RULE_BASED", body: { title: "t", comment: "c" } });
+      expect(req.body).toEqual({ title: "t", comment: "c" });
+    });
+
+    it.each(["LARGE", "bogus"])("rejects segment_type %s", async (segment_type) => {
+      await expect(run("get", { segment_type })).rejects.toThrow(/invalid segment_type/);
+    });
+
+    it("rejects null arrays", async () => {
+      await expect(run("update", { segment_type: "RULE_BASED", body: { rules: null } })).rejects.toThrow(/must be an array/);
+    });
+
+    it("rejects an IN_SPLIT matcher", async () => {
+      await expect(
+        run("update", {
+          segment_type: "RULE_BASED",
+          body: { rules: [{ matchers: [{ type: "IN_SPLIT", string: "f", treatments: ["on"] }] }] },
+        }),
+      ).rejects.toThrow(/IN_SPLIT/);
+    });
+
+    it("rejects a rule without matchers", async () => {
+      await expect(
+        run("update", { segment_type: "RULE_BASED", body: { rules: [{ combiner: "AND" }] } }),
+      ).rejects.toThrow(/matchers/);
+    });
+
+    it("rejects a malformed excludedSegments entry", async () => {
+      await expect(
+        run("update", { segment_type: "RULE_BASED", body: { excludedSegments: [{ name: "x" }] } }),
+      ).rejects.toThrow(/excludedSegments/);
+    });
+
+    it("normalizes excludedSegments type to uppercase", async () => {
+      const req = await run("update", {
+        segment_type: "RULE_BASED",
+        body: { excludedSegments: [{ name: "holdout", type: "standard" }] },
+      });
+      expect(req.body).toEqual({ excludedSegments: [{ name: "holdout", type: "STANDARD" }] });
+    });
+
+    it("rejects rule-based fields on a STANDARD update", async () => {
+      await expect(run("update", { body: { rules: [] } })).rejects.toThrow(/segment_type=RULE_BASED/);
+      await expect(run("update", { segment_type: "STANDARD", body: { excludedKeys: ["k"] } })).rejects.toThrow(/segment_type=RULE_BASED/);
+    });
+
+    it("rejects description on RULE_BASED update and create", async () => {
+      await expect(run("update", { segment_type: "RULE_BASED", body: { description: "x" } })).rejects.toThrow(/description is not supported/);
+      await expect(run("create", { segment_type: "RULE_BASED", body: { description: "x" } })).rejects.toThrow(/description is not supported/);
+    });
+
+    it.each([
+      ["rules", [{ matchers: [{ type: "IN_SEGMENT", string: "eligible" }] }]],
+      ["excludedKeys", ["k1"]],
+      ["excludedSegments", [{ name: "holdout", type: "STANDARD" }]],
+    ])("create rejects body.%s instead of dropping it", async (field, value) => {
+      await expect(run("create", { segment_type: "RULE_BASED", body: { [field]: value } })).rejects.toThrow(
+        new RegExp(`${field} cannot be set on create`),
+      );
+      await expect(run("create", { body: { [field]: value } })).rejects.toThrow(/cannot be set on create/);
+    });
+
+    it("create's error for a STANDARD request does not tell the caller to switch kinds", async () => {
+      await expect(run("create", { body: { rules: [] } })).rejects.toThrow(/only apply to params\.segment_type=RULE_BASED/);
+      await expect(run("create", { body: { rules: [] } })).rejects.not.toThrow(/then call update/);
+      await expect(run("create", { segment_type: "RULE_BASED", body: { rules: [] } })).rejects.toThrow(/then call update/);
+    });
+
+    it("update and create are medium_write: update can replace or clear a whole list, create enables a live RULE_BASED definition", () => {
+      const ops = findResource("fme_segment_definition").operations;
+      expect(ops.update?.operationPolicy.risk).toBe("medium_write");
+      expect(ops.create?.operationPolicy.risk).toBe("medium_write");
+    });
+
+    describe("approval prompt notes", () => {
+      const op = (name: "create" | "update" | "delete") => findResource("fme_segment_definition").operations[name];
+      const target = { segment_name: "seg1", environment_id: "e1" };
+
+      it("delete names the segment, environment and type, and says RULE_BASED archives", () => {
+        expect(resolveConfirmNote(op("delete"), { ...target, segment_type: "rule_based" })).toBe(
+          'Archives the definition of RULE_BASED segment "seg1" in environment e1.',
+        );
+        expect(resolveConfirmNote(op("delete"), target)).toBe(
+          'Deletes the definition of STANDARD segment "seg1" in environment e1. This cannot be undone.',
+        );
+      });
+
+      it("update says which lists it replaces", () => {
+        expect(
+          resolveConfirmNote(op("update"), {
+            ...target,
+            segment_type: "RULE_BASED",
+            body: { rules: [], excludedKeys: ["k"], title: "t" },
+          }),
+        ).toBe('Updates RULE_BASED segment "seg1" in environment e1. Replaces the entire existing rules, excludedKeys list (an empty array clears it).');
+        expect(resolveConfirmNote(op("update"), { ...target, body: { description: "d" } })).toBe(
+          'Updates STANDARD segment "seg1" in environment e1.',
+        );
+      });
+
+      it("create names the target", () => {
+        expect(resolveConfirmNote(op("create"), { ...target, segment_type: "RULE_BASED" })).toBe(
+          'Creates the definition of RULE_BASED segment "seg1" in environment e1.',
+        );
+      });
+    });
+
+    describe("through the public harness_* tools", () => {
+      const definition = {
+        name: "seg1",
+        type: "RULE_BASED",
+        rules: [{ combiner: "AND", matchers: [{ type: "IN_SEGMENT", string: "eligible" }] }],
+        excludedKeys: ["k1"],
+        excludedSegments: [{ name: "holdout", type: "STANDARD" }],
+      };
+      const scope = { org_id: "o1", project_id: "p1" };
+
+      it("harness_get with segment_type=RULE_BASED returns rules and exclusions", async () => {
+        const mockRequest = vi.fn().mockResolvedValue(definition);
+        const harnessGet = publicTool((server) => registerGetTool(server, registry, makeClient(mockRequest)));
+
+        const result = await harnessGet({
+          resource_type: "fme_segment_definition",
+          resource_id: "e1",
+          ...scope,
+          params: { segment_name: "seg1", segment_type: "RULE_BASED" },
+        });
+
+        expect(result.isError).toBeUndefined();
+        const req = firstRequest(mockRequest);
+        expect(req.method).toBe("GET");
+        expect(req.path).toBe("/fme/api/v4/segment-definitions/seg1");
+        expect(req.params).toMatchObject({ segment_type: "RULE_BASED", environment_id: "e1" });
+        expect(JSON.parse(result.content[0]!.text!)).toMatchObject({
+          type: "RULE_BASED",
+          rules: definition.rules,
+          excludedKeys: ["k1"],
+          excludedSegments: [{ name: "holdout", type: "STANDARD" }],
+        });
+      });
+
+      it("harness_update sends the merge-patch with segment_type and returns the definition", async () => {
+        const mockRequest = vi.fn().mockResolvedValue(definition);
+        const harnessUpdate = publicTool((server) => registerUpdateTool(server, registry, makeClient(mockRequest), makeConfig()));
+        const body = { rules: definition.rules, excludedKeys: ["k1"], title: "t", comment: "c" };
+
+        const result = await harnessUpdate({
+          resource_type: "fme_segment_definition",
+          resource_id: "e1",
+          ...scope,
+          params: { segment_name: "seg1", segment_type: "RULE_BASED" },
+          body,
+        });
+
+        expect(result.isError).toBeUndefined();
+        const req = firstRequest(mockRequest);
+        expect(req.method).toBe("PATCH");
+        expect(req.path).toBe("/fme/api/v4/segment-definitions/seg1");
+        expect(req.params).toMatchObject({ segment_type: "RULE_BASED", environment_id: "e1" });
+        expect(req.headers).toMatchObject({ "Content-Type": "application/merge-patch+json" });
+        expect(req.body).toEqual(body);
+        expect(result.content[0]?.text).toContain("holdout");
+      });
+
+      it("harness_create for RULE_BASED sends only title/comment and a rejected rules body sends nothing", async () => {
+        const mockRequest = vi.fn().mockResolvedValue({ name: "seg1", type: "RULE_BASED", rules: [], excludedKeys: [], excludedSegments: [] });
+        const harnessCreate = publicTool((server) => registerCreateTool(server, registry, makeClient(mockRequest), makeConfig()));
+        const args = {
+          resource_type: "fme_segment_definition",
+          ...scope,
+          params: { segment_name: "seg1", environment_id: "e1", segment_type: "RULE_BASED" },
+        };
+
+        const ok = await harnessCreate({ ...args, body: { title: "t", comment: "c" } });
+        expect(ok.isError).toBeUndefined();
+        expect(firstRequest(mockRequest).body).toEqual({ title: "t", comment: "c" });
+        expect(firstRequest(mockRequest).params).toMatchObject({ segment_type: "RULE_BASED" });
+
+        mockRequest.mockClear();
+        const rejected = await harnessCreate({ ...args, body: { excludedKeys: ["k1"] } });
+        expect(rejected.isError).toBe(true);
+        expect(rejected.content[0]?.text).toMatch(/excludedKeys cannot be set on create/);
+        expect(mockRequest).not.toHaveBeenCalled();
+      });
+
+      it("harness_delete archives a RULE_BASED definition with segment_type on the query", async () => {
+        const mockRequest = vi.fn().mockResolvedValue({});
+        const harnessDelete = publicTool((server) => registerDeleteTool(server, registry, makeClient(mockRequest), makeConfig()));
+
+        const result = await harnessDelete({
+          resource_type: "fme_segment_definition",
+          resource_id: "e1",
+          ...scope,
+          params: { segment_name: "seg1", segment_type: "RULE_BASED" },
+          body: { title: "t" },
+        });
+
+        expect(result.isError).toBeUndefined();
+        const req = firstRequest(mockRequest);
+        expect(req.method).toBe("DELETE");
+        expect(req.path).toBe("/fme/api/v4/segment-definitions/seg1");
+        expect(req.params).toMatchObject({ segment_type: "RULE_BASED", environment_id: "e1" });
+        expect(req.body).toEqual({ title: "t" });
+      });
+    });
   });
 });
 

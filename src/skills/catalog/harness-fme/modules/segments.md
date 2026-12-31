@@ -5,7 +5,7 @@ Resolve exact name and type; names can collide. List one type at a time, e.g. `h
 ## Before membership changes or deletion
 
 1. FME v4 enforces `400 hasDependents` on `delete` only and provides no reverse-dependency query endpoint for membership edits. Scan all active flags (`harness_list(resource_type="fme_feature_flag")`) and full definitions (`compact=false`) across pages. Ask before scanning over 50 flags; never narrow the scan. Disclose that archived flags may reference this segment on reactivation.
-2. Check matchers, negations and treatment segment lists. Check `ACTIVE` and `PAUSED` `fme_experiment` entries for each dependent flag (`parent_type=FEATURE_FLAG`). Native `fme_segment_definition` does not return `RULE_BASED` matcher ASTs: if `RULE_BASED` segments exist in scope or any page/read is incomplete, treat transitive dependencies as uninspectable and stop, even with user consent.
+2. Check matchers, negations and treatment segment lists. Check `ACTIVE` and `PAUSED` `fme_experiment` entries for each dependent flag (`parent_type=FEATURE_FLAG`). For `RULE_BASED` segments in scope, read each definition with `fme_segment_definition` `get` and `params.segment_type=RULE_BASED`, and check `rules` and `excludedSegments` for references to this segment. If any page/read is incomplete, treat transitive dependencies as uninspectable and stop, even with user consent.
 3. Before deletion also inventory definitions across environments. Stop if any dependency remains. Only then clear STANDARD keys via separately reviewed `remove_keys`, delete definitions, then metadata.
 
 ## Replacement

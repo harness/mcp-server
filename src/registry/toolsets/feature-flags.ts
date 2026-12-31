@@ -807,7 +807,7 @@ function fmeSegmentDefinitionKeysBody(input: Record<string, unknown>): Record<st
 }
 
 const fmeSegmentDefinitionCreateSchema: BodySchema = {
-  description: "Create a segment definition in an environment. Omit the body (or send {}) to create an empty/default shell.",
+  description: "Create a segment definition in an environment. Omit the body (or send {}) to create an empty/default shell. With params.segment_type=RULE_BASED only title/comment are accepted; description is rejected.",
   fields: [
     { name: "description", type: "string", required: false, description: "Optional description for the definition" },
     { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change" },
@@ -816,9 +816,159 @@ const fmeSegmentDefinitionCreateSchema: BodySchema = {
 };
 
 const fmeSegmentDefinitionUpdateSchema: BodySchema = {
-  description: "Update a segment definition. description is the only mutable field: omit it to leave unchanged, pass null to clear it, or a string to set it.",
-  fields: [{ name: "description", type: "string", required: false, description: "Omit to keep the current value, null to clear it, or a string to set it" }],
+  description:
+    "Update a segment definition (JSON Merge Patch). STANDARD (default): only description is mutable; omit it to leave unchanged, null clears it. RULE_BASED (params.segment_type=RULE_BASED): rules, excludedKeys, excludedSegments are mutable and description is rejected. A supplied array replaces the whole list, [] clears it, null is not allowed. Optional title/comment are recorded with the change.",
+  fields: [
+    { name: "description", type: "string", required: false, description: "STANDARD only. Omit to keep the current value, null to clear it, or a string to set it" },
+    { name: "rules", type: "array", required: false, description: "RULE_BASED only. Replaces all rules. Each: {combiner?: 'AND', matchers: [{type, attribute?, ...}]} (no 'condition' wrapper, no buckets). Matcher types such as IN_SEGMENT, IN_LIST_STRING, EQUAL_NUMBER, BETWEEN_NUMBER, ON_DATE. IN_SPLIT is not supported. [] clears.", itemType: "object" },
+    { name: "excludedKeys", type: "array", required: false, description: "RULE_BASED only. Replaces the excluded keys. [] clears.", itemType: "string" },
+    { name: "excludedSegments", type: "array", required: false, description: "RULE_BASED only. Replaces the excluded segments. Each: {name, type: STANDARD|LARGE|RULE_BASED}. [] clears.", itemType: "object" },
+    { name: "comment", type: "string", required: false, description: "Optional comment recorded with the change" },
+    { name: "title", type: "string", required: false, description: "Optional short title for the change" },
+  ],
 };
+
+const FME_SEGMENT_DEFINITION_KINDS = ["STANDARD", "RULE_BASED"] as const;
+type FmeSegmentDefinitionKind = (typeof FME_SEGMENT_DEFINITION_KINDS)[number];
+
+const fmeSegmentDefinitionTypeParamsSchema = {
+  fields: [
+    {
+      name: "segment_type",
+      required: false,
+      description: "STANDARD (default when omitted) | RULE_BASED. Selects which kind of definition to act on.",
+    },
+  ],
+};
+
+/** Optional segment_type for fme_segment_definition. Unset means the backend default (STANDARD). */
+function applyFmeSegmentDefinitionTypeQuery(
+  input: Record<string, unknown>,
+  operation: string,
+): FmeSegmentDefinitionKind | undefined {
+  const raw = input.segment_type;
+  if (raw === undefined || raw === null || raw === "") {
+    delete input.segment_type;
+    return undefined;
+  }
+  const kind = canonicalizeFmeSegmentKind(raw);
+  if (kind !== "STANDARD" && kind !== "RULE_BASED") {
+    throw new Error(
+      `fme_segment_definition.${operation}: invalid segment_type '${String(raw)}'. Must be one of: ${FME_SEGMENT_DEFINITION_KINDS.join(", ")}.`,
+    );
+  }
+  input.segment_type = kind;
+  return kind;
+}
+
+const FME_RULE_BASED_DEFINITION_FIELDS = ["rules", "excludedKeys", "excludedSegments"] as const;
+
+function validateRuleBasedDefinitionPatch(body: Record<string, unknown>): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  for (const field of FME_RULE_BASED_DEFINITION_FIELDS) {
+    const value = body[field];
+    if (value === undefined) continue;
+    if (!Array.isArray(value)) {
+      throw new Error(`fme_segment_definition.update: body.${field} must be an array (use [] to clear; null is not allowed).`);
+    }
+    patch[field] = value;
+  }
+  const rules = patch.rules as unknown[] | undefined;
+  for (const rule of rules ?? []) {
+    const matchers = (rule as { matchers?: unknown } | null)?.matchers;
+    if (!Array.isArray(matchers) || matchers.length === 0) {
+      throw new Error("fme_segment_definition.update: each body.rules entry needs a non-empty matchers array.");
+    }
+    if (matchers.some((m) => (m as { type?: unknown } | null)?.type === "IN_SPLIT")) {
+      throw new Error("fme_segment_definition.update: the IN_SPLIT matcher is not supported in rule-based segment rules.");
+    }
+  }
+  const excludedKeys = patch.excludedKeys as unknown[] | undefined;
+  if (excludedKeys?.some((key) => typeof key !== "string" || key === "")) {
+    throw new Error("fme_segment_definition.update: body.excludedKeys must contain non-empty strings.");
+  }
+  const excludedSegments = patch.excludedSegments as unknown[] | undefined;
+  if (excludedSegments) {
+    patch.excludedSegments = excludedSegments.map((ref) => {
+      const { name, type } = (ref ?? {}) as { name?: unknown; type?: unknown };
+      const kind = canonicalizeFmeSegmentKind(type);
+      if (typeof name !== "string" || name === "" || kind === undefined) {
+        throw new Error(
+          `fme_segment_definition.update: each body.excludedSegments entry needs {name, type: ${FME_SEGMENT_KINDS.join("|")}}.`,
+        );
+      }
+      return { name, type: kind };
+    });
+  }
+  return patch;
+}
+
+function describeFmeSegmentDefinitionTarget(input: Record<string, unknown>): string {
+  const kind = canonicalizeFmeSegmentKind(input.segment_type) === "RULE_BASED" ? "RULE_BASED" : "STANDARD";
+  const name = typeof input.segment_name === "string" ? input.segment_name : "(unknown)";
+  const env = typeof input.environment_id === "string" ? input.environment_id : "(unknown)";
+  return `${kind} segment "${name}" in environment ${env}`;
+}
+
+function fmeSegmentDefinitionCreateNote(input: Record<string, unknown>): string {
+  return `Creates the definition of ${describeFmeSegmentDefinitionTarget(input)}.`;
+}
+
+function fmeSegmentDefinitionUpdateNote(input: Record<string, unknown>): string {
+  const body = (input.body ?? {}) as Record<string, unknown>;
+  const replaced = FME_RULE_BASED_DEFINITION_FIELDS.filter((field) => body[field] !== undefined);
+  const target = describeFmeSegmentDefinitionTarget(input);
+  return replaced.length > 0
+    ? `Updates ${target}. Replaces the entire existing ${replaced.join(", ")} list (an empty array clears it).`
+    : `Updates ${target}.`;
+}
+
+function fmeSegmentDefinitionDeleteNote(input: Record<string, unknown>): string {
+  const target = describeFmeSegmentDefinitionTarget(input);
+  return canonicalizeFmeSegmentKind(input.segment_type) === "RULE_BASED"
+    ? `Archives the definition of ${target}.`
+    : `Deletes the definition of ${target}. This cannot be undone.`;
+}
+
+function fmeSegmentDefinitionUpdateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const kind = applyFmeSegmentDefinitionTypeQuery(input, "update");
+  const body = (input.body ?? {}) as Record<string, unknown>;
+  const patch: Record<string, unknown> = { ...pickTitleComment(body) };
+  if (kind === "RULE_BASED") {
+    if ("description" in body) {
+      throw new Error("fme_segment_definition.update: description is not supported for RULE_BASED definitions.");
+    }
+    return { ...patch, ...validateRuleBasedDefinitionPatch(body) };
+  }
+  const misplaced = FME_RULE_BASED_DEFINITION_FIELDS.filter((field) => body[field] !== undefined);
+  if (misplaced.length > 0) {
+    throw new Error(
+      `fme_segment_definition.update: ${misplaced.join(", ")} require params.segment_type=RULE_BASED.`,
+    );
+  }
+  if ("description" in body) patch.description = body.description;
+  return patch;
+}
+
+function fmeSegmentDefinitionCreateBody(input: Record<string, unknown>): Record<string, unknown> {
+  const kind = applyFmeSegmentDefinitionTypeQuery(input, "create");
+  const body = input.body as Record<string, unknown> | undefined;
+  if (kind === "RULE_BASED" && body?.description !== undefined) {
+    throw new Error("fme_segment_definition.create: description is not supported for RULE_BASED definitions. Configure targeting with update.");
+  }
+  const misplaced = FME_RULE_BASED_DEFINITION_FIELDS.filter((field) => body?.[field] !== undefined);
+  if (misplaced.length > 0) {
+    throw new Error(
+      kind === "RULE_BASED"
+        ? `fme_segment_definition.create: ${misplaced.join(", ")} cannot be set on create. Create the definition, then call update with params.segment_type=RULE_BASED.`
+        : `fme_segment_definition.create: ${misplaced.join(", ")} cannot be set on create and only apply to params.segment_type=RULE_BASED definitions.`,
+    );
+  }
+  return {
+    ...(body?.description !== undefined ? { description: body.description } : {}),
+    ...pickTitleComment(body),
+  };
+}
 
 const fmeMetricCreateSchema: BodySchema = {
   description:
@@ -1879,7 +2029,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           routeResolver: (input) => {
             if (isFmeHarnessNativeSelected(input, "fme_rule_based_segment_definition.enable")) {
               throw new Error(
-                "fme_rule_based_segment_definition.enable: Harness-native (org_id/project_id) mode is not supported on this deprecated resource, and fme_segment_definition has no enable equivalent either — pass environment_id/segment_name (legacy contract) instead.",
+                "fme_rule_based_segment_definition.enable: Harness-native (org_id/project_id) mode is not supported on this deprecated resource; use fme_segment_definition create with params.segment_type=RULE_BASED instead (or pass environment_id/segment_name for the legacy contract).",
               );
             }
             const environmentId = encodePathSegment(requireFmeIdentifier(input, "environment_id", "fme_rule_based_segment_definition"));
@@ -1899,7 +2049,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           routeResolver: (input) => {
             if (isFmeHarnessNativeSelected(input, "fme_rule_based_segment_definition.disable")) {
               throw new Error(
-                "fme_rule_based_segment_definition.disable: Harness-native (org_id/project_id) mode is not supported on this deprecated resource, and fme_segment_definition has no disable equivalent either — pass environment_id/segment_name (legacy contract) instead.",
+                "fme_rule_based_segment_definition.disable: Harness-native (org_id/project_id) mode is not supported on this deprecated resource; use fme_segment_definition delete with params.segment_type=RULE_BASED instead (or pass environment_id/segment_name for the legacy contract).",
               );
             }
             const environmentId = encodePathSegment(requireFmeIdentifier(input, "environment_id", "fme_rule_based_segment_definition"));
@@ -2343,7 +2493,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
       resourceType: "fme_segment_definition",
       displayName: "FME Segment Definition",
       description:
-        "Environment-specific segment definition. Harness-native only (org_id+project_id). list, get, create, update (description), delete, and execute list_keys/add_keys/remove_keys (STANDARD keys only; RULE_BASED matcher bodies are not exposed on v4). Delete fails with hasDependents while keys remain.",
+        "Environment-specific segment definition. Harness-native only (org_id+project_id). list, get, create, update, delete, and execute list_keys/add_keys/remove_keys (STANDARD keys only). get/create/update/delete take optional params.segment_type (STANDARD default | RULE_BASED); update sets rules/excludedKeys/excludedSegments for RULE_BASED. Delete fails with hasDependents while keys remain.",
       toolset: "feature-flags",
       scope: "project",
       scopeParams: FME_HARNESS_NATIVE_SCOPE_PARAMS,
@@ -2374,13 +2524,15 @@ export const featureFlagsToolset: ToolsetDefinition = {
           path: "",
           routeResolver: (input) => {
             requireHarnessNativeSegmentScope(input, "fme_segment_definition");
+            applyFmeSegmentDefinitionTypeQuery(input, "get");
             const segmentName = encodePathSegment(requireFmeIdentifier(input, "segment_name", "fme_segment_definition"));
             return { path: `/fme/api/v4/segment-definitions/${segmentName}` };
           },
           operationPolicy: { risk: "read", retryPolicy: "safe" },
-          queryParams: { environment_id: "environment_id" },
+          queryParams: { environment_id: "environment_id", segment_type: "segment_type" },
+          paramsSchema: fmeSegmentDefinitionTypeParamsSchema,
           responseExtractor: passthrough,
-          description: "Get a single segment definition by name in an environment.",
+          description: "Get a single segment definition by name in an environment. Pass params.segment_type=RULE_BASED for a rule-based definition (rules, excludedKeys, excludedSegments); omitted means STANDARD.",
         },
         create: {
           method: "POST",
@@ -2390,19 +2542,16 @@ export const featureFlagsToolset: ToolsetDefinition = {
             const segmentName = encodePathSegment(requireFmeIdentifier(input, "segment_name", "fme_segment_definition"));
             return { path: `/fme/api/v4/segment-definitions/${segmentName}` };
           },
-          operationPolicy: { risk: "low_write", retryPolicy: "do_not_retry" },
+          // medium_write, like the legacy fme_rule_based_segment_definition enable it replaces.
+          operationPolicy: { risk: "medium_write", retryPolicy: "do_not_retry" },
+          confirmNote: fmeSegmentDefinitionCreateNote,
           skipScopeBodyInjection: true,
-          queryParams: { environment_id: "environment_id" },
-          bodyBuilder: (input) => {
-            const body = input.body as Record<string, unknown> | undefined;
-            return {
-              ...(body?.description !== undefined ? { description: body.description } : {}),
-              ...pickTitleComment(body),
-            };
-          },
+          queryParams: { environment_id: "environment_id", segment_type: "segment_type" },
+          paramsSchema: fmeSegmentDefinitionTypeParamsSchema,
+          bodyBuilder: fmeSegmentDefinitionCreateBody,
           responseExtractor: passthrough,
           bodySchema: fmeSegmentDefinitionCreateSchema,
-          description: "Create a segment definition in an environment. Omit the description (or send an empty body) to create an empty/default shell.",
+          description: "Create a segment definition in an environment. Omit the description (or send an empty body) to create an empty/default shell. With params.segment_type=RULE_BASED this enables the rule-based segment with empty rules and exclusions; configure targeting with update.",
         },
         update: {
           method: "PATCH",
@@ -2412,28 +2561,30 @@ export const featureFlagsToolset: ToolsetDefinition = {
             const segmentName = encodePathSegment(requireFmeIdentifier(input, "segment_name", "fme_segment_definition"));
             return { path: `/fme/api/v4/segment-definitions/${segmentName}` };
           },
-          operationPolicy: { risk: "low_write", retryPolicy: "safe" },
-          queryParams: { environment_id: "environment_id" },
+          // medium_write: a RULE_BASED update can replace or clear a whole rules or exclusion list.
+          operationPolicy: { risk: "medium_write", retryPolicy: "safe" },
+          confirmNote: fmeSegmentDefinitionUpdateNote,
+          queryParams: { environment_id: "environment_id", segment_type: "segment_type" },
+          paramsSchema: fmeSegmentDefinitionTypeParamsSchema,
           headers: { "Content-Type": "application/merge-patch+json" },
-          bodyBuilder: (input) => {
-            const body = input.body as Record<string, unknown> | undefined;
-            if (!body || !("description" in body)) return {};
-            return { description: body.description };
-          },
+          bodyBuilder: fmeSegmentDefinitionUpdateBody,
           responseExtractor: passthrough,
           bodySchema: fmeSegmentDefinitionUpdateSchema,
-          description: "Update a segment definition's description — the only mutable field. Omit description to leave it unchanged, pass null to clear it, or a string to set it.",
+          description: "Update a segment definition via JSON Merge Patch. STANDARD (default): description only. RULE_BASED (params.segment_type=RULE_BASED): rules, excludedKeys, excludedSegments; a supplied array replaces the whole list. Optional body title/comment.",
         },
         delete: {
           method: "DELETE",
           path: "",
           routeResolver: (input) => {
             requireHarnessNativeSegmentScope(input, "fme_segment_definition");
+            applyFmeSegmentDefinitionTypeQuery(input, "delete");
             const segmentName = encodePathSegment(requireFmeIdentifier(input, "segment_name", "fme_segment_definition"));
             return { path: `/fme/api/v4/segment-definitions/${segmentName}` };
           },
           operationPolicy: { risk: "destructive", retryPolicy: "do_not_retry" },
-          queryParams: { environment_id: "environment_id" },
+          confirmNote: fmeSegmentDefinitionDeleteNote,
+          queryParams: { environment_id: "environment_id", segment_type: "segment_type" },
+          paramsSchema: fmeSegmentDefinitionTypeParamsSchema,
           bodyBuilder: (input) => {
             const picked = pickTitleComment(input.body);
             return Object.keys(picked).length > 0 ? picked : undefined;
@@ -2441,7 +2592,7 @@ export const featureFlagsToolset: ToolsetDefinition = {
           responseExtractor: passthrough,
           bodySchema: fmeSegmentDefinitionDeleteSchema,
           description:
-            "Delete a segment definition from an environment. Returns 400 hasDependents while membership keys remain — remove_keys (or add_keys with replace=true and empty keys) first.",
+            "Delete a segment definition from an environment. Returns 400 hasDependents while membership keys remain - remove_keys (or add_keys with replace=true and empty keys) first. With params.segment_type=RULE_BASED this archives the rule-based definition.",
         },
       },
       executeActions: {
