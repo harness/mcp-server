@@ -76,6 +76,23 @@ function expectCall(actual: Awaited<ReturnType<typeof dispatch>>, expected: Call
   if (expected.query) expect(actual.params).toMatchObject(expected.query);
 }
 
+type InvalidCall = {
+  resource: string;
+  operation?: "list" | "get" | "create" | "update";
+  action?: string;
+  input: Record<string, unknown>;
+};
+
+async function expectInvalid(call: InvalidCall, expected: RegExp) {
+  const registry = makeRegistry();
+  const { client, request } = makeClient();
+  const result = call.action
+    ? registry.dispatchExecute(client, call.resource, call.action, call.input)
+    : registry.dispatch(client, call.resource, call.operation!, call.input);
+  await expect(result).rejects.toThrow(expected);
+  expect(request).not.toHaveBeenCalled();
+}
+
 describe("commitment orchestrator registration and safety", () => {
   const registry = makeRegistry();
   const types = [
@@ -595,6 +612,159 @@ describe("commitment response extraction and account isolation", () => {
       path: `${BASE}/v1/setup/config`,
     };
     expectCall(await dispatch(expected), expected);
+  });
+});
+
+describe("commitment input validation", () => {
+  const EC2 = "Amazon Elastic Compute Cloud - Compute";
+  const validSetup = {
+    cloud_account_id: "connector-1",
+    service: EC2,
+    approval_mode: "manual",
+    config: { total_coverage: 0.75 },
+  };
+  const cases: Array<{ name: string; call: InvalidCall; error: RegExp }> = [
+    {
+      name: "rejects impossible analytics dates",
+      call: { resource: "cost_commitment", operation: "get", input: { aspect: "coverage_overview", start_date: "2026-02-30", end_date: "2026-03-01" } },
+      error: /real calendar date/,
+    },
+    {
+      name: "rejects reversed analytics dates",
+      call: { resource: "cost_commitment", operation: "get", input: { aspect: "coverage_overview", start_date: "2026-12-30", end_date: "2026-12-01" } },
+      error: /on or before/,
+    },
+    {
+      name: "rejects unsupported analytics services",
+      call: { resource: "cost_commitment", operation: "get", input: { aspect: "coverage_overview", start_date: "2026-12-01", end_date: "2026-12-30", body: { service: "invalid" } } },
+      error: /Invalid service/,
+    },
+    {
+      name: "rejects hourly mode on incompatible aspects",
+      call: { resource: "cost_commitment", operation: "get", input: { aspect: "savings_overview", start_date: "2026-12-01", end_date: "2026-12-30", body: { is_hour: true } } },
+      error: /only to coverage_overview/,
+    },
+    {
+      name: "rejects invalid SP coverage sort fields",
+      call: { resource: "cost_commitment", operation: "get", input: { aspect: "coverage_savingsplans", start_date: "2026-12-01", end_date: "2026-12-30", body: { sort_by: "invalid" } } },
+      error: /Invalid sort_by/,
+    },
+    {
+      name: "keeps estimated savings removed",
+      call: { resource: "cost_commitment", operation: "get", input: { aspect: "estimated_savings", start_date: "2026-12-01", end_date: "2026-12-30" } },
+      error: /Unsupported aspect/,
+    },
+    {
+      name: "rejects percentage values in the setup coverage fraction",
+      call: { resource: "cost_commitment_setup", operation: "create", input: { body: { ...validSetup, config: { total_coverage: 75 } } } },
+      error: /total_coverage/,
+    },
+    {
+      name: "rejects unsupported Azure config",
+      call: { resource: "cost_commitment_setup", operation: "create", input: { body: { ...validSetup, config: { total_coverage: 0.75, azure: {} } } } },
+      error: /config\.azure/,
+    },
+    {
+      name: "requires terms for monthly seed purchases",
+      call: { resource: "cost_commitment_setup", operation: "create", input: { body: { ...validSetup, config: { total_coverage: 0.75, seed_config: { monthly_purchase_enabled: true } } } } },
+      error: /purchase_terms/,
+    },
+    {
+      name: "requires notification recipients and schedule settings",
+      call: { resource: "cost_commitment_setup", operation: "create", input: { body: { ...validSetup, notification: { purchase_notifications_enabled: true } } } },
+      error: /email_list/,
+    },
+    {
+      name: "requires approval mode for setup updates",
+      call: { resource: "cost_commitment_setup", operation: "update", input: { cloud_account_id: "connector-1", body: { cloud_account_id: "connector-1", service: EC2, config: { total_coverage: 0.75 } } } },
+      error: /approval_mode is required/,
+    },
+    {
+      name: "rejects Azure for AWS cost coverage discovery",
+      call: { resource: "cost_commitment_setup", action: "cost_coverage", input: { cloud_account_id: "connector-1", body: { service: "VirtualMachines" } } },
+      error: /Invalid service/,
+    },
+    {
+      name: "rejects RI-only filters for SP inventory",
+      call: { resource: "cost_commitment_inventory", operation: "list", input: { commitment_type: "sp", body: { filters: { instance_types: ["m7i.large"] } } } },
+      error: /only for RI inventory/,
+    },
+    {
+      name: "rejects SP plan types for RI inventory",
+      call: { resource: "cost_commitment_inventory", operation: "list", input: { commitment_type: "ri", plan_types: ["ComputeSavingsPlans"] } },
+      error: /plan_types/,
+    },
+    {
+      name: "rejects invalid inventory terms and sort order",
+      call: { resource: "cost_commitment_inventory", operation: "list", input: { commitment_type: "sp", terms: [2] } },
+      error: /numeric 1 or 3/,
+    },
+    {
+      name: "rejects unknown inventory sort fields",
+      call: { resource: "cost_commitment_inventory", operation: "list", input: { commitment_type: "sp", sort_by: "unknown" } },
+      error: /Invalid SP sort_by/,
+    },
+    {
+      name: "rejects empty approval batches",
+      call: { resource: "cost_commitment_recommendation", action: "update", input: { body: { actions: [] } } },
+      error: /non-empty array/,
+    },
+    {
+      name: "rejects duplicate approval IDs",
+      call: { resource: "cost_commitment_recommendation", action: "update", input: { body: { actions: [{ id: 1, status: "APPROVED" }, { id: 1, status: "REJECTED" }] } } },
+      error: /Duplicate approval action id/,
+    },
+    {
+      name: "rejects purchase options on rejection",
+      call: { resource: "cost_commitment_recommendation", action: "update", input: { body: { actions: [{ id: 1, status: "REJECTED", term_seconds: 31536000 }] } } },
+      error: /only for APPROVED/,
+    },
+    {
+      name: "rejects approval limits above the backend maximum",
+      call: { resource: "cost_commitment_recommendation", operation: "list", input: { body: { pagination: { page: 1, limit: 501 } } } },
+      error: /at most 500/,
+    },
+    {
+      name: "rejects nonnumeric recommendation usage IDs",
+      call: { resource: "cost_commitment_recommendation", operation: "get", input: { event_id: "event-one", cloud_account_id: "connector-1" } },
+      error: /positive integer/,
+    },
+    {
+      name: "requires event log dates together",
+      call: { resource: "cost_commitment_event", operation: "list", input: { start_date: "2026-12-01" } },
+      error: /supplied together/,
+    },
+    {
+      name: "rejects unknown event types",
+      call: { resource: "cost_commitment_event", operation: "list", input: { event_type: "unknown" } },
+      error: /event_type must be/,
+    },
+    {
+      name: "rejects reversed renewal dates",
+      call: { resource: "cost_commitment_event", action: "renewal_events", input: { body: { start_date: "2026-12-30", end_date: "2026-12-01" } } },
+      error: /on or before/,
+    },
+    {
+      name: "rejects Azure for RI recommendation schedules",
+      call: { resource: "cost_commitment_event", action: "ri_recommendation_schedule", input: { service: "VirtualMachines" } },
+      error: /Invalid service/,
+    },
+  ];
+
+  it.each(cases)("$name before network I/O", async ({ call, error }) => {
+    await expectInvalid(call, error);
+  });
+
+  it("passes full inventory identifiers through without server-side ARN normalization", async () => {
+    const arn = "arn:aws:savingsplans:us-east-1:123456789012:savingsplan/01234567-89ab-cdef-0123-456789abcdef";
+    const actual = await dispatch({
+      resource: "cost_commitment_inventory",
+      operation: "get",
+      input: { commitment_type: "sp", commitment_id: arn },
+      method: "GET",
+      path: `${BASE}/v2/inventory/sp/${encodeURIComponent(arn)}/detail`,
+    });
+    expect(actual.path).toBe(`${BASE}/v2/inventory/sp/${encodeURIComponent(arn)}/detail`);
   });
 });
 

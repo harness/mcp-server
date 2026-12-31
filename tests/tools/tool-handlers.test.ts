@@ -6149,28 +6149,74 @@ describe("commitment public read and write flows", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("previews recommendation event IDs, decisions, terms, and payment options", async () => {
-    const request = vi.fn();
+  it("previews every recommendation with server-prefetched SP and RI purchase details", async () => {
+    const events = [
+      {
+        id: 265808,
+        name: "Savings Plan Purchase",
+        category: "PurchaseSavingsPlan",
+        cloud_account_id: "connector-sp",
+        cloud_account_name: "production-sp",
+        potential_spend: 120,
+        potential_savings: 30,
+        metadata: {
+          "savings plan type": "ComputeSavingsPlans",
+          "aws service": "Amazon Elastic Compute Cloud - Compute",
+          "hourly spend": 4.5,
+          "purchase term year": 1,
+          "payment option": "No Upfront",
+        },
+      },
+      {
+        id: 265761,
+        name: "Reserved Instance Purchase",
+        category: "PurchaseReservation",
+        cloud_account_id: "connector-ri",
+        potential_spend: 300,
+        potential_savings: 90,
+        metadata: {
+          target_ri: { instance_type: "m7i.large", region: "us-east-1", platform: "Linux/UNIX", tenancy: "default", instances: 2 },
+        },
+      },
+    ];
+    const request = vi.fn().mockImplementation((options) => {
+      if (String(options.path).includes("/v2/approvals/list")) {
+        return Promise.resolve({ success: true, response: { events, total: events.length, pages: 1 } });
+      }
+      return Promise.resolve({ success: true, response: {} });
+    });
     const server = makeMcpServer("none");
     await registerTools(server, makeClient(request));
+    const actions = [
+      { id: 265808, status: "APPROVED", term_seconds: 31536000, payment_option: "No Upfront" },
+      { id: 265761, status: "APPROVED" },
+      { id: 265809, status: "REJECTED" },
+      { id: 265810, status: "REJECTED" },
+      { id: 265811, status: "REJECTED" },
+      { id: 265812, status: "REJECTED" },
+      { id: 265813, status: "REJECTED" },
+    ];
     const result = await server.call("harness_execute", {
       resource_type: "cost_commitment_recommendation",
       action: "update",
-      body: { actions: [
-        { id: 265808, status: "APPROVED", term_seconds: 31536000, payment_option: "No Upfront" },
-        { id: 265761, status: "REJECTED" },
-      ] },
+      body: { actions },
     });
     expect(result).toMatchObject({ resultType: "input_required" });
     const message = confirmationMessage(result);
-    for (const text of ["265808", "APPROVED", "31536000", "No Upfront", "265761", "REJECTED"]) {
+    for (const text of [
+      "265808", "265761", "265809", "265810", "265811", "265812", "265813",
+      "ComputeSavingsPlans", "hourly_spend=4.5", "purchase_term_years=1",
+      "instance_type=m7i.large", "region=us-east-1", "platform=Linux/UNIX", "instances=2",
+      "selected term_seconds=31536000", "selected payment_option=No Upfront", "not atomic",
+    ]) {
       expect(message).toContain(text);
     }
-    expect(request).not.toHaveBeenCalled();
+    expect(message).not.toContain("and 2 more");
+    expect(request.mock.calls.filter(([options]) => String(options.path).includes("/v1/approvals/update"))).toHaveLength(0);
   });
 
   it("does not send recommendation approval when declined", async () => {
-    const request = vi.fn();
+    const request = vi.fn().mockResolvedValue({ success: true, response: { events: [] } });
     const server = makeMcpServer("decline");
     await registerTools(server, makeClient(request));
     const result = await server.call("harness_execute", {
@@ -6179,6 +6225,20 @@ describe("commitment public read and write flows", () => {
       body: { actions: [{ id: 265761, status: "APPROVED" }] },
     });
     expect(result.isError).toBe(true);
+    expect(request.mock.calls.filter(([options]) => String(options.path).includes("/v1/approvals/update"))).toHaveLength(0);
+  });
+
+  it("rejects an empty approval batch before confirmation or network I/O", async () => {
+    const request = vi.fn();
+    const server = makeMcpServer("none");
+    await registerTools(server, makeClient(request));
+    const result = await server.call("harness_execute", {
+      resource_type: "cost_commitment_recommendation",
+      action: "update",
+      body: { actions: [] },
+    });
+    expect(result.isError).toBe(true);
+    expect(result).not.toMatchObject({ resultType: "input_required" });
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -6187,12 +6247,18 @@ describe("commitment public read and write flows", () => {
     ["harness_update", { resource_type: "cost_commitment_setup", resource_id: "connector-1", body: setupBody }],
     ["harness_execute", { resource_type: "cost_commitment_recommendation", action: "update", body: { actions: [{ id: 1, status: "APPROVED" }] } }],
   ])("sends %s once with do_not_retry after a transient failure", async (tool, args) => {
-    const request = vi.fn().mockRejectedValue(new Error("temporary failure"));
+    const request = vi.fn().mockImplementation((options) => {
+      if (String(options.path).includes("/v2/approvals/list")) {
+        return Promise.resolve({ success: true, response: { events: [] } });
+      }
+      return Promise.reject(new Error("temporary failure"));
+    });
     const server = makeMcpServer("accept");
     await registerTools(server, makeClient(request));
     const result = await server.call(tool, args);
     expect(result.isError).toBe(true);
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]![0]).toMatchObject({ retryPolicy: "do_not_retry" });
+    const writes = request.mock.calls.filter(([options]) => !String(options.path).includes("/v2/approvals/list"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]![0]).toMatchObject({ retryPolicy: "do_not_retry" });
   });
 });
