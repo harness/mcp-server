@@ -167,6 +167,16 @@ describe("parseZipCsv", () => {
     });
   });
 
+  it("keeps a quoted empty value in a single-column table", () => {
+    const zip = createZip([{ name: "owners.csv", content: 'owner\npayments\n""\n\nplatform\n' }]);
+
+    expect(parseZipCsv(zip)).toEqual({
+      tables: {
+        owners: [{ owner: "payments" }, { owner: "" }, { owner: "platform" }],
+      },
+    });
+  });
+
   it("returns empty tables for ZIPs with no CSV entries", () => {
     const zip = createZip([{ name: "readme.txt", content: "no tables here" }]);
     expect(parseZipCsv(zip)).toEqual({ tables: {} });

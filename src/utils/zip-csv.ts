@@ -96,8 +96,9 @@ function splitRecords(text: string): string[][] {
     quoted = false;
   };
   const endRecord = () => {
+    const isBlankLine = record.length === 0 && !quoted && field.trim() === "";
     endField();
-    if (record.length > 1 || record[0] !== "") records.push(record);
+    if (!isBlankLine) records.push(record);
     record = [];
   };
 
