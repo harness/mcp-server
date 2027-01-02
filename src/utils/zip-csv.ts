@@ -78,23 +78,69 @@ function extractFileData(buf: Buffer, entry: CentralDirEntry): Buffer {
   throw new Error(`Unsupported compression method: ${entry.compressionMethod}`);
 }
 
+/**
+ * Split CSV text into records. Commas, line breaks and doubled quotes (`""`)
+ * inside a quoted field belong to its value. Blank lines are skipped, and
+ * whitespace around a field is dropped unless it is inside the quotes.
+ */
+function splitRecords(text: string): string[][] {
+  const records: string[][] = [];
+  let record: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  let quoted = false;
+
+  const endField = () => {
+    record.push(quoted ? field : field.trim());
+    field = "";
+    quoted = false;
+  };
+  const endRecord = () => {
+    const isBlankLine = record.length === 0 && !quoted && field.trim() === "";
+    endField();
+    if (!isBlankLine) records.push(record);
+    record = [];
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch !== '"') {
+        field += ch;
+      } else if (text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else {
+        inQuotes = false;
+      }
+    } else if (ch === '"' && !quoted && field.trim() === "") {
+      field = "";
+      inQuotes = true;
+      quoted = true;
+    } else if (ch === ",") {
+      endField();
+    } else if (ch === "\n") {
+      endRecord();
+    } else if (!quoted || ch.trim() !== "") {
+      field += ch;
+    }
+  }
+  endRecord();
+
+  return records;
+}
+
 function parseCSV(text: string): Record<string, string>[] {
-  const lines = text.split(/\r?\n/).filter(l => l.trim());
-  if (lines.length < 2) return [];
+  const [headers, ...records] = splitRecords(text);
+  if (!headers) return [];
 
-  const headers = lines[0]!.split(",").map(h => h.trim().replace(/^"|"$/g, ""));
-  const rows: Record<string, string>[] = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const values = lines[i]!.split(",").map(v => v.trim().replace(/^"|"$/g, ""));
+  return records.map((values) => {
     const row: Record<string, string> = {};
     for (let j = 0; j < headers.length; j++) {
       row[headers[j]!] = values[j] ?? "";
     }
-    rows.push(row);
-  }
-
-  return rows;
+    return row;
+  });
 }
 
 /**

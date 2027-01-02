@@ -117,6 +117,66 @@ describe("parseZipCsv", () => {
     });
   });
 
+  it("keeps commas inside quoted fields and headers", () => {
+    const zip = createZip([
+      {
+        name: "costs.csv",
+        content: 'service,"Cost, USD",owner\n"checkout, eu","1,234.56",payments\nsearch,980.00,platform\n',
+      },
+    ]);
+
+    expect(parseZipCsv(zip)).toEqual({
+      tables: {
+        costs: [
+          { service: "checkout, eu", "Cost, USD": "1,234.56", owner: "payments" },
+          { service: "search", "Cost, USD": "980.00", owner: "platform" },
+        ],
+      },
+    });
+  });
+
+  it("keeps line breaks and escaped quotes inside quoted fields", () => {
+    const zip = createZip([
+      {
+        name: "failures.csv",
+        content: 'pipeline,error,status\r\ndeploy,"step ""apply"" failed\n\nexit code 1",Failed\r\nbuild,,Success\r\n',
+      },
+    ]);
+
+    expect(parseZipCsv(zip)).toEqual({
+      tables: {
+        failures: [
+          { pipeline: "deploy", error: 'step "apply" failed\n\nexit code 1', status: "Failed" },
+          { pipeline: "build", error: "", status: "Success" },
+        ],
+      },
+    });
+  });
+
+  it("skips blank lines, trims unquoted fields and fills missing cells", () => {
+    const zip = createZip([{ name: "t.csv", content: "\na , b,c\n 1 ,2\n\n   \n,,\n4,5,6" }]);
+
+    expect(parseZipCsv(zip)).toEqual({
+      tables: {
+        t: [
+          { a: "1", b: "2", c: "" },
+          { a: "", b: "", c: "" },
+          { a: "4", b: "5", c: "6" },
+        ],
+      },
+    });
+  });
+
+  it("keeps a quoted empty value in a single-column table", () => {
+    const zip = createZip([{ name: "owners.csv", content: 'owner\npayments\n""\n\nplatform\n' }]);
+
+    expect(parseZipCsv(zip)).toEqual({
+      tables: {
+        owners: [{ owner: "payments" }, { owner: "" }, { owner: "platform" }],
+      },
+    });
+  });
+
   it("returns empty tables for ZIPs with no CSV entries", () => {
     const zip = createZip([{ name: "readme.txt", content: "no tables here" }]);
     expect(parseZipCsv(zip)).toEqual({ tables: {} });
